@@ -11,7 +11,7 @@ A disk cleaner for Linux that explains before it cleans.
 [![CI](https://github.com/purgdhq/purgd/actions/workflows/ci.yml/badge.svg)](https://github.com/purgdhq/purgd/actions/workflows/ci.yml)
 [![License: GPL v3+](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-<img src="docs/images/scan.svg" alt="purgd scan: what is safe to clean, what needs a look, and the biggest safe items" width="820">
+<img src="docs/images/scan.png" alt="purgd scan: what is safe to clean, what needs a look, and the biggest safe items" width="820">
 
 </div>
 
@@ -36,19 +36,19 @@ Most cleaners show a big number and a button. purgd tells you what each item is 
 
 `purgd explain` tells you what an item is and what happens if you remove it.
 
-<img src="docs/images/explain.svg" alt="purgd explain: what the npm cache is, what happens if it is removed, and that it comes back" width="820">
+<img src="docs/images/explain.png" alt="purgd explain: what the npm cache is, what happens if it is removed, and that it comes back" width="820">
 
 ### 3. Clean what you choose
 
 `purgd clean` shows the plan with every item and its size. Nothing moves until you say yes.
 
-<img src="docs/images/clean.svg" alt="purgd clean: the plan with each item ticked, and the question before anything moves" width="820">
+<img src="docs/images/clean.png" alt="purgd clean: the plan with each item ticked, and the question before anything moves" width="820">
 
 ### 4. Change your mind
 
 `purgd trash` lists what purgd moved. Bring anything back, or free the space for good.
 
-<img src="docs/images/trash.svg" alt="purgd trash: the items purgd moved, ready to restore or delete" width="820">
+<img src="docs/images/trash.png" alt="purgd trash: the items purgd moved, ready to restore or delete" width="820">
 
 ## Commands
 

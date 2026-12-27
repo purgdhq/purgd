@@ -23,7 +23,7 @@
 
 ## 3. Store: "remember it"
 - SQLite: scans, folders, large files, findings, actions log. Streaming inserts, schema migrations.
-- Pruning keeps 10 scans and can never fail a saved scan.
+- Pruning keeps 10 scans: full detail for the newest 2 (enough for "what changed"), totals only for the older 8 (enough for the usage trend). It can never fail a saved scan.
 - **Done when:** a full scan of your disk stores in under 50 MB and survives a killed process.
 
 ## 4. Catalog and rules: "what is each thing?"

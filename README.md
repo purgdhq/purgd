@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/images/logo.svg" alt="" width="104">
+
 # purgd
 
 **Clean system. No surprises.**

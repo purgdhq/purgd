@@ -4,7 +4,7 @@ Rules for anyone working on purgd — people and AI coding agents alike. Read th
 
 ## What purgd is
 
-A Linux disk cleaner that explains before it cleans. One Rust engine, used by a CLI and a Tauri desktop app. Free and open source. See [README.md](README.md) and [docs/PLAN.md](docs/PLAN.md).
+A Linux disk cleaner that explains before it cleans. One Rust engine, used by a CLI and a Tauri desktop app. Free and open source. See [README.md](README.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Safety rules (non-negotiable)
 

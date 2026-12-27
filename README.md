@@ -114,7 +114,7 @@ cargo build --release
 
 Contributions are welcome, especially entries for apps and tools purgd doesn't know yet. Start with [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see [SECURITY.md](SECURITY.md).
 
-More: [how the code is organised](docs/ARCHITECTURE.md), [design notes](docs/README.md) and the [changelog](CHANGELOG.md).
+More: [how the code is organised](docs/ARCHITECTURE.md), [the roadmap](docs/ROADMAP.md) and the [changelog](CHANGELOG.md).
 
 ## License
 

@@ -18,7 +18,7 @@ use crate::walker::{Folder, Scan, Totals};
 
 /// One step per version of the database. Add new steps at the end and never
 /// change one that was released.
-const MIGRATIONS: [&str; 1] = [include_str!("store/1.sql")];
+const MIGRATIONS: [&str; 2] = [include_str!("store/1.sql"), include_str!("store/2.sql")];
 
 /// How many finished scans are kept.
 const KEEP: u32 = 10;
@@ -53,6 +53,23 @@ pub struct Summary {
     pub subvolumes: u64,
     /// Including those in sensitive folders.
     pub unreadable: u64,
+}
+
+/// Something that was done to files, or refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Action {
+    /// In seconds since 1970.
+    pub time: i64,
+    /// `clean` (moved to the Trash), `restore` or `delete`.
+    pub what: String,
+    /// Where it was before it was in the Trash.
+    pub path: PathBuf,
+    /// Its name in the Trash.
+    pub name: Option<OsString>,
+    /// Only those of a `delete` are free again.
+    pub bytes: u64,
+    /// `done`, or why not.
+    pub result: String,
 }
 
 #[derive(Debug)]
@@ -254,6 +271,49 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Adds an action, or replaces the one in this row. Returns the row.
+    pub(crate) fn log(&self, row: Option<i64>, action: &Action) -> Result<i64> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO actions (id, time, what, path, name, bytes, result)
+                VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![
+                row,
+                action.time,
+                action.what,
+                action.path.as_os_str().as_bytes(),
+                action.name.as_ref().map(|name| name.as_bytes()),
+                action.bytes as i64,
+                action.result,
+            ],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// Everything that was done, oldest first.
+    pub fn actions(&self) -> Result<Vec<Action>> {
+        let query = "SELECT time, what, path, name, bytes, result FROM actions ORDER BY id";
+        let mut query = self.db.prepare(query)?;
+        let rows = query.query_map([], |row| {
+            Ok(Action {
+                time: row.get(0)?,
+                what: row.get(1)?,
+                path: OsString::from_vec(row.get(2)?).into(),
+                name: row.get::<_, Option<_>>(3)?.map(OsString::from_vec),
+                bytes: number(row, 4)?,
+                result: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// `2026-12-31T23:59:59` in the user's time zone. Rust itself only knows UTC.
+    pub(crate) fn local_time(&self, time: i64) -> Result<String> {
+        let query = "SELECT strftime('%Y-%m-%dT%H:%M:%S', ?, 'unixepoch', 'localtime')";
+        Ok(self.db.query_row(query, [time], |row| row.get(0))?)
+    }
+}
+
 /// Creates the file so that only this user can read it: it lists what is on their
 /// disk. SQLite gives its extra files the same permissions. Returns the real path
 /// of the folder.
@@ -315,6 +375,12 @@ fn totals(row: &Row) -> rusqlite::Result<Totals> {
         files: number(row, 2)?,
         newest: row.get(3)?,
     })
+}
+
+impl StoreError {
+    pub(crate) fn is_disk_full(&self) -> bool {
+        matches!(self, Self::Database(error) if error.sqlite_error_code() == Some(ErrorCode::DiskFull))
+    }
 }
 
 impl From<rusqlite::Error> for StoreError {

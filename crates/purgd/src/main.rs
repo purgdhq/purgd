@@ -1,6 +1,8 @@
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::env;
 use std::error::Error;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{self, PathBuf};
 use std::process::ExitCode;
@@ -12,6 +14,7 @@ use purgd_core::assess::{Finding, assess};
 use purgd_core::catalog::{Catalog, Verdict};
 use purgd_core::platform::{Distro, Home, MountKind, OpenFiles, PlatformError, current_mounts};
 use purgd_core::store::Store;
+use purgd_core::trash::Trash;
 use purgd_core::walker::{Scan, Walk, user_homes};
 
 #[derive(Parser)]
@@ -45,6 +48,24 @@ enum Debug {
         rules: Option<PathBuf>,
         paths: Vec<PathBuf>,
     },
+    /// Try the Trash
+    #[command(subcommand)]
+    Trash(DebugTrash),
+}
+
+#[derive(Subcommand)]
+enum DebugTrash {
+    /// Show what is in the Trash
+    List,
+    /// Move something in the temp folder to the Trash
+    Put {
+        path: PathBuf,
+        /// Also accept paths inside this folder
+        #[arg(long)]
+        allow: Option<PathBuf>,
+    },
+    /// Move something back to where it was
+    Restore { name: OsString },
 }
 
 fn main() -> ExitCode {
@@ -54,6 +75,7 @@ fn main() -> ExitCode {
         Command::Debug(Debug::Store) => debug_store(),
         Command::Debug(Debug::Assess) => debug_assess(),
         Command::Debug(Debug::Rules { rules, paths }) => debug_rules(rules, &paths),
+        Command::Debug(Debug::Trash(command)) => debug_trash(command),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -225,6 +247,47 @@ fn debug_assess() -> Result<(), Box<dyn Error>> {
     println!("\n{} findings", findings.len());
     if open.incomplete > 0 {
         println!("{} programs could not be checked", open.incomplete);
+    }
+    Ok(())
+}
+
+fn debug_trash(command: DebugTrash) -> Result<(), Box<dyn Error>> {
+    let home = Home::current().ok_or("Can't find your home folder. Set HOME and try again.")?;
+    let mounts = current_mounts()?;
+    let store = Store::open(&Store::default_path()?, &mounts)?;
+    let trash = Trash::new(&home, &mounts);
+    match command {
+        DebugTrash::List => {
+            for item in trash.list()? {
+                let (name, bytes) = (item.name.display(), item.bytes);
+                let deleted = item.deleted.as_deref().unwrap_or("unknown time");
+                match (&item.original, item.id) {
+                    (Some(path), Some(_)) => {
+                        println!("{bytes:>15}  {deleted}  {name}, was {}", path.display());
+                    }
+                    (_, None) => println!("{:>15}  {name}: its files are gone", ""),
+                    (None, _) => println!("{bytes:>15}  {name}: nobody knows where it was"),
+                }
+            }
+        }
+        DebugTrash::Put { path, allow } => {
+            let path = path::absolute(path)?;
+            let mut allowed = [Some(env::temp_dir()), allow].into_iter().flatten();
+            if !allowed.any(|folder| path.starts_with(folder)) {
+                return Err("Only for the temp folder. Use --allow for another one.".into());
+            }
+            let moved = trash.trash(&store, &path)?;
+            let name = moved.name.unwrap_or_default();
+            println!("Moved {} bytes, as {}", moved.bytes, name.display());
+        }
+        DebugTrash::Restore { name } => {
+            let items = trash.list()?;
+            let found: Vec<_> = items.iter().filter(|item| item.name == name).collect();
+            let [item] = found[..] else {
+                return Err(format!("{} items have this name.", found.len()).into());
+            };
+            trash.restore(&store, item)?;
+        }
     }
     Ok(())
 }

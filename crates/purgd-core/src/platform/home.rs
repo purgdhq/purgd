@@ -44,9 +44,18 @@ impl Home {
 
     /// Where programs keep their settings.
     pub fn config(&self) -> PathBuf {
+        self.folder(".config")
+    }
+
+    /// Where programs keep what they save. The Trash is there too.
+    pub fn data(&self) -> PathBuf {
+        self.folder(".local/share")
+    }
+
+    fn folder(&self, usual: &str) -> PathBuf {
         let mut moved = self.moved.iter();
-        let config = moved.find(|(usual, _)| *usual == ".config");
-        config.map_or_else(|| self.path.join(".config"), |(_, folder)| folder.clone())
+        let folder = moved.find(|(name, _)| *name == usual);
+        folder.map_or_else(|| self.path.join(usual), |(_, folder)| folder.clone())
     }
 
     /// Without the folders that were moved to the home itself or around it.

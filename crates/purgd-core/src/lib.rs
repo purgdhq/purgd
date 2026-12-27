@@ -6,4 +6,5 @@ pub mod assess;
 pub mod catalog;
 pub mod platform;
 pub mod store;
+pub mod trash;
 pub mod walker;

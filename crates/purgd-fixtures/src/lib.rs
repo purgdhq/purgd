@@ -32,14 +32,20 @@ pub struct Fixture {
 impl Fixture {
     #[expect(clippy::new_without_default, reason = "creates folders on disk")]
     pub fn new() -> Self {
+        Self::new_in(&std::env::temp_dir()).expect("create temp dir")
+    }
+
+    /// The same in another folder, for one on another filesystem. An error means that
+    /// it can't be used.
+    pub fn new_in(folder: &Path) -> io::Result<Self> {
         let fixture = Self {
-            temp: tempfile::tempdir().expect("create temp dir"),
+            temp: tempfile::tempdir_in(folder)?,
             unreadable: Vec::new(),
         };
         fs::create_dir(fixture.root()).expect("create fixture root");
         fs::create_dir(fixture.outside()).expect("create outside folder");
         fs::write(fixture.outside().join("outside.txt"), "outside").expect("write outside.txt");
-        fixture
+        Ok(fixture)
     }
 
     /// The top of the tree.

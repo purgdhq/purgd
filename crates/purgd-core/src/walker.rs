@@ -255,7 +255,7 @@ impl Walk<'_> {
     }
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     let time = SystemTime::UNIX_EPOCH.elapsed();
     time.map_or(0, |time| time.as_secs() as i64)
 }

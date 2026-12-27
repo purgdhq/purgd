@@ -1,10 +1,12 @@
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
 use std::fs;
-use std::path::{self, PathBuf};
+use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::{self, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -12,6 +14,7 @@ use std::time::Instant;
 use clap::{Parser, Subcommand};
 use purgd_core::assess::{Finding, assess};
 use purgd_core::catalog::{Catalog, Verdict};
+use purgd_core::clean::{Step, apply, plan};
 use purgd_core::platform::{Distro, Home, MountKind, OpenFiles, PlatformError, current_mounts};
 use purgd_core::store::Store;
 use purgd_core::trash::Trash;
@@ -48,6 +51,20 @@ enum Debug {
         rules: Option<PathBuf>,
         paths: Vec<PathBuf>,
     },
+    /// Try cleaning in the temp folder
+    Clean {
+        /// Only show the plan
+        #[arg(long)]
+        dry_run: bool,
+        /// Also clean what needs a look first
+        #[arg(long)]
+        review: bool,
+        /// Also accept paths inside this folder
+        #[arg(long)]
+        allow: Option<PathBuf>,
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
     /// Try the Trash
     #[command(subcommand)]
     Trash(DebugTrash),
@@ -75,6 +92,12 @@ fn main() -> ExitCode {
         Command::Debug(Debug::Store) => debug_store(),
         Command::Debug(Debug::Assess) => debug_assess(),
         Command::Debug(Debug::Rules { rules, paths }) => debug_rules(rules, &paths),
+        Command::Debug(Debug::Clean {
+            dry_run,
+            review,
+            allow,
+            paths,
+        }) => debug_clean(dry_run, review, allow, &paths),
         Command::Debug(Debug::Trash(command)) => debug_trash(command),
     };
     match result {
@@ -251,6 +274,84 @@ fn debug_assess() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// These commands are for trying things, so they don't touch anything else.
+fn check_allowed(path: &Path, allow: Option<PathBuf>) -> Result<(), &'static str> {
+    let mut allowed = [Some(env::temp_dir()), allow].into_iter().flatten();
+    if allowed.any(|folder| path.starts_with(folder)) {
+        return Ok(());
+    }
+    Err("Only for the temp folder. Use --allow for another one.")
+}
+
+fn debug_clean(
+    dry_run: bool,
+    review: bool,
+    allow: Option<PathBuf>,
+    paths: &[PathBuf],
+) -> Result<(), Box<dyn Error>> {
+    for path in paths {
+        check_allowed(path, allow.clone())?;
+    }
+    let home = Home::current().ok_or("Can't find your home folder. Set HOME and try again.")?;
+    let mut catalog = Catalog::new(&home, Distro::current()?.family);
+    catalog.load_rules(&home.config().join("purgd/rules.toml"));
+    let scan = walk(Some(home.path.clone()))?;
+    let assessment = assess(&scan, &catalog, &OpenFiles::current()?);
+    let mut selection = HashSet::new();
+    for path in paths {
+        let found = assessment.findings.iter().position(|f| f.path == *path);
+        selection.insert(found.ok_or_else(|| format!("Nothing known at {}.", path.display()))?);
+    }
+    let confirmed = if review {
+        selection.clone()
+    } else {
+        HashSet::new()
+    };
+    let plan = plan(&assessment, &catalog, &selection, &confirmed);
+    println!();
+    for item in &plan.items {
+        println!("{:>15}  {}", item.bytes, item.path.display());
+        println!("{:17}{:?}", "", item.step);
+        if let Some(condition) = &item.entry.condition {
+            println!("{:17}{condition}", "");
+        }
+    }
+    let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
+    let ready = ready.count();
+    if plan.may_free_more {
+        println!("Some of this shares space with other files; more may be freed.");
+    }
+    if !plan.unchecked.is_empty() {
+        let names = Vec::from_iter(plan.unchecked.iter().map(String::as_str));
+        println!("Not checked whether these use it: {}.", names.join(", "));
+    }
+    if dry_run || ready == 0 {
+        println!("{ready} items ready, {} bytes", plan.bytes);
+        return Ok(());
+    }
+    print!(
+        "Move {ready} items ({} bytes) to the Trash? [y/N] ",
+        plan.bytes
+    );
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if answer.trim() != "y" {
+        return Ok(());
+    }
+    let mounts = current_mounts()?;
+    let store = Store::open(&Store::default_path()?, &mounts)?;
+    let trash = Trash::new(&home, &mounts);
+    apply(&plan, &catalog, &trash, &store, &mut |item, result| {
+        let path = item.path.display();
+        match result {
+            Ok(action) => println!("Moved {} bytes: {path}", action.bytes),
+            Err(error) => println!("Stays: {path}. {error}"),
+        }
+    });
+    Ok(())
+}
+
 fn debug_trash(command: DebugTrash) -> Result<(), Box<dyn Error>> {
     let home = Home::current().ok_or("Can't find your home folder. Set HOME and try again.")?;
     let mounts = current_mounts()?;
@@ -272,11 +373,9 @@ fn debug_trash(command: DebugTrash) -> Result<(), Box<dyn Error>> {
         }
         DebugTrash::Put { path, allow } => {
             let path = path::absolute(path)?;
-            let mut allowed = [Some(env::temp_dir()), allow].into_iter().flatten();
-            if !allowed.any(|folder| path.starts_with(folder)) {
-                return Err("Only for the temp folder. Use --allow for another one.".into());
-            }
-            let moved = trash.trash(&store, &path)?;
+            check_allowed(&path, allow)?;
+            let meta = fs::symlink_metadata(&path)?;
+            let moved = trash.trash(&store, &path, (meta.dev(), meta.ino()))?;
             let name = moved.name.unwrap_or_default();
             println!("Moved {} bytes, as {}", moved.bytes, name.display());
         }

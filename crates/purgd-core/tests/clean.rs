@@ -1,0 +1,319 @@
+mod common;
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
+
+use common::walk;
+use purgd_core::assess::assess;
+use purgd_core::catalog::Catalog;
+use purgd_core::clean::{Plan, Step, apply, plan};
+use purgd_core::platform::{Family, Home, OpenFiles};
+use purgd_core::store::{Action, Store};
+use purgd_core::trash::Trash;
+use purgd_core::walker::{Folder, Scan, Totals};
+use purgd_fixtures::Fixture;
+
+/// A home in `me`, with its Trash in `me/data` and its cache in `cache`.
+struct Setup {
+    fixture: Fixture,
+    home: Home,
+    catalog: Catalog,
+}
+
+impl Setup {
+    fn new(files: &str, rules: &str) -> Self {
+        Self::with(Fixture::new(), files, rules)
+    }
+
+    fn with(fixture: Fixture, files: &str, rules: &str) -> Self {
+        let add = |fixture: Fixture, file| fixture.file(file, 5000, SystemTime::UNIX_EPOCH);
+        let fixture = files.split_whitespace().fold(fixture, add);
+        let root = fixture.root();
+        let home = Home::with_variables(root.join("me"), |name| match name {
+            "XDG_DATA_HOME" => Some(root.join("me/data").into()),
+            "XDG_CACHE_HOME" => Some(root.join("cache").into()),
+            _ => None,
+        });
+        let mut catalog = Catalog::new(&home, Family::Apt);
+        fs::write(root.join("rules.toml"), rules).unwrap();
+        catalog.load_rules(&root.join("rules.toml"));
+        Self {
+            fixture,
+            home,
+            catalog,
+        }
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        self.fixture.root().join(path)
+    }
+
+    /// Plans to clean these, and confirms those that come after a `!`.
+    fn plan(&self, paths: &str) -> Plan {
+        let homes = std::slice::from_ref(&self.home);
+        let scan = walk(&[self.fixture.root()], homes, &[]);
+        let assessment = assess(&scan, &self.catalog, &OpenFiles::default());
+        let (mut selection, mut confirmed) = (HashSet::new(), HashSet::new());
+        for path in paths.split(' ') {
+            let full = self.path(path.trim_start_matches('!'));
+            let i = assessment.findings.iter().position(|f| f.path == full);
+            selection.insert(i.unwrap_or_else(|| panic!("no finding: {path}")));
+            confirmed.extend(i.filter(|_| path.starts_with('!')));
+        }
+        plan(&assessment, &self.catalog, &selection, &confirmed)
+    }
+
+    fn apply(&self, plan: &Plan) -> Vec<Result<Action, String>> {
+        let store = Store::open(&self.path("log/purgd.db"), &[]).unwrap();
+        let mut seen = Vec::new();
+        let trash = Trash::new(&self.home, &[]);
+        let results = apply(plan, &self.catalog, &trash, &store, &mut |item, result| {
+            assert_eq!(item.path.exists(), result.is_err());
+            seen.push(item.path.clone());
+        });
+        assert_eq!(seen.len(), results.len());
+        results
+    }
+}
+
+fn protect(path: &str) -> String {
+    format!(
+        "[[entry]]\nname = 'Mine'\npath = '{path}'\nwhat = 'x'\nif-removed = 'x'\nprotect = true\n"
+    )
+}
+
+fn disk(path: &Path) -> u64 {
+    fs::symlink_metadata(path).unwrap().blocks() * 512
+}
+
+#[test]
+fn only_what_may_go_is_ready() {
+    let files = "me/.claude/a me/Documents/a me/.ssh/id me/.npm/_npx/mine/a me/.cache/pip/a \
+        cache/pip/a me/env/pyvenv.cfg me/.cargo/registry/a";
+    let setup = Setup::new(files, &protect("~/.npm/_npx/mine"));
+    for (path, reason) in [
+        ("me/.claude", "It has to stay"),
+        ("me/Documents", "It has to stay"),
+        ("me/.ssh", "It has to stay"),
+        ("me/.npm/_npx", "Can't be cleaned as a whole"),
+        ("me/env", "Look at it first"),
+        ("cache/pip", "It's outside your home folder"),
+    ] {
+        let plan = setup.plan(path);
+        let Step::Refused(given) = &plan.items[0].step else {
+            panic!("{path}: {:?}", plan.items[0].step);
+        };
+        assert!(given.starts_with(reason), "{path}: {given}");
+        assert_eq!(plan.bytes, 0);
+        assert!(setup.apply(&plan).is_empty());
+        assert!(setup.path(path).exists());
+    }
+    for path in ["!me/.claude", "!me/Documents", "!me/.ssh", "!me/.npm/_npx"] {
+        assert_ne!(setup.plan(path).items[0].step, Step::Ready, "{path}");
+    }
+    let plan = setup.plan("me/.cache/pip !me/env");
+    assert!(plan.items.iter().all(|item| item.step == Step::Ready));
+    let sizes = [
+        "me/.cache/pip",
+        "me/.cache/pip/a",
+        "me/env",
+        "me/env/pyvenv.cfg",
+    ];
+    let sizes = sizes.map(|path| disk(&setup.path(path)));
+    assert_eq!(plan.bytes, sizes.iter().sum::<u64>());
+
+    let broken = Setup::new(files, "[[entry]]\nnam = 1\n").plan("me/.cache/pip !me/env");
+    for item in broken.items {
+        let is_error = |reason: &String| reason.starts_with("Your rules can't be used");
+        assert!(matches!(&item.step, Step::Refused(reason) if is_error(reason)));
+    }
+}
+
+#[test]
+fn what_a_tool_cleans_is_left_to_the_user() {
+    let setup = Setup::new("", "");
+    let mut scan = Scan::default();
+    scan.folders.push(Folder {
+        name: OsStr::new("/var/cache/apt/archives").into(),
+        id: (1, 1),
+        parent: None,
+        totals: Totals::default(),
+        sensitive: false,
+    });
+    let found = assess(&scan, &setup.catalog, &OpenFiles::default());
+    let all = HashSet::from([0]);
+    let plan = plan(&found, &setup.catalog, &all, &all);
+    assert_eq!(plan.items[0].step, Step::Run("sudo apt-get clean".into()));
+    assert!(setup.apply(&plan).is_empty());
+}
+
+#[test]
+fn an_inner_finding_is_not_taken_along() {
+    let rules = "[[entry]]\nname = 'Inner'\npath = '~/.npm/_npx/mine'\nwhat = 'x'\nif-removed = 'x'\n\
+        verdict = 'review'\n";
+    let setup = Setup::new("me/.npm/_npx/mine/a me/.npm/_npx/b", rules);
+    let inner = setup.path("me/.npm/_npx/mine");
+    let steps = |paths: &str| {
+        let plan = setup.plan(paths);
+        plan.items
+            .into_iter()
+            .map(|item| item.step)
+            .collect::<Vec<_>>()
+    };
+    let names_inner = |step: &Step| match step {
+        Step::Refused(reason) => reason.starts_with(inner.to_str().unwrap()),
+        _ => false,
+    };
+    assert!(names_inner(&steps("me/.npm/_npx")[0]));
+    // Selected, but not confirmed.
+    assert!(names_inner(&steps("me/.npm/_npx me/.npm/_npx/mine")[1]));
+
+    let both = setup.plan("me/.npm/_npx !me/.npm/_npx/mine");
+    assert!(both.items.iter().all(|item| item.step == Step::Ready));
+    // The inner one is in use, so the outer one stays as well.
+    let open = File::open(inner.join("a")).unwrap();
+    let results = setup.apply(&both);
+    assert!(results[0].as_ref().unwrap_err().starts_with("In use by "));
+    let error = results[1].as_ref().unwrap_err();
+    assert!(error.ends_with("is inside and has to stay."), "{error}");
+    drop(open);
+    assert!(setup.apply(&both).iter().all(Result::is_ok));
+    assert!(!setup.path("me/.npm/_npx").exists());
+}
+
+#[test]
+fn everything_is_checked_again_before_it_moves() {
+    type Change = fn(&Setup, &Path);
+    let changes: [(&str, Change); 7] = [
+        ("It's something else now", |setup, path| {
+            fs::rename(path, setup.path("me/away")).unwrap();
+            fs::create_dir(path).unwrap();
+        }),
+        ("It is or goes through a symlink", |setup, _| {
+            fs::rename(setup.path("me/.cache"), setup.path("me/real")).unwrap();
+            symlink("real", setup.path("me/.cache")).unwrap();
+        }),
+        ("It has to stay: Mine", |setup, _| {
+            fs::write(setup.path("rules.toml"), protect("~/.cache")).unwrap();
+        }),
+        ("It has to stay: Mine", |setup, _| {
+            fs::write(setup.path("rules.toml"), protect("~/.cache/pip/a/b")).unwrap();
+        }),
+        ("Your rules can't be used", |setup, _| {
+            fs::write(setup.path("rules.toml"), "broken").unwrap();
+        }),
+        ("It can't be checked", |_, path| {
+            set_mode(&path.join("a"), 0o000);
+        }),
+        ("It no longer exists", |_, path| {
+            fs::remove_dir_all(path).unwrap();
+        }),
+    ];
+    for (reason, change) in changes {
+        let setup = Setup::new("me/.cache/pip/a/b", "");
+        let path = setup.path("me/.cache/pip");
+        let plan = setup.plan("me/.cache/pip");
+        change(&setup, &path);
+        let store = Store::open(&setup.path("log/purgd.db"), &[]).unwrap();
+        let trash = Trash::new(&setup.home, &[]);
+        let results = apply(&plan, &setup.catalog, &trash, &store, &mut |_, _| {});
+        let error = results[0].as_ref().unwrap_err();
+        assert!(error.starts_with(reason), "{error}");
+        assert!(trash.list().unwrap().is_empty());
+        if path.join("a").exists() {
+            set_mode(&path.join("a"), 0o700);
+        }
+    }
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn what_is_in_use_stays_and_the_rest_moves() {
+    let setup = Setup::new("me/.cache/pip/a/b me/.npm/_cacache/a me/env/pyvenv.cfg", "");
+    let plan = setup.plan("me/.cache/pip me/.npm/_cacache !me/env");
+    let _open = File::open(setup.path("me/.cache/pip/a/b")).unwrap();
+    let mut program = Command::new("sleep");
+    let folder = setup.path("me/env");
+    let mut program = program.arg("60").current_dir(folder).spawn().unwrap();
+    let results = setup.apply(&plan);
+    program.kill().unwrap();
+    program.wait().unwrap();
+    let errors: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.contains(&&"In use by sleep; close them and try again.".to_owned()));
+
+    let moved: Vec<_> = results.into_iter().flatten().collect();
+    assert_eq!(
+        (moved.len(), &moved[0].path),
+        (1, &setup.path("me/.npm/_cacache"))
+    );
+    let item = plan.items.iter().find(|item| item.path == moved[0].path);
+    assert_eq!(moved[0].bytes, item.unwrap().bytes);
+    let trash = Trash::new(&setup.home, &[]);
+    let store = Store::open(&setup.path("log/purgd.db"), &[]).unwrap();
+    trash.restore(&store, &trash.list().unwrap()[0]).unwrap();
+    assert!(setup.path("me/.npm/_cacache/a").exists());
+}
+
+fn run(command: &str, paths: &[&Path]) {
+    let mut words = command.split(' ');
+    let mut command = Command::new(words.next().unwrap());
+    let status = command.args(words).args(paths).status().unwrap();
+    assert!(status.success(), "{command:?}");
+}
+
+struct Mounted(PathBuf);
+
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        let _ = Command::new("umount").arg(&self.0).status();
+    }
+}
+
+/// CI runs this as root.
+#[test]
+fn space_shared_with_copies_is_not_counted() {
+    if fs::metadata("/proc/self").unwrap().uid() != 0 {
+        eprintln!("skipped: mounting needs root");
+        return;
+    }
+    for fs_type in ["btrfs", "xfs"] {
+        let disk = Fixture::new()
+            .dir("mount")
+            .sparse_file("image", 1 << 30, SystemTime::now());
+        let (image, mount) = (disk.root().join("image"), disk.root().join("mount"));
+        run(&format!("mkfs.{fs_type} -q"), &[&image]);
+        run("mount -o loop", &[&image, &mount]);
+        let _mounted = Mounted(mount.clone());
+        let files = "me/.cache/pip/copied me/.cache/pip/alone me/.cache/pip/twice";
+        let setup = Setup::with(Fixture::new_in(&mount).unwrap(), files, "");
+        // Small files can be inside the metadata, which is never shared.
+        for name in ["copied", "alone", "twice"] {
+            fs::write(setup.path("me/.cache/pip").join(name), [1; 1 << 20]).unwrap();
+        }
+        run("sync -f", &[&mount]);
+        let before = setup.plan("me/.cache/pip");
+        assert!(!before.may_free_more, "{fs_type}");
+
+        let copy = |from: &str, to: &str| {
+            run("cp --reflink=always", &[&setup.path(from), &setup.path(to)]);
+        };
+        copy("me/.cache/pip/copied", "me/copy");
+        // One with a second name elsewhere isn't counted, so it can't be taken off.
+        copy("me/.cache/pip/twice", "me/twice-copy");
+        fs::hard_link(setup.path("me/.cache/pip/twice"), setup.path("me/twice")).unwrap();
+        run("sync -f", &[&mount]);
+        let after = setup.plan("me/.cache/pip");
+        assert!(after.may_free_more, "{fs_type}");
+        assert_eq!(after.bytes, before.bytes - (2 << 20), "{fs_type}");
+        assert_eq!(after.items[0].bytes, after.bytes, "{fs_type}");
+    }
+}

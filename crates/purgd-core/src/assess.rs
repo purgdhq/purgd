@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, Verdict};
-use crate::platform::OpenFiles;
+use crate::platform::{FileId, OpenFiles};
 use crate::walker::{Scan, Totals};
 
 /// Folders that a tool makes right inside a project that has the file `marker`. `.`
@@ -43,6 +43,7 @@ pub enum Source {
 pub struct Finding<'a> {
     pub about: About,
     pub path: PathBuf,
+    pub id: FileId,
     pub source: Source,
     /// Explains it: what it is, what happens if it is removed, and so on.
     pub entry: &'a Entry,
@@ -76,6 +77,8 @@ pub struct Finding<'a> {
 pub struct Assessment<'a> {
     /// Outer ones before those inside them.
     pub findings: Vec<Finding<'a>>,
+    /// Programs of this user that could not be checked.
+    pub unchecked: BTreeSet<String>,
     shared: Shared,
 }
 
@@ -122,7 +125,11 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Assess
     let shared = assessor.share(&around);
     assessor.keep_what_is_inside();
     let findings = assessor.findings;
-    Assessment { findings, shared }
+    Assessment {
+        findings,
+        unchecked: open.unchecked.clone(),
+        shared,
+    }
 }
 
 impl Assessment<'_> {
@@ -168,6 +175,10 @@ impl<'a> Assessor<'a, '_> {
         self.findings.push(Finding {
             about,
             path,
+            id: match about {
+                About::Folder(i) => self.scan.folders[i as usize].id,
+                About::File(i) => self.scan.large_files[i].id,
+            },
             source,
             entry,
             verdict: entry.verdict(),

@@ -248,7 +248,15 @@ impl Walk<'_> {
         let mut seen = HashSet::new();
         let place = |file: &LargeFile| (file.path.parent().map(PathBuf::from), file.path.clone());
         state.scan.large_files.sort_by_cached_key(place);
-        state.scan.large_files.retain(|file| seen.insert(file.id));
+        let mut files = mem::take(&mut state.scan.large_files);
+        // The name that counts can be in a sensitive folder, and then it is not listed.
+        let counts = |file: &LargeFile| {
+            let link = state.scan.links.get(&file.id.0);
+            let first = link.and_then(|links| state.scan.folders_of(links.get(&file.id.1)?).next());
+            first.is_none_or(|folder| folder == file.folder)
+        };
+        files.retain(|file| counts(file) && seen.insert(file.id));
+        state.scan.large_files = files;
         state.scan.add_up();
         (state.scan.started, state.scan.finished) = (started, now());
         state.scan

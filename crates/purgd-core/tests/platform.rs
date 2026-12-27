@@ -265,8 +265,15 @@ fn files_in_use_from_a_fake_proc() {
     fs::remove_file(proc.root().join("80/root")).unwrap();
     proc = proc.symlink("80/root", "/locked").unreadable_dir("90");
 
+    // One belongs to this user, the other to root.
+    let user = fs::metadata("/proc/self").unwrap().uid();
+    for (pid, uid) in [(30, user), (40, user + 1)] {
+        let status = format!("Name:\tx\nUid:\t{uid}\t0\t0\t0\n");
+        fs::write(proc.root().join(format!("{pid}/status")), status).unwrap();
+    }
     let open = OpenFiles::read(&proc.root()).unwrap();
     assert_eq!((open.read, open.incomplete), (4, 5));
+    assert_eq!(open.unchecked, BTreeSet::from(["p30".to_owned()]));
     for name in ["open", "work", "btrfs/lib", "gone (deleted)"] {
         assert_eq!(users(&open, id(name)), "p10 p20", "{name}");
     }

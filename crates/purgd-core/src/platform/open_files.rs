@@ -26,6 +26,8 @@ pub struct OpenFiles {
     /// Programs that were not read in full, usually because they belong to
     /// another user or run in a container.
     pub incomplete: usize,
+    /// Those of them that belong to this user, by name. `systemd --user` always does.
+    pub unchecked: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -63,6 +65,7 @@ impl OpenFiles {
         };
         let own_namespace = fs::read_link(proc.join("self/ns/mnt")).map_err(error)?;
         let own_mounts = parse_mounts(&read_file(&proc.join("self/mountinfo"))?)?;
+        let user = fs::metadata(proc.join("self")).map_err(error)?.uid();
         let mut found = Self::default();
         for entry in fs::read_dir(proc).map_err(error)? {
             let entry = entry.map_err(error)?;
@@ -76,7 +79,14 @@ impl OpenFiles {
             match result {
                 Ok(()) => found.read += 1,
                 Err(e) if is_gone(&e) || !dir.exists() => {}
-                Err(_) => found.incomplete += 1,
+                Err(_) => {
+                    found.incomplete += 1;
+                    if belongs_to(&dir, user) {
+                        let name = fs::read(dir.join("comm")).unwrap_or_default();
+                        let name = String::from_utf8_lossy(name.trim_ascii_end());
+                        found.unchecked.insert(name.into_owned());
+                    }
+                }
             }
         }
         Ok(found)
@@ -183,6 +193,14 @@ impl Program<'_> {
             result => result.map(Some),
         }
     }
+}
+
+/// The owner of its folder can be root instead, for programs that hide their memory.
+fn belongs_to(dir: &Path, user: u32) -> bool {
+    let status = fs::read_to_string(dir.join("status")).unwrap_or_default();
+    let mut lines = status.lines().filter_map(|line| line.strip_prefix("Uid:"));
+    let id = lines.next().and_then(|ids| ids.split_whitespace().next());
+    id.is_some_and(|id| id.parse() == Ok(user))
 }
 
 /// The mounts a program sees. None for one locked into a folder with `chroot`:

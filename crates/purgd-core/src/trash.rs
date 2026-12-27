@@ -91,8 +91,9 @@ impl<'a> Trash<'a> {
         }
     }
 
-    /// Moves a file or folder to the Trash. Its space is not free yet.
-    pub fn trash(&self, store: &Store, path: &Path) -> Result<Action> {
+    /// Moves a file or folder to the Trash, if it still is the one with this `id`. Its
+    /// space is not free yet.
+    pub fn trash(&self, store: &Store, path: &Path, id: FileId) -> Result<Action> {
         logged(store, "clean", path, |action| {
             let (parent, name) = split(path)?;
             if path.starts_with(&self.path) || self.path.starts_with(path) {
@@ -102,6 +103,9 @@ impl<'a> Trash<'a> {
             let stat = unix::statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
             if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
                 return Err(TrashError::Symlink);
+            }
+            if (stat.st_dev, stat.st_ino) != id {
+                return Err(TrashError::Changed);
             }
             action.bytes = if is_folder(&stat) {
                 let scan = self.measure(path.to_owned());

@@ -2,6 +2,7 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -78,7 +79,6 @@ fn find<'f, 'a>(findings: &'f [Finding<'a>], path: PathBuf) -> &'f Finding<'a> {
 }
 
 fn disk(path: &Path) -> u64 {
-    use std::os::unix::fs::MetadataExt;
     let own = fs::symlink_metadata(path).unwrap().blocks() * 512;
     let inside = fs::read_dir(path).into_iter().flatten();
     own + inside
@@ -379,5 +379,29 @@ fn a_size_is_incomplete_if_something_inside_could_not_be_read() {
     ] {
         let finding = find(&findings, fixture.root().join("me").join(path));
         assert_eq!(finding.size_incomplete, is_incomplete, "{path}");
+    }
+}
+
+#[test]
+fn a_large_file_with_a_name_in_a_sensitive_folder_counts_once() {
+    // It counts under the smallest path: once the sensitive one, once the other.
+    for folder in ["Downloads", ".cache/uv"] {
+        let fixture = Fixture::new()
+            .file("me/.config/chromium/big", LARGE_FILE, days_ago(1))
+            .hardlink(&format!("me/{folder}/big.iso"), "me/.config/chromium/big");
+        let rules = rule(&format!("~/{folder}/*.iso"), "verdict = 'safe'");
+        let (scan, catalog) = (scan(&fixture), catalog(&fixture, &rules));
+        let found = assess(&scan, &catalog, &OpenFiles::default());
+        let home = fixture.root().join("me");
+        let own = |path: &str| fs::metadata(home.join(path)).unwrap().blocks() * 512;
+        let sizes = [folder, ".config/chromium"].map(|path| {
+            let freed = find(&found.findings, home.join(path)).freed;
+            assert_eq!(freed, own(path), "{path}");
+            freed
+        });
+        // Both names together free it.
+        let both = found.freed(0..found.findings.len());
+        let file = own(".config/chromium/big");
+        assert_eq!(both, sizes.iter().sum::<u64>() + file, "{folder}");
     }
 }

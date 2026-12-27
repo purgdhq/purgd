@@ -8,7 +8,7 @@ use std::thread;
 use std::time::SystemTime;
 
 use purgd_core::platform::Home;
-use purgd_core::store::Store;
+use purgd_core::store::{Action, Store};
 use purgd_core::trash::{Trash, TrashError as Why, TrashItem};
 use purgd_fixtures::Fixture;
 
@@ -30,6 +30,11 @@ fn disk(path: &Path) -> u64 {
     fs::symlink_metadata(path).unwrap().blocks() * 512
 }
 
+fn put(trash: &Trash, store: &Store, path: &Path) -> Result<Action, Why> {
+    let id = fs::symlink_metadata(path).map_or((0, 0), |meta| (meta.dev(), meta.ino()));
+    trash.trash(store, path, id)
+}
+
 fn only(items: Vec<TrashItem>) -> TrashItem {
     let [item] = <[_; 1]>::try_from(items).unwrap();
     item
@@ -45,7 +50,7 @@ fn any_name_can_be_moved_and_restored() {
     for name in names {
         let path = home.path.join("x").join(OsStr::from_bytes(name));
         fs::write(&path, "text").unwrap();
-        let moved = trash.trash(&store, &path).unwrap();
+        let moved = put(&trash, &store, &path).unwrap();
         assert!(!path.exists());
         assert_eq!((&moved.path, moved.bytes), (&path, 4096));
 
@@ -86,7 +91,7 @@ fn a_name_that_is_taken_gets_a_number() {
             let (trash, store) = (&trash, store(&fixture));
             scope.spawn(move || {
                 for folder in folders {
-                    trash.trash(&store, &folder.join("x")).unwrap();
+                    put(trash, &store, &folder.join("x")).unwrap();
                 }
             });
         }
@@ -113,7 +118,7 @@ fn symlinks_and_unclear_paths_are_refused() {
         .file("me/real/file", 1, DATE);
     let (home, store) = (home(&fixture), store(&fixture));
     let trash = Trash::new(&home, &[]);
-    let refused = |path: &Path| trash.trash(&store, path).unwrap_err();
+    let refused = |path: &Path| put(&trash, &store, path).unwrap_err();
     assert!(matches!(
         refused(&home.path.join("link/outside.txt")),
         Why::Symlink
@@ -127,7 +132,7 @@ fn symlinks_and_unclear_paths_are_refused() {
     assert!(matches!(refused(&home.path.join("none")), Why::Gone));
     assert!(trash.list().unwrap().is_empty());
     // The Trash itself, and what is in it.
-    trash.trash(&store, &home.path.join("real")).unwrap();
+    put(&trash, &store, &home.path.join("real")).unwrap();
     for path in ["data/Trash/files/real", "data/Trash", "data", ""] {
         assert!(
             matches!(refused(&home.path.join(path)), Why::InTrash),
@@ -165,7 +170,7 @@ fn a_folder_swapped_for_a_symlink_is_never_followed() {
             for folder in [&swap, &away] {
                 let _ = fs::write(folder.join("file"), "text");
             }
-            match trash.trash(&store, &swap.join("file")) {
+            match put(&trash, &store, &swap.join("file")) {
                 Ok(_) => moved += 1,
                 Err(_) => refused += 1,
             }
@@ -185,7 +190,7 @@ fn another_drive_is_refused() {
     let (home, store) = (home(&fixture), store(&fixture));
     let trash = Trash::new(&home, &[]);
     for path in ["cache", "cache/x"] {
-        let error = trash.trash(&store, &other.root().join(path)).unwrap_err();
+        let error = put(&trash, &store, &other.root().join(path)).unwrap_err();
         assert!(matches!(error, Why::OtherDrive));
     }
     assert!(other.root().join("cache/x").exists());
@@ -209,7 +214,7 @@ fn restoring_never_replaces_anything() {
     let trash = Trash::new(&home, &[]);
     let (x, y) = (home.path.join("a/b/x"), fixture.root().join("else/y"));
     for path in [&x, &y, &home.path.join("empty")] {
-        trash.trash(&store, path).unwrap();
+        put(&trash, &store, path).unwrap();
     }
     let restore = |name: &str| {
         let items = trash.list().unwrap();
@@ -254,8 +259,8 @@ fn deleting_stays_inside_the_item() {
     let freed = disk(&x) + disk(&x.join("deep")) + 2 * disk(&x.join("twice")) + link;
     // As the Go cache does.
     fs::set_permissions(x.join("deep"), Permissions::from_mode(0o500)).unwrap();
-    trash.trash(&store, &x).unwrap();
-    trash.trash(&store, &home.path.join("other")).unwrap();
+    put(&trash, &store, &x).unwrap();
+    put(&trash, &store, &home.path.join("other")).unwrap();
 
     let items = trash.list().unwrap();
     let of = |name: &str| items.iter().find(|item| item.name == name).unwrap();
@@ -280,10 +285,10 @@ fn everything_is_logged() {
     let trash = Trash::new(&home, &[]);
     let x = home.path.join("x");
     let bytes = disk(&x);
-    trash.trash(&store, &x).unwrap();
-    trash.trash(&store, &x).unwrap_err();
+    put(&trash, &store, &x).unwrap();
+    put(&trash, &store, &x).unwrap_err();
     trash.restore(&store, &only(trash.list().unwrap())).unwrap();
-    trash.trash(&store, &x).unwrap();
+    put(&trash, &store, &x).unwrap();
     let items = trash.list().unwrap();
     trash.delete(&store, &items[0]).unwrap();
     trash.restore(&store, &items[0]).unwrap_err();

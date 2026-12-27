@@ -26,9 +26,10 @@ impl Home {
 
     /// The home of the user running purgd.
     pub fn current() -> Option<Self> {
-        Some(Self::with_variables(env::home_dir()?, |name| {
-            env::var_os(name)
-        }))
+        let path = env::home_dir()?;
+        // Scans find real paths, and `/home` can be a symlink.
+        let path = path.canonicalize().unwrap_or(path);
+        Some(Self::with_variables(path, |name| env::var_os(name)))
     }
 
     pub fn with_variables(path: PathBuf, value: impl Fn(&str) -> Option<OsString>) -> Self {

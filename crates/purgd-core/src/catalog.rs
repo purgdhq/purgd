@@ -108,10 +108,13 @@ pub(crate) static PRIVATE: LazyLock<Entry> = LazyLock::new(|| Entry {
     ..Entry::default()
 });
 
+#[derive(Clone)]
 pub struct Catalog {
     pub(crate) home: PathBuf,
     built_in: Vec<Entry>,
     rules: Vec<Entry>,
+    /// Where the rules are, to read them again.
+    rules_path: Option<PathBuf>,
     rules_error: Option<String>,
 }
 
@@ -168,6 +171,7 @@ impl Catalog {
             home: home.path.clone(),
             built_in: built_in.collect(),
             rules: Vec::new(),
+            rules_path: None,
             rules_error: None,
         }
     }
@@ -175,11 +179,21 @@ impl Catalog {
     /// Reads the user's rules. It is fine if there is no file. If there is an error,
     /// none of them are used: see [`rules_error`](Self::rules_error).
     pub fn load_rules(&mut self, path: &Path) {
+        self.rules_path = Some(path.to_owned());
         let result = self.read_rules(path);
         (self.rules, self.rules_error) = match result {
             Ok(rules) => (rules, None),
             Err(error) => (Vec::new(), Some(error)),
         };
+    }
+
+    /// The same with the user's rules as they are now.
+    pub(crate) fn reloaded(&self) -> Self {
+        let mut catalog = self.clone();
+        if let Some(path) = &self.rules_path {
+            catalog.load_rules(path);
+        }
+        catalog
     }
 
     /// While there is one, scanning is fine but nothing may be cleaned: the rules

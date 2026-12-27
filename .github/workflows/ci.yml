@@ -20,6 +20,11 @@ jobs:
         run: cargo test -p purgd-core --test walker nested_mounts_are_boundaries -- --exact --nocapture
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+      - run: sudo apt-get update && sudo apt-get install -y btrfs-progs xfsprogs
+      - name: Shared space test on btrfs and XFS, as root
+        run: cargo test -p purgd-core --test clean space_shared_with_copies_is_not_counted -- --exact --nocapture
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
 
   deny:
     runs-on: ubuntu-latest

@@ -38,6 +38,7 @@ The CLI and the app must never implement their own cleanup logic; both call core
 - Errors are values with user-facing messages that say what to do next.
 - The catalog is data (one entry per known location), not code paths.
 - Comments explain why, not what.
+- Fix limitations properly. A comment never stands in for a fix ("revisit later", "known limit", "can't handle X"). If a real fix isn't possible yet, raise it with the maintainer instead of committing the workaround.
 
 ## Tests
 

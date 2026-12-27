@@ -6,7 +6,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::mounts::unescape;
+use super::mounts::{mount_holding, unescape};
 use super::{Mount, MountKind, PlatformError, parse_mounts, read_file};
 
 /// Device and inode as `stat` reports them. Two paths to one file have the same.
@@ -179,12 +179,7 @@ impl Program<'_> {
 
     /// What is at `path` now, as the program sees it. `None` on a network mount.
     fn look_up(&self, path: &Path) -> io::Result<Option<Metadata>> {
-        let holding = self
-            .mounts
-            .iter()
-            .filter(|m| path.starts_with(&m.mount_point));
-        // Of mounts stacked on one mount point, this picks the last: the visible one.
-        if !can_stat(holding.max_by_key(|m| m.mount_point.as_os_str().len()))? {
+        if !can_stat(mount_holding(self.mounts, path))? {
             return Ok(None);
         }
         let inside = path.strip_prefix("/").unwrap_or(path);

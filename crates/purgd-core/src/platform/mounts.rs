@@ -188,6 +188,13 @@ fn source_disk(mount: &Mount) -> String {
         .to_owned()
 }
 
+/// The mount that `path` is on.
+pub(crate) fn mount_holding<'a>(mounts: &'a [Mount], path: &Path) -> Option<&'a Mount> {
+    let holding = mounts.iter().filter(|m| path.starts_with(&m.mount_point));
+    // Of mounts stacked on one mount point, this picks the last: the visible one.
+    holding.max_by_key(|m| m.mount_point.as_os_str().len())
+}
+
 /// Marks every mount whose files are also visible at a shorter mount point, so
 /// they are never counted twice. That is a second mount of the same folder, or
 /// a bind mount of a folder inside another mount. Separate btrfs subvolumes are

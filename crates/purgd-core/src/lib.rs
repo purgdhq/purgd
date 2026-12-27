@@ -3,3 +3,4 @@
 //! All safety checks live here, once. The CLI and the app only call into it.
 
 pub mod platform;
+pub mod walker;

@@ -29,7 +29,7 @@
 <text x="78.8" y="248.5" fill="#e6e7ea" textLength="25.2" lengthAdjust="spacingAndGlyphs"> GB</text>
 <text x="112.4" y="248.5" fill="#e6e7ea" textLength="75.6" lengthAdjust="spacingAndGlyphs"> Telegram</text>
 <text x="188.0" y="248.5" fill="#e6e7ea" textLength="50.4" lengthAdjust="spacingAndGlyphs"> media</text>
-<text x="263.6" y="248.5" fill="#8b919b" textLength="571.2" lengthAdjust="spacingAndGlyphs">~/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata/temp_data</text>
+<text x="263.6" y="248.5" fill="#8b919b" textLength="394.8" lengthAdjust="spacingAndGlyphs">~/.var/app/org.telegram…Desktop/tdata/temp_data</text>
 <text x="45.2" y="268.5" fill="#e6e7ea" textLength="33.6" lengthAdjust="spacingAndGlyphs"> 1.1</text>
 <text x="78.8" y="268.5" fill="#e6e7ea" textLength="25.2" lengthAdjust="spacingAndGlyphs"> GB</text>
 <text x="112.4" y="268.5" fill="#e6e7ea" textLength="33.6" lengthAdjust="spacingAndGlyphs"> npm</text>
@@ -50,8 +50,9 @@
 <text x="146.0" y="368.5" fill="#e6e7ea" textLength="67.2" lengthAdjust="spacingAndGlyphs"> package</text>
 <text x="213.2" y="368.5" fill="#e6e7ea" textLength="50.4" lengthAdjust="spacingAndGlyphs"> files</text>
 <text x="288.8" y="368.5" fill="#8b919b" textLength="151.2" lengthAdjust="spacingAndGlyphs">sudo apt-get clean</text>
-<text x="20.0" y="408.5" fill="#4ade80" font-weight="700" textLength="193.2" lengthAdjust="spacingAndGlyphs">┃ Ready to free 5.6 GB?</text>
-<text x="20.0" y="428.5" fill="#4ade80" font-weight="700" textLength="16.8" lengthAdjust="spacingAndGlyphs">┃ </text>
+<rect x="22.5" y="394" width="3.4" height="20" fill="#4ade80"/>
+<text x="20.0" y="408.5" fill="#4ade80" font-weight="700" textLength="193.2" lengthAdjust="spacingAndGlyphs">  Ready to free 5.6 GB?</text>
+<rect x="22.5" y="414" width="3.4" height="20" fill="#4ade80"/>
 <text x="36.8" y="428.5" fill="#e6e7ea" font-weight="700" textLength="92.4" lengthAdjust="spacingAndGlyphs">purgd clean</text>
 <text x="129.2" y="428.5" fill="#8b919b" textLength="462.0" lengthAdjust="spacingAndGlyphs">   See the plan first. Nothing moves until you say yes.</text>
 </g></svg>

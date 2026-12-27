@@ -39,8 +39,9 @@
 <text x="162.8" y="208.5" fill="#e6e7ea" textLength="8.4" lengthAdjust="spacingAndGlyphs">2</text>
 <text x="171.2" y="208.5" fill="#e6e7ea" textLength="42.0" lengthAdjust="spacingAndGlyphs"> days</text>
 <text x="213.2" y="208.5" fill="#e6e7ea" textLength="33.6" lengthAdjust="spacingAndGlyphs"> ago</text>
-<text x="20.0" y="248.5" fill="#4ade80" font-weight="700" textLength="126.0" lengthAdjust="spacingAndGlyphs">┃ Want it gone?</text>
-<text x="20.0" y="268.5" fill="#4ade80" font-weight="700" textLength="16.8" lengthAdjust="spacingAndGlyphs">┃ </text>
+<rect x="22.5" y="234" width="3.4" height="20" fill="#4ade80"/>
+<text x="20.0" y="248.5" fill="#4ade80" font-weight="700" textLength="126.0" lengthAdjust="spacingAndGlyphs">  Want it gone?</text>
+<rect x="22.5" y="254" width="3.4" height="20" fill="#4ade80"/>
 <text x="36.8" y="268.5" fill="#e6e7ea" font-weight="700" textLength="126.0" lengthAdjust="spacingAndGlyphs">purgd clean npm</text>
 <text x="162.8" y="268.5" fill="#8b919b" textLength="369.6" lengthAdjust="spacingAndGlyphs">   It goes to the Trash, so you can undo it.</text>
 </g></svg>

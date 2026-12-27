@@ -1,8 +1,7 @@
-use std::fs;
-use std::io::ErrorKind;
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::PlatformError;
+use super::{PlatformError, read_file};
 
 /// Which package manager a distro is built around.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,53 +30,30 @@ impl Distro {
     /// Reads `etc/os-release` under `root`, or `usr/lib/os-release` if there is none.
     pub fn read(root: &Path) -> Result<Self, PlatformError> {
         let mut path = root.join("etc/os-release");
-        let mut result = fs::read(&path);
-        if matches!(&result, Err(e) if e.kind() == ErrorKind::NotFound) {
+        if !path.exists() {
             path = root.join("usr/lib/os-release");
-            result = fs::read(&path);
         }
-        let bytes = result.map_err(|e| PlatformError::read(&path, e))?;
-        Ok(Self::parse(&String::from_utf8_lossy(&bytes)))
+        Ok(Self::parse(&String::from_utf8_lossy(&read_file(&path)?)))
     }
 
     /// Lines that don't follow the os-release format are ignored.
     pub fn parse(text: &str) -> Self {
+        let values: BTreeMap<&str, String> = text
+            .lines()
+            .filter_map(|line| line.trim().split_once('='))
+            .filter_map(|(key, value)| Some((key, unquote(value)?)))
+            .collect();
+        let get = |key| values.get(key).filter(|value| !value.is_empty()).cloned();
         // Defaults from the os-release spec.
-        let mut id = "linux".to_owned();
-        let mut pretty_name = "Linux".to_owned();
-        let mut id_like = Vec::new();
-        let mut version_id = None;
-
-        for line in text.lines() {
-            let line = line.trim();
-            if line.starts_with('#') {
-                continue;
-            }
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            let Some(value) = unquote(value) else {
-                continue;
-            };
-            match key {
-                "ID" => id = value,
-                "ID_LIKE" => id_like = value.split_whitespace().map(str::to_owned).collect(),
-                "PRETTY_NAME" => pretty_name = value,
-                "VERSION_ID" => version_id = Some(value).filter(|v| !v.is_empty()),
-                _ => {}
-            }
-        }
-
-        let family = std::iter::once(&id)
-            .chain(&id_like)
-            .find_map(|id| family_of(id))
-            .unwrap_or(Family::Unknown);
+        let id = get("ID").unwrap_or_else(|| "linux".to_owned());
+        let id_like = get("ID_LIKE").unwrap_or_default();
+        let mut ids = std::iter::once(&*id).chain(id_like.split_whitespace());
         Self {
+            family: ids.find_map(family_of).unwrap_or(Family::Unknown),
+            id_like: id_like.split_whitespace().map(str::to_owned).collect(),
+            pretty_name: get("PRETTY_NAME").unwrap_or_else(|| "Linux".to_owned()),
+            version_id: get("VERSION_ID"),
             id,
-            id_like,
-            pretty_name,
-            version_id,
-            family,
         }
     }
 }

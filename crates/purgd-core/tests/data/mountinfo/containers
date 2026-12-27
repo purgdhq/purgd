@@ -1,6 +1,0 @@
-29 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw,errors=remount-ro
-101 29 7:0 / /snap/core22/1122 ro,nodev,relatime shared:55 - squashfs /dev/loop0 ro,errors=continue,threads=single
-102 29 7:1 / /snap/firefox/4173 ro,nodev,relatime shared:57 - squashfs /dev/loop1 ro,errors=continue,threads=single
-103 29 8:2 /usr/share/hunspell /var/snap/firefox/common/host-hunspell ro,noexec,noatime shared:1 - ext4 /dev/sda2 rw,errors=remount-ro
-251 29 0:66 / /var/lib/docker/overlay2/0123456789abcdef/merged rw,relatime shared:681 - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/AAAA:/var/lib/docker/overlay2/l/BBBB,upperdir=/var/lib/docker/overlay2/0123456789abcdef/diff,workdir=/var/lib/docker/overlay2/0123456789abcdef/work
-252 29 8:2 /var/lib/containers/storage/overlay /var/lib/containers/storage/overlay rw,relatime - ext4 /dev/sda2 rw,errors=remount-ro

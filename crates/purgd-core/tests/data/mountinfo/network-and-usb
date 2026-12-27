@@ -1,6 +1,0 @@
-29 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw,errors=remount-ro
-310 29 0:71 / /mnt/nas rw,relatime shared:160 - nfs4 nas.example:/export rw,vers=4.2,rsize=1048576,wsize=1048576,hard,proto=tcp,timeo=600,retrans=2,sec=sys
-311 29 0:72 / /media/share rw,relatime shared:161 - cifs //nas.example/share rw,vers=3.1.1,cache=strict
-312 29 0:73 / /home/user/remote rw,nosuid,nodev,relatime shared:162 - fuse.sshfs host.example:/srv rw,user_id=1000,group_id=1000
-320 29 8:17 / /media/user/USB\040DRIVE rw,nosuid,nodev,relatime shared:170 - vfat /dev/sdb1 rw,uid=1000,gid=1000,fmask=0022,dmask=0022
-321 34 8:33 / /run/media/user/backup rw,nosuid,nodev,relatime shared:171 - ext4 /dev/sdc1 rw

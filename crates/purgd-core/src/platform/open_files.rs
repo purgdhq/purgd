@@ -6,52 +6,50 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::PlatformError;
+use super::mounts::unescape;
+use super::{Mount, MountKind, PlatformError, parse_mounts, read_file};
 
-/// Files and working folders in use by running programs, with program names.
+/// Device and inode as `stat` reports them. Two paths to one file have the same.
+pub type FileId = (u64, u64);
+
+/// What running programs use. Files on network mounts are left out: purgd never
+/// scans or cleans those, and looking at one on a dead server would hang.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenFiles {
-    /// Open files, executables, and mapped files such as libraries.
-    pub files: BTreeMap<PathBuf, BTreeSet<String>>,
-    pub working_folders: BTreeMap<PathBuf, BTreeSet<String>>,
-    /// The same files and folders by identity, plus those of programs that see
-    /// other paths, as in a container.
-    pub by_id: BTreeMap<FileId, BTreeSet<String>>,
+    /// Program names by open file, mapped file (executables and libraries) and
+    /// working folder.
+    pub in_use: BTreeMap<FileId, BTreeSet<String>>,
     /// Deleted files that still take up space until the program closes them.
-    pub deleted: Vec<DeletedFile>,
+    pub deleted: BTreeMap<FileId, DeletedFile>,
     /// Programs that were read in full.
     pub read: usize,
-    /// Programs that could not be read in full, usually because they belong to
-    /// another user. What they use is unknown.
+    /// Programs that were not read in full, usually because they belong to
+    /// another user.
     pub unreadable: usize,
-    /// Programs that see other paths, as in a container, and use files that
-    /// could not be identified. `by_id` has only part of what they use.
+    /// The same, for programs that see other mounts, as in a container.
     pub other_namespace: usize,
 }
 
-/// Tells whether two paths lead to the same file, as `stat` reports it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FileId {
-    pub device: u64,
-    pub inode: u64,
-}
-
-impl From<&Metadata> for FileId {
-    fn from(meta: &Metadata) -> Self {
-        Self {
-            device: meta.dev(),
-            inode: meta.ino(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeletedFile {
-    /// Where the file was before it was deleted.
+    /// Where the program saw the file before it was deleted.
     pub path: PathBuf,
-    /// `None` if the file is only mapped: the kernel shows its size to root only.
+    /// `None` if the file is only mapped.
     pub size: Option<u64>,
     pub programs: BTreeSet<String>,
+}
+
+struct Program<'a> {
+    /// Its folder in `/proc`.
+    dir: &'a Path,
+    name: String,
+    /// The folder that its paths start from.
+    root: PathBuf,
+    /// The mounts it sees. Empty if they are not known.
+    mounts: &'a [Mount],
+    /// The mounts purgd sees. A program can hold files opened before it moved to
+    /// another namespace.
+    own_mounts: &'a [Mount],
 }
 
 impl OpenFiles {
@@ -61,254 +59,193 @@ impl OpenFiles {
 
     /// Reads a folder laid out like `/proc`.
     pub fn read(proc: &Path) -> Result<Self, PlatformError> {
-        let own = proc.join("self/ns/mnt");
-        let own_namespace = fs::read_link(&own).map_err(|e| PlatformError::read(&own, e))?;
-        let mut reader = Reader::default();
-        let (mut read, mut unreadable, mut other_namespace) = (0, 0, 0);
-        let list_error = |e| PlatformError::read(proc, e);
-
-        for entry in fs::read_dir(proc).map_err(list_error)? {
-            let entry = entry.map_err(list_error)?;
+        let error = |source| PlatformError::Read {
+            path: proc.to_owned(),
+            source,
+        };
+        let own_namespace = fs::read_link(proc.join("self/ns/mnt")).map_err(error)?;
+        let own_mounts = parse_mounts(&read_file(&proc.join("self/mountinfo"))?, b"")?;
+        let mut found = Self::default();
+        for entry in fs::read_dir(proc).map_err(error)? {
+            let entry = entry.map_err(error)?;
             if !entry.file_name().as_bytes().iter().all(u8::is_ascii_digit) {
                 continue;
             }
             let dir = entry.path();
-            let namespace = match fs::read_link(dir.join("ns/mnt")) {
-                Ok(namespace) => namespace,
-                Err(e) if is_gone(&e) => continue,
-                Err(_) => {
-                    unreadable += 1;
-                    continue;
-                }
-            };
-            let same_paths = namespace == own_namespace;
-            match reader.read_program(&dir, same_paths) {
-                Ok(()) => read += 1,
-                Err(e) if is_gone(&e) => {}
-                Err(_) if same_paths => unreadable += 1,
-                Err(_) => other_namespace += 1,
+            let mut same = true;
+            let result = fs::read_link(dir.join("ns/mnt")).and_then(|namespace| {
+                same = namespace == own_namespace;
+                found.read_program(&dir, same, &own_mounts)
+            });
+            match result {
+                Ok(()) => found.read += 1,
+                Err(e) if is_gone(&e) || !dir.exists() => {}
+                Err(_) if same => found.unreadable += 1,
+                Err(_) => found.other_namespace += 1,
             }
         }
-        Ok(Self {
-            deleted: reader.deleted_files(),
-            files: reader.files,
-            working_folders: reader.working_folders,
-            by_id: reader.by_id,
-            read,
-            unreadable,
-            other_namespace,
-        })
+        Ok(found)
     }
-}
 
-struct Program<'a> {
-    /// Its folder in `/proc`.
-    dir: &'a Path,
-    name: String,
-    /// Whether its paths mean the same files here.
-    same_paths: bool,
-}
-
-#[derive(Default)]
-struct Reader {
-    files: BTreeMap<PathBuf, BTreeSet<String>>,
-    working_folders: BTreeMap<PathBuf, BTreeSet<String>>,
-    by_id: BTreeMap<FileId, BTreeSet<String>>,
-    /// Keyed by identity: one deleted file can be open many times.
-    deleted: BTreeMap<FileId, DeletedFile>,
-    /// Deleted files found in memory maps, keyed by path and inode. The device
-    /// is left out because on btrfs a map shows a different one than `stat`.
-    deleted_maps: BTreeMap<(PathBuf, u64), BTreeSet<String>>,
-}
-
-impl Reader {
-    /// Records what it can, then returns the first error.
-    fn read_program(&mut self, dir: &Path, same_paths: bool) -> io::Result<()> {
+    /// Records what it can, then returns an error if that was not everything.
+    fn read_program(&mut self, dir: &Path, same: bool, own_mounts: &[Mount]) -> io::Result<()> {
         let name = fs::read(dir.join("comm"))?;
+        let their_mounts = if same { Vec::new() } else { mounts_of(dir) };
         let program = Program {
             dir,
             name: String::from_utf8_lossy(name.trim_ascii_end()).into_owned(),
-            same_paths,
+            root: if same { "/".into() } else { dir.join("root") },
+            mounts: if same { own_mounts } else { &their_mounts },
+            own_mounts,
         };
-        [
-            self.read_working_folder(&program),
-            self.read_link(&dir.join("exe"), &program),
-            self.read_open_files(&program),
-            self.read_maps(&program),
-        ]
-        .into_iter()
-        .find(|result| matches!(result, Err(e) if !is_gone(e)))
-        .unwrap_or(Ok(()))
+        let maps = fs::read(dir.join("maps"))?;
+        let lines = maps.split(|&b| b == b'\n').filter_map(parse_map_line);
+        // A file is usually mapped in several pieces, one line each.
+        let mapped: BTreeSet<_> = lines.filter(|(_, _, path)| is_file(path)).collect();
+
+        let mut results = vec![self.read_working_folder(&program)];
+        for file in &mapped {
+            results.push(self.read_mapped(file, &program));
+        }
+        for fd in fs::read_dir(dir.join("fd"))? {
+            results.push(self.read_fd(&fd?.file_name(), &program));
+        }
+        let mut errors = results.into_iter().filter_map(Result::err);
+        errors.find(|e| !is_gone(e)).map_or(Ok(()), Err)
     }
 
+    /// Looks the folder up by path. Following the `cwd` link could hang: after
+    /// `umount -l` it still leads to the dead server, but its path doesn't.
     fn read_working_folder(&mut self, program: &Program) -> io::Result<()> {
-        let link = program.dir.join("cwd");
-        let folder = fs::read_link(&link)?;
-        if program.same_paths {
-            let programs = self.working_folders.entry(folder).or_default();
-            programs.insert(program.name.clone());
+        let folder = fs::read_link(program.dir.join("cwd"))?;
+        match program.look_up(&folder) {
+            Ok(Some(meta)) => self.add(id_of(&meta), None, &folder, program),
+            Err(e) if deleted_path(&folder).is_none() => return Err(e),
+            _ => {}
         }
-        self.add_id(&fs::metadata(link)?, program);
         Ok(())
     }
 
-    fn read_open_files(&mut self, program: &Program) -> io::Result<()> {
-        let mut result = Ok(());
-        for fd in fs::read_dir(program.dir.join("fd"))? {
-            match self.read_link(&fd?.path(), program) {
-                Err(e) if !is_gone(&e) => result = Err(e),
-                _ => {}
-            }
-        }
-        result
-    }
-
-    /// Records the file behind `exe` or an `fd` link.
-    fn read_link(&mut self, link: &Path, program: &Program) -> io::Result<()> {
-        let target = fs::read_link(link)?;
-        if !is_file_path(&target) {
+    fn read_fd(&mut self, fd: &OsStr, program: &Program) -> io::Result<()> {
+        let link = program.dir.join("fd").join(fd);
+        let target = fs::read_link(&link)?;
+        if !is_file(&target) {
             return Ok(());
         }
-        if program.same_paths {
-            self.add_file(target.clone(), &program.name);
+        let info = fs::read_to_string(program.dir.join("fdinfo").join(fd))?;
+        let mut lines = info.lines().filter_map(|line| line.strip_prefix("mnt_id:"));
+        let id = lines.next().and_then(|id| id.trim().parse().ok());
+        if can_stat(program.any_mount(|mount| Some(mount.id) == id))? {
+            // Follows the link on purpose: here it leads to the open file itself.
+            let meta = fs::metadata(&link)?;
+            self.add(id_of(&meta), Some(meta.len()), &target, program);
         }
-        // Follows the link on purpose: here it leads to the open file itself.
-        self.add_open(&target, &fs::metadata(link)?, program);
         Ok(())
     }
 
-    fn read_maps(&mut self, program: &Program) -> io::Result<()> {
-        let maps = fs::read(program.dir.join("maps"))?;
-        // A file is usually mapped in several pieces, one line each.
-        let mapped: BTreeMap<_, _> = maps
-            .split(|&b| b == b'\n')
-            .filter_map(parse_map_line)
-            .filter(|map| is_file_path(&map.path))
-            .map(|map| ((map.path, map.inode), map.range))
-            .collect();
-        let mut result = Ok(());
-        for ((target, inode), range) in mapped {
-            if program.same_paths {
-                self.add_file(target.clone(), &program.name);
-            }
-            match fs::metadata(program.dir.join("map_files").join(range)) {
-                Ok(meta) => self.add_open(&target, &meta, program),
-                // The path is enough here; only a deleted file has none.
-                Err(_) if program.same_paths => {
-                    if let Some(path) = deleted_path(&target) {
-                        let programs = self.deleted_maps.entry((path, inode)).or_default();
-                        programs.insert(program.name.clone());
-                    }
-                }
-                Err(e) if is_gone(&e) => {}
-                Err(e) => result = Err(e),
-            }
+    fn read_mapped(&mut self, file: &MappedFile, program: &Program) -> io::Result<()> {
+        let (device, inode, path) = file;
+        let mount = program.any_mount(|mount| mount.device == *device);
+        if !can_stat(mount)? {
+            return Ok(());
         }
-        result
-    }
-
-    fn add_open(&mut self, target: &Path, meta: &Metadata, program: &Program) {
-        self.add_id(meta, program);
-        if let Some(path) = deleted_path(target).filter(|_| program.same_paths) {
-            self.deleted
-                .entry(meta.into())
-                .or_insert_with(|| DeletedFile {
-                    path,
-                    size: Some(meta.len()),
-                    programs: BTreeSet::new(),
-                })
-                .programs
-                .insert(program.name.clone());
+        let mut id = (device_number(*device), *inode);
+        // On these two, `maps` shows another device than `stat`.
+        if mount.is_some_and(|m| matches!(&*m.fs_type, "btrfs" | "overlay")) {
+            let meta = program.look_up(path)?.filter(|meta| meta.ino() == *inode);
+            id = id_of(&meta.ok_or_else(|| io::Error::other("mapped file was replaced"))?);
         }
+        self.add(id, None, path, program);
+        Ok(())
     }
 
-    fn add_id(&mut self, meta: &Metadata, program: &Program) {
-        let programs = self.by_id.entry(meta.into()).or_default();
-        programs.insert(program.name.clone());
-    }
-
-    /// Deleted files are added too: a live file's name can really end in " (deleted)".
-    fn add_file(&mut self, path: PathBuf, name: &str) {
-        self.files.entry(path).or_default().insert(name.to_owned());
-    }
-
-    /// Joins deleted files that are open with those that are only mapped.
-    fn deleted_files(&mut self) -> Vec<DeletedFile> {
-        let mut mapped = std::mem::take(&mut self.deleted_maps);
-        let mut files = Vec::new();
-        for (id, mut file) in std::mem::take(&mut self.deleted) {
-            if let Some(programs) = mapped.remove(&(file.path.clone(), id.inode)) {
-                file.programs.extend(programs);
-            }
-            files.push(file);
+    fn add(&mut self, id: FileId, size: Option<u64>, target: &Path, program: &Program) {
+        let name = &program.name;
+        self.in_use.entry(id).or_default().insert(name.clone());
+        if let Some(path) = deleted_path(target) {
+            let file = self.deleted.entry(id).or_default();
+            file.path = path;
+            file.size = file.size.or(size);
+            file.programs.insert(name.clone());
         }
-        files.extend(mapped.into_iter().map(|((path, _), programs)| DeletedFile {
-            path,
-            size: None,
-            programs,
-        }));
-        files
     }
 }
 
-struct MapLine {
-    path: PathBuf,
-    inode: u64,
-    /// The name of this piece in `/proc/PID/map_files`.
-    range: String,
-}
+impl Program<'_> {
+    fn any_mount(&self, test: impl Fn(&Mount) -> bool) -> Option<&Mount> {
+        let mut mounts = self.mounts.iter().chain(self.own_mounts);
+        mounts.find(|mount| test(mount))
+    }
 
-/// Parses `start-end perms offset device inode   path`.
-fn parse_map_line(line: &[u8]) -> Option<MapLine> {
-    let mut fields = line.splitn(6, |&b| b == b' ');
-    let (start, end) = str::from_utf8(fields.next()?).ok()?.split_once('-')?;
-    // `maps` pads short addresses with zeros, `map_files` doesn't.
-    let address = |text| u64::from_str_radix(text, 16).ok();
-    let range = format!("{:x}-{:x}", address(start)?, address(end)?);
-    let inode = str::from_utf8(fields.nth(3)?).ok()?.parse().ok()?;
-    let path = fields.next()?.trim_ascii_start();
-    // Here the kernel escapes newlines and nothing else.
-    let mut unescaped = Vec::with_capacity(path.len());
-    let mut rest = path;
-    while let [first, tail @ ..] = rest {
-        if let Some(tail) = rest.strip_prefix(b"\\012") {
-            unescaped.push(b'\n');
-            rest = tail;
-        } else {
-            unescaped.push(*first);
-            rest = tail;
+    /// What is at `path` now, as the program sees it. `None` on a network mount.
+    fn look_up(&self, path: &Path) -> io::Result<Option<Metadata>> {
+        let holding = self
+            .mounts
+            .iter()
+            .filter(|m| path.starts_with(&m.mount_point));
+        // Of mounts stacked on one mount point, this picks the last: the visible one.
+        if !can_stat(holding.max_by_key(|m| m.mount_point.as_os_str().len()))? {
+            return Ok(None);
+        }
+        let inside = path.strip_prefix("/").unwrap_or(path);
+        match fs::symlink_metadata(self.root.join(inside)) {
+            Err(e) if is_gone(&e) => Err(io::Error::other("nothing at this path")),
+            result => result.map(Some),
         }
     }
-    Some(MapLine {
-        path: OsString::from_vec(unescaped).into(),
-        inode,
-        range,
-    })
 }
 
-/// Tells files from sockets, pipes, `[heap]` and shared memory. The kernel names
-/// shared memory like a deleted file, although it was never on a disk.
-fn is_file_path(target: &Path) -> bool {
+/// The mounts a program sees. None for one locked into a folder with `chroot`:
+/// its list starts at that folder, but the paths in `/proc` don't.
+fn mounts_of(dir: &Path) -> Vec<Mount> {
+    let sees_all = fs::read_link(dir.join("root")).is_ok_and(|root| root == Path::new("/"));
+    let text = fs::read(dir.join("mountinfo")).ok().filter(|_| sees_all);
+    text.and_then(|text| parse_mounts(&text, b"").ok())
+        .unwrap_or_default()
+}
+
+/// Whether files on this mount may be looked at. An unknown mount is an error, as
+/// it could be a network mount.
+fn can_stat(mount: Option<&Mount>) -> io::Result<bool> {
+    let mount = mount.ok_or_else(|| io::Error::other("file on an unknown mount"))?;
+    Ok(mount.kind != MountKind::Network)
+}
+
+/// Device, inode and path.
+type MappedFile = ((u32, u32), u64, PathBuf);
+
+/// Parses `start-end perms offset major:minor inode   path`.
+fn parse_map_line(line: &[u8]) -> Option<MappedFile> {
+    let mut fields = line.splitn(6, |&b| b == b' ').skip(3);
+    let (major, minor) = str::from_utf8(fields.next()?).ok()?.split_once(':')?;
+    let number = |text| u32::from_str_radix(text, 16).ok();
+    let inode = str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+    let path = OsString::from_vec(unescape(fields.next()?.trim_ascii_start()));
+    Some(((number(major)?, number(minor)?), inode, path.into()))
+}
+
+fn id_of(meta: &Metadata) -> FileId {
+    (meta.dev(), meta.ino())
+}
+
+/// Joins major and minor the way `stat` does on Linux.
+fn device_number((major, minor): (u32, u32)) -> u64 {
+    let (major, minor) = (u64::from(major), u64::from(minor));
+    (major & !0xfff) << 32 | (major & 0xfff) << 8 | (minor & !0xff) << 12 | minor & 0xff
+}
+
+/// Tells files from sockets, pipes, `[heap]`, graphics buffers and shared memory.
+/// The kernel names shared memory like a deleted file, but it was never on a disk.
+fn is_file(target: &Path) -> bool {
+    const MEMORY: &str = "/memfd:|/dmabuf:|/SYSV|/dev/zero (|/[aio] (|/i915 (|/drm mm object (";
     let name = target.as_os_str().as_bytes();
-    let is_shared_memory = name.ends_with(DELETED)
-        && [
-            b"/memfd:".as_slice(),
-            b"/SYSV",
-            b"/dev/zero ",
-            b"/[aio] ",
-            b"/i915 ",
-            b"/drm mm object ",
-        ]
-        .iter()
-        .any(|prefix| name.starts_with(prefix));
-    target.is_absolute() && !is_shared_memory
+    let mut memory = MEMORY.split('|').map(str::as_bytes);
+    target.is_absolute() && !memory.any(|prefix| name.starts_with(prefix))
 }
-
-const DELETED: &[u8] = b" (deleted)";
 
 /// The original path, if the kernel says the file was deleted.
 fn deleted_path(target: &Path) -> Option<PathBuf> {
-    let path = target.as_os_str().as_bytes().strip_suffix(DELETED)?;
+    let path = target.as_os_str().as_bytes().strip_suffix(b" (deleted)")?;
     Some(OsStr::from_bytes(path).into())
 }
 

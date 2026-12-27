@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use purgd_core::platform::{Distro, MountKind, OpenFiles, PlatformError, current_mounts};
+use purgd_core::platform::{Distro, OpenFiles, PlatformError, current_mounts};
 
 #[derive(Parser)]
 #[command(version, about, arg_required_else_help = true)]
@@ -48,9 +48,6 @@ fn debug_platform() -> Result<(), PlatformError> {
             mount.fs_type,
             mount.mount_point.display()
         );
-        if mount.kind == MountKind::Root && !mount.disks_known {
-            print!("  (disk unknown)");
-        }
         match mount.duplicate_of {
             Some(original) => println!("  (same files as {})", original.display()),
             None => println!(),
@@ -59,10 +56,8 @@ fn debug_platform() -> Result<(), PlatformError> {
 
     let open = OpenFiles::current()?;
     println!("\nFiles in use:");
-    println!("  {} files", open.files.len());
-    println!("  {} working folders", open.working_folders.len());
-    println!("  {} files and folders by identity", open.by_id.len());
-    let sizes: Vec<u64> = open.deleted.iter().filter_map(|file| file.size).collect();
+    println!("  {} files and folders", open.in_use.len());
+    let sizes: Vec<u64> = open.deleted.values().filter_map(|file| file.size).collect();
     println!(
         "  {} deleted but still in use ({} bytes, plus {} files of unknown size)",
         open.deleted.len(),

@@ -1,2 +1,0 @@
-29 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw,errors=remount-ro
-95 29 8:3 / /home rw,relatime shared:50 - ext4 /dev/sda3 rw

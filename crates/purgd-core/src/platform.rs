@@ -6,14 +6,12 @@
 mod distro;
 mod mounts;
 mod open_files;
-mod zpool;
 
-use std::fmt;
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{fmt, fs, io};
 
 pub use distro::{Distro, Family};
-pub use mounts::{Mount, MountKind, current_mounts, mark_removable, parse_mounts};
+pub use mounts::{Mount, MountKind, current_mounts, parse_mounts};
 pub use open_files::{DeletedFile, FileId, OpenFiles};
 
 #[derive(Debug)]
@@ -22,13 +20,11 @@ pub enum PlatformError {
     BadMount { line: String },
 }
 
-impl PlatformError {
-    fn read(path: &Path, source: io::Error) -> Self {
-        Self::Read {
-            path: path.to_owned(),
-            source,
-        }
-    }
+fn read_file(path: &Path) -> Result<Vec<u8>, PlatformError> {
+    fs::read(path).map_err(|source| PlatformError::Read {
+        path: path.to_owned(),
+        source,
+    })
 }
 
 impl fmt::Display for PlatformError {
@@ -48,11 +44,4 @@ impl fmt::Display for PlatformError {
     }
 }
 
-impl std::error::Error for PlatformError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Read { source, .. } => Some(source),
-            Self::BadMount { .. } => None,
-        }
-    }
-}
+impl std::error::Error for PlatformError {}

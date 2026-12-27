@@ -1,80 +1,99 @@
+<div align="center">
+
+<img src="docs/images/logo.svg" alt="" width="96">
+
 # purgd
+
+**Clean system. No surprises.**
+
+A disk cleaner for Linux that explains before it cleans.
 
 [![CI](https://github.com/purgdhq/purgd/actions/workflows/ci.yml/badge.svg)](https://github.com/purgdhq/purgd/actions/workflows/ci.yml)
 [![License: GPL v3+](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-**Clean system. No surprises.**
+<img src="docs/images/scan.svg" alt="purgd scan: what is safe to clean, what needs a look, and the biggest safe items" width="820">
 
-purgd is a disk cleaner for Linux that explains before it cleans:
-1. It finds what is using your disk.
-2. It tells you what each item is, what happens if it goes, and whether it comes back.
-3. It cleans only what you approve, by moving it to the Trash, never by deleting it outright.
+</div>
 
-It's free and open source (GPL-3.0-or-later), Linux only, and works entirely offline.
+> **Early development.** purgd works and is tested, but there is no release yet. Please don't use it on data you can't afford to lose until the first one.
 
-> **Status: early development, not released yet.** The engine (scanning, explaining, safe cleaning with its own Trash) works and is tested. The command-line interface is being built now. A desktop app comes later. Please don't use it on data you can't afford to lose until the first release.
+## Why purgd
 
-## What it looks like
+Most cleaners show a big number and a button. purgd tells you what each item is first.
 
-```console
-$ purgd scan
-✓ Scanned 412 GB in 2.1 s
+- **It explains.** For every item: what it is, what happens if it goes, and whether it comes back.
+- **It asks.** You see the plan and the exact size before anything moves.
+- **It can be undone.** Cleaning moves items to your Trash, the same one your file manager uses.
+- **It stays on your machine.** No network, no telemetry, no account.
 
- Your home folder
+## How it works
 
-  Safe to clean      6.8 GB   12 items
-  Needs a look       3.1 GB    4 items
-  Kept               402 GB   your files, apps, private folders
+### 1. See what takes space
 
-  Biggest safe items
-    2.4 GB  Flatpak download cache   ~/.var/app/…/cache
-    1.1 GB  npm cache                ~/.npm/_cacache
-    255 MB  uv cache                 ~/.cache/uv
-    and 9 more · purgd scan --all
+`purgd scan` sorts what it finds into **Safe to clean**, **Needs a look** and **Kept** (the picture at the top).
 
-Next  purgd clean   shows the plan first; nothing moves until you say yes
-```
+### 2. Understand one item
 
-```sh
-purgd scan              # what takes space, grouped by how safe it is
-purgd explain uv        # what one item is, and what happens if it goes
-purgd clean             # the plan, then confirm, then move to the Trash
-purgd clean --yes       # move all Safe items without asking
-purgd trash             # see, restore or delete what purgd moved
-```
+`purgd explain` tells you what an item is and what happens if you remove it.
+
+<img src="docs/images/explain.svg" alt="purgd explain: what the npm cache is, what happens if it is removed, and that it comes back" width="820">
+
+### 3. Clean what you choose
+
+`purgd clean` shows the plan with every item and its size. Nothing moves until you say yes.
+
+<img src="docs/images/clean.svg" alt="purgd clean: the plan with each item ticked, and the question before anything moves" width="820">
+
+### 4. Change your mind
+
+`purgd trash` lists what purgd moved. Bring anything back, or free the space for good.
+
+<img src="docs/images/trash.svg" alt="purgd trash: the items purgd moved, ready to restore or delete" width="820">
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `purgd scan` | Shows what takes space, grouped by how safe it is to clean |
+| `purgd explain <item>` | Explains one item, and what happens if it goes |
+| `purgd clean` | Shows the plan, asks, then moves the chosen items to the Trash |
+| `purgd clean --yes` | Moves every Safe item without asking. Never touches Needs a look |
+| `purgd trash` | Lists what purgd moved, to restore or delete for good |
+| `purgd history` | Shows every clean, restore and delete, with sizes |
+| `purgd rules` | Shows your own rules. `purgd rules check` finds mistakes in them |
+
+Add `--json` to any command for exact numbers. Piped output is plain text.
 
 ## How it decides
 
-Every item gets one verdict:
+Every item gets one verdict.
 
 | Verdict | Meaning | Cleaned by `--yes`? |
 |---|---|---|
-| **Safe** | Recreated automatically, such as package caches. Any condition ("only when the app isn't running") is one purgd checks itself. | Yes |
+| **Safe** | Recreated automatically, such as package caches. Any condition, like "only when the app isn't running", is one purgd checks itself. | Yes |
 | **Needs a look** | Only you can judge, such as build output or old downloads. You open it and confirm it first. | Never |
 | **Keep** | Your files and the apps you use. | Never |
 | **Protected** | System and private locations such as `~/.ssh`. Never cleaned, never listed. | Never |
 
+You can add your own rules in `~/.config/purgd/rules.toml`, for example to keep a folder purgd would otherwise offer. Rules only reach inside your home folder, and can never make a private or protected location cleanable.
+
 ## Safety
 
-purgd moves and deletes files, so its safety rules are strict and every one is tested:
+purgd moves files, so it holds itself to strict rules. Every one has a test that tries to break it.
 
 - **Scanning never changes anything.**
-- **Cleaning moves to the Trash.** purgd implements the freedesktop Trash itself, so items show up in your file manager's Trash and can be restored from there.
-- **Every item is checked again at the moment it moves:**
-  - it's the same folder that was scanned;
-  - there's no symlink anywhere in its path;
-  - it's on the same drive;
-  - it's not protected;
-  - no program has files open in it.
-- **Exact sizes.** Files with several names are counted once, and space shared through btrfs or XFS copies isn't counted as freed.
-- **Never follows symlinks, never lists private folders, never runs anything found on disk.**
-- **Local only:** no network, no telemetry, no account.
+- **Cleaning moves to the Trash.** Deleting for good happens only in the Trash, and always asks first.
+- **Every item is checked again at the moment it moves.** It must still be the same folder, inside your home, on the same drive, with no symlink in its path, not protected, and not in use by a running program.
+- **Exact sizes.** Files with several names count once, and space shared through btrfs or XFS copies isn't counted as freed.
+- **Private folders stay private.** purgd sizes `~/.ssh`, keyrings and browser profiles without listing what is inside.
+- **Nothing found on disk is ever run.**
+- **Every action is logged,** so `purgd history` shows what moved, when, and how much.
 
-The full list is in [AGENTS.md](AGENTS.md#safety-rules-non-negotiable).
+How each rule is enforced and tested is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#where-each-safety-rule-is-enforced).
 
-## Building from source
+## Install
 
-You need Rust stable on Linux.
+There is no release yet. To build it yourself, you need Linux and [Rust](https://rustup.rs) stable:
 
 ```sh
 git clone https://github.com/purgdhq/purgd
@@ -83,16 +102,20 @@ cargo build --release
 ./target/release/purgd scan
 ```
 
+## Roadmap
+
+- [x] Scanning, explaining and cleaning in the terminal
+- [ ] More locations: old Snap versions, unused Flatpak runtimes, old kernels
+- [ ] First release for testers
+- [ ] System items through a safe, read-only helper
+- [ ] A desktop app
+
 ## Contributing
 
-Contributions are welcome, especially new catalog entries for apps and tools purgd doesn't know yet. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately: see [SECURITY.md](SECURITY.md).
+Contributions are welcome, especially entries for apps and tools purgd doesn't know yet. Start with [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see [SECURITY.md](SECURITY.md).
 
-## Documentation
-
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the code is organised and where the safety checks live
-- [docs/README.md](docs/README.md): design notes and the roadmap
-- [CHANGELOG.md](CHANGELOG.md): what changed in each release
+More: [how the code is organised](docs/ARCHITECTURE.md), [design notes](docs/README.md) and the [changelog](CHANGELOG.md).
 
 ## License
 
-[GPL-3.0-or-later](LICENSE).
+purgd is free software under the [GPL-3.0-or-later](LICENSE).

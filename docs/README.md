@@ -12,6 +12,3 @@ These record how purgd was planned and why. They're kept as written, so some det
 
 - [PLAN.md](PLAN.md): the product plan and its decisions.
 - [CORE-PLAN.md](CORE-PLAN.md): the step-by-step build plan for the engine and CLI.
-- [ASSESSMENT.md](ASSESSMENT.md): a review of the original prototype (gaps, security, resources), which shaped the safety rules.
-- [RESEARCH.md](RESEARCH.md): similar tools and the ideas worth taking from them.
-- [BRANDING.md](BRANDING.md): the name, voice and wording rules.

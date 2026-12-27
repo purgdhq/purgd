@@ -51,6 +51,7 @@ The CLI and the app must never implement their own cleanup logic; both call core
 ## UI and copy
 
 - Simple, calm, minimal: only the information needed to decide. Details behind a disclosure.
+- The name is always lowercase: purgd, also at the start of a sentence.
 - Plain words: "build output", "moved to Trash". Never "junk", "boost", "optimize".
 - Destructive buttons are red and always confirm with the exact size and path.
 - Back/forward and reload restore the exact view.

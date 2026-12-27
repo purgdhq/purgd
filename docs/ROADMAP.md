@@ -24,8 +24,7 @@ What purgd does today, what comes next, and the decisions that shape it. Plans c
 1. **More locations.** One small change each, in this order:
    - hidden space explained: reserved blocks, swap, deleted files still held open, btrfs and Timeshift snapshots;
    - clutter: forgotten installers, AppImages and ISOs in Downloads, empty folders, broken links, exact duplicates, and similar photos last;
-   - **`purgd remove <app>`:** an app and everything tied to it (cache, settings, data, menu entries, login items), each item explained. The app itself goes through its package tool with the exact command shown, and leftovers go to the Trash. Settings and data need a look first. The same work finds what already-removed apps left behind;
-   - catalog entries: AI models (Ollama, Hugging Face, LM Studio), conda environments, Podman storage, rotated system logs.
+   - **`purgd remove <app>`:** an app and everything tied to it (cache, settings, data, menu entries, login items), each item explained. The app itself goes through its package tool with the exact command shown, and leftovers go to the Trash. Settings and data need a look first. The same work finds what already-removed apps left behind.
 2. **First release for testers,** to learn from machines other than the maintainer's.
 3. **Schedules.** `purgd schedule weekly` installs a systemd user timer that cleans only Safe items chosen by rules, logs it and sends a notification.
 4. **Privileged helper.** A read-only scanner reached over D-Bus and authorized by polkit, for system folders and other users' homes (sizes only). System cleanups such as `apt clean` become fixed polkit actions, each with its own prompt.

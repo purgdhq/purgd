@@ -305,6 +305,8 @@ verdict = "review"
 what = "Older messages from the system and its services. The system removes these by itself after a while"
 if-removed = "You can't look up older problems any more"
 comes-back = false
+clean = "tool"
+tool-command = "sudo rm /var/log/*.gz"
 
 [[entry]]
 name = "Old system logs"
@@ -313,6 +315,19 @@ verdict = "review"
 what = "Older messages from the system and its services. The system removes these by itself after a while"
 if-removed = "You can't look up older problems any more"
 comes-back = false
+clean = "tool"
+tool-command = "sudo rm /var/log/*.1"
+
+# Fedora and others put the date in the name.
+[[entry]]
+name = "Old system logs"
+path = "/var/log/*-20*"
+verdict = "review"
+what = "Older messages from the system and its services. The system removes these by itself after a while"
+if-removed = "You can't look up older problems any more"
+comes-back = false
+clean = "tool"
+tool-command = "sudo rm /var/log/*-20*"
 
 # ---- System: containers and virtual machines ----
 
@@ -363,6 +378,17 @@ verdict = "protected"
 what = "Podman images, containers and volumes"
 if-removed = "Podman breaks. Remove images and containers with podman instead"
 comes-back = false
+
+# In the protected folder above, so no rule can make purgd move it.
+[[entry]]
+name = "Podman storage"
+path = "~/.local/share/containers/storage"
+verdict = "review"
+what = "Podman images, containers and volumes, also those of Distrobox and Toolbox"
+if-removed = "Every container that isn't running is lost, with all that is in it, also from Distrobox and Toolbox. What is in use stays, so you may get back less space than shown"
+comes-back = false
+clean = "tool"
+tool-command = "podman system prune"
 
 # ---- System: the rest ----
 
@@ -578,6 +604,24 @@ if-removed = "Downloaded again when needed. Environments share files with this f
 comes-back = true
 condition = "Only when conda isn't running"
 
+[[entry]]
+name = "mamba packages"
+path = "~/.local/share/mamba/pkgs"
+verdict = "safe-if"
+what = "Packages that mamba downloaded"
+if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only when mamba isn't running"
+
+[[entry]]
+name = "micromamba packages"
+path = "~/micromamba/pkgs"
+verdict = "safe-if"
+what = "Packages that mamba downloaded"
+if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only when mamba isn't running"
+
 # ---- Developer tools: installed versions ----
 
 [[entry]]
@@ -665,6 +709,22 @@ name = "conda environments"
 path = "~/.conda/envs"
 verdict = "review"
 what = "Python environments that you made with conda"
+if-removed = "What you run in them stops working until you make them again"
+comes-back = false
+
+[[entry]]
+name = "mamba environments"
+path = "~/.local/share/mamba/envs"
+verdict = "review"
+what = "Python environments that you made with mamba"
+if-removed = "What you run in them stops working until you make them again"
+comes-back = false
+
+[[entry]]
+name = "micromamba environments"
+path = "~/micromamba/envs"
+verdict = "review"
+what = "Python environments that you made with mamba"
 if-removed = "What you run in them stops working until you make them again"
 comes-back = false
 
@@ -1110,8 +1170,25 @@ name = "Hugging Face models"
 path = "~/.cache/huggingface/hub"
 verdict = "review"
 what = "AI models and data that you downloaded"
-if-removed = "The programs that use a model have to download it again, which can take hours"
+if-removed = "The programs that use a model have to download it again, which can take hours. Some need a login"
 comes-back = true
+
+[[entry]]
+name = "Hugging Face datasets"
+path = "~/.cache/huggingface/datasets"
+verdict = "review"
+what = "Data that was converted so programs can read it fast"
+if-removed = "The programs that use it have to convert it again, which can take hours"
+comes-back = true
+
+[[entry]]
+name = "Hugging Face upload cache"
+path = "~/.cache/huggingface/xet"
+verdict = "safe-if"
+what = "Parts of files, kept to make uploads faster"
+if-removed = "An upload that stopped halfway starts from the beginning"
+comes-back = true
+condition = "Only when no program that uses Hugging Face is running"
 
 [[entry]]
 name = "LM Studio models"
@@ -1128,6 +1205,32 @@ verdict = "review"
 what = "AI models that you downloaded"
 if-removed = "The programs that use a model have to download it again, which can take hours. Models you added by hand do not come back"
 comes-back = true
+
+# The chats are in the same folder, so only the models count.
+[[entry]]
+name = "GPT4All models"
+path = "~/.local/share/nomic.ai/GPT4All/*.gguf"
+verdict = "review"
+what = "An AI model that you downloaded"
+if-removed = "You can't chat with this model until you download it again. A model you added by hand does not come back"
+comes-back = true
+
+[[entry]]
+name = "GPT4All models for Python"
+path = "~/.cache/gpt4all"
+verdict = "review"
+what = "AI models that Python programs downloaded"
+if-removed = "The programs that use a model have to download it again, which can take hours"
+comes-back = true
+
+[[entry]]
+name = "PyTorch models"
+path = "~/.cache/torch/hub"
+verdict = "safe-if"
+what = "AI models that PyTorch downloaded by itself"
+if-removed = "Downloaded again when needed, which can take a while"
+comes-back = true
+condition = "Only when no program that uses PyTorch is running"
 
 # ---- Your own files ----
 

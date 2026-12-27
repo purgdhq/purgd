@@ -671,6 +671,47 @@ fn what_other_programs_keep_comes_with_its_command() {
 }
 
 #[test]
+fn podman_storage_only_shows_the_command() {
+    let mut demo = Demo::new();
+    let storage = "me/.local/share/containers/storage";
+    let layer = format!("{storage}/overlay/a/diff/app");
+    demo.fixture = demo
+        .fixture
+        .file(&format!("{layer}/package.json"), 10, SystemTime::now())
+        .file(
+            &format!("{layer}/node_modules/a"),
+            3_000_000,
+            SystemTime::now(),
+        );
+    let command = "podman system prune";
+    let row = format!("    3 MB  Podman storage, needs a look   {command}\n");
+    let shown = demo.plain("scan --all");
+    let text = &shown.has(&["\nSystem", &row]).text;
+    // It isn't in the sum of what purgd can clean, and nothing in it is an item.
+    assert!(
+        text.contains("Needs a look        6 MB    2 items"),
+        "{text}"
+    );
+    demo.plain("explain podman-storage").has(&[
+        "Podman storage  ● System",
+        "also from Distrobox and Toolbox",
+        &format!("\nWant it gone?\n{command}   Run it yourself.\n"),
+    ]);
+    demo.refuses(
+        "clean --review podman-storage",
+        &["Run this yourself", command],
+    );
+    demo.plain("clean --yes");
+    assert!(
+        demo.fixture
+            .root()
+            .join(layer)
+            .join("node_modules/a")
+            .exists()
+    );
+}
+
+#[test]
 fn every_screen_is_spaced_the_same_and_ends_with_one_hint() {
     let folder = "a-folder-with-a-name-that-is-much-too-long-for-the-column";
     let rules = format!("[[entry]]\npath = '~/{folder}'\nverdict = 'safe'\nname = 'Long'\n");

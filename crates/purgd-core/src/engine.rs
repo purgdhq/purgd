@@ -332,7 +332,7 @@ impl Engine {
             },
             group: match finding.verdict {
                 Verdict::Keep | Verdict::Protected => Group::Kept,
-                _ if inside.is_none() || finding.source == Source::Leftover => Group::System,
+                _ if inside.is_none() || entry.tool_command.is_some() => Group::System,
                 Verdict::Review => Group::Review,
                 Verdict::Safe | Verdict::SafeIf => Group::Safe,
             },

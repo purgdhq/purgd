@@ -4,6 +4,11 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+### Added
+
+- More known locations: Hugging Face datasets and uploads (also where `HF_HOME` points), GPT4All, PyTorch and mamba.
+- Podman storage and old system logs now need a look, each with the command that removes them.
+
 ## [0.1.0] - 2026-12-27
 
 The first release, for testers. purgd finds what takes space in your home folder, explains each item in plain words, and moves only what you choose to the Trash.

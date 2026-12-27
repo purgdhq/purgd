@@ -350,6 +350,7 @@ fn moved_folders_are_known_as_well() {
         "XDG_CONFIG_HOME /data/c ~/.config /slack/Cache",
         "XDG_DATA_HOME /home/me/d ~/.local/share /keyrings",
         "XDG_CACHE_HOME /data/cache ~/.cache /pip",
+        "HF_HOME /data/ai ~/.cache/huggingface /hub",
         // Settings right in the home: only what is protected counts.
         "XDG_CONFIG_HOME /home/me ~/.config /chromium",
     ] {
@@ -367,8 +368,90 @@ fn moved_folders_are_known_as_well() {
 }
 
 #[test]
+fn models_and_environments_need_a_look() {
+    let catalog = built_in(Family::Unknown);
+    for (path, expected) in [
+        ("~/.cache/huggingface/hub/models--a", Verdict::Review),
+        ("~/.cache/huggingface/datasets/a", Verdict::Review),
+        ("~/.cache/huggingface/xet/a/staging", Verdict::SafeIf),
+        ("~/.local/share/nomic.ai/GPT4All/a.gguf", Verdict::Review),
+        ("~/.cache/gpt4all/a.gguf", Verdict::Review),
+        ("~/.cache/torch/hub/checkpoints/a.pth", Verdict::SafeIf),
+        ("~/.local/share/mamba/pkgs/a", Verdict::SafeIf),
+        ("~/.local/share/mamba/envs/a", Verdict::Review),
+        ("~/micromamba/pkgs/a", Verdict::SafeIf),
+        ("~/micromamba/envs/a", Verdict::Review),
+    ] {
+        assert_eq!(verdict(&catalog, path), expected, "{path}");
+    }
+    let moved = Catalog::new(&moved("HF_HOME", Path::new("/data/ai")), Family::Unknown);
+    // A login, chats and what the user made are never offered.
+    for path in [
+        "~/.cache/huggingface/token",
+        "/data/ai/token",
+        "~/.local/share/nomic.ai/GPT4All/gpt4all-1.chat",
+        "~/.local/share/nomic.ai/GPT4All/localdocs_v3.db",
+        "~/micromamba/bin",
+    ] {
+        let path = path.replace('~', "/home/me");
+        assert!(moved.find(Path::new(&path)).is_none(), "{path}");
+    }
+}
+
+#[test]
+fn podman_storage_is_only_for_its_own_command() {
+    const STORAGE: &str = "~/.local/share/containers/storage";
+    let rules = with_rules(&rule("~/.local/**/diff", "verdict = 'safe'")).unwrap();
+    for inside in ["", "/overlay/a/diff", "/volumes/b"] {
+        let found = find(&rules, &format!("{STORAGE}{inside}"));
+        assert_eq!(found.entry.verdict(), Verdict::Review, "{inside}");
+        assert_eq!(found.entry.clean, Clean::Tool, "{inside}");
+        let path = format!("{STORAGE}{inside}");
+        refused(&path, "verdict = 'safe'", "Podman data");
+    }
+    let machine = "~/.local/share/containers/podman/machine";
+    assert_eq!(verdict(&rules, machine), Verdict::Protected);
+}
+
+#[test]
+fn old_system_logs_have_a_command() {
+    let catalog = built_in(Family::Unknown);
+    for (name, command) in [
+        ("syslog.2.gz", "sudo rm /var/log/*.gz"),
+        ("syslog.1", "sudo rm /var/log/*.1"),
+        ("messages-20261220", "sudo rm /var/log/*-20*"),
+        ("messages-20261220.gz", "sudo rm /var/log/*.gz"),
+    ] {
+        let found = find(&catalog, &format!("/var/log/{name}"));
+        assert_eq!(found.entry.verdict(), Verdict::Review, "{name}");
+        assert_eq!(found.entry.tool_command.as_deref(), Some(command));
+    }
+    for name in ["syslog", "messages", "btmp"] {
+        assert!(catalog.find(&Path::new("/var/log").join(name)).is_none());
+    }
+}
+
+#[test]
+fn a_variable_does_not_open_a_protected_folder() {
+    for (variable, folder, inside) in [
+        ("HF_HOME", "/home/me/Documents", "datasets"),
+        ("HF_HOME", "/home/me/Documents/ai", "hub"),
+        ("XDG_CACHE_HOME", "/home/me/Pictures", "pip"),
+    ] {
+        let catalog = Catalog::new(&moved(variable, Path::new(folder)), Family::Apt);
+        let path = format!("{folder}/{inside}");
+        assert_eq!(verdict(&catalog, &path), Verdict::Protected, "{path}");
+        assert_eq!(verdict(&catalog, "~/.cache/pip"), Verdict::Safe);
+    }
+    let catalog = Catalog::new(&moved("XDG_DATA_HOME", Path::new("/data/d")), Family::Apt);
+    let podman = verdict(&catalog, "/data/d/containers/storage");
+    assert_eq!(podman, Verdict::Review);
+}
+
+#[test]
 fn only_known_entries_are_exceptions_inside_protected_folders() {
     const OLLAMA: &str = "/usr/share/ollama/.ollama/models";
+    const PODMAN: &str = "~/.local/share/containers/storage";
     let catalog = built_in(Family::Unknown);
     for entry in tables("entry") {
         let path = entry["path"].as_str().unwrap().replace('*', "x");
@@ -379,7 +462,7 @@ fn only_known_entries_are_exceptions_inside_protected_folders() {
         let around = Path::new(&path).parent().unwrap().to_str().unwrap();
         let around = catalog.find(Path::new(&around.replace('~', "/home/me")));
         let is_inside = around.is_some_and(|m| m.entry.verdict() == Verdict::Protected);
-        assert_eq!(is_inside, path == OLLAMA, "{path}");
+        assert_eq!(is_inside, [OLLAMA, PODMAN].contains(&&*path), "{path}");
     }
     assert_eq!(verdict(&catalog, &format!("{OLLAMA}/x")), Verdict::Review);
     for path in [

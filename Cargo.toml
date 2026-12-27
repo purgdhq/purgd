@@ -8,4 +8,5 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
+purgd-core = { path = "crates/purgd-core" }
 purgd-fixtures = { path = "crates/purgd-fixtures" }

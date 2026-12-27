@@ -66,8 +66,11 @@ pub struct Folder {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LargeFile {
     pub path: PathBuf,
+    /// Index in [`Scan::folders`] of the folder that it is in.
+    pub folder: u32,
     pub id: FileId,
     pub disk: u64,
+    pub apparent: u64,
     pub modified: i64,
 }
 
@@ -86,7 +89,8 @@ pub struct Scan {
     /// Every folder, parents before what is inside them. Nothing inside a
     /// sensitive folder is listed, here or below.
     pub folders: Vec<Folder>,
-    /// By path. A file with several names is listed once.
+    /// By folder. A file with several names is listed once, in the folder where it
+    /// counts.
     pub large_files: Vec<LargeFile>,
     pub projects: Vec<Project>,
     /// Mount points that were not entered, and other places with the same files as
@@ -180,7 +184,7 @@ impl Totals {
         }
     }
 
-    fn add(&mut self, other: Self) {
+    pub(crate) fn add(&mut self, other: Self) {
         self.disk += other.disk;
         self.apparent += other.apparent;
         self.files += other.files;
@@ -188,7 +192,7 @@ impl Totals {
     }
 
     /// Keeps `newest`. A file can grow between being added and removed.
-    fn remove(&mut self, other: Self) {
+    pub(crate) fn remove(&mut self, other: Self) {
         self.disk = self.disk.saturating_sub(other.disk);
         self.apparent = self.apparent.saturating_sub(other.apparent);
         self.files = self.files.saturating_sub(other.files);
@@ -208,7 +212,8 @@ impl Walk<'_> {
         let mut state = walker.state.into_inner().unwrap();
         state.scan.stopped = self.stop.load(Ordering::Relaxed);
         let mut seen = HashSet::new();
-        state.scan.large_files.sort();
+        let place = |file: &LargeFile| (file.path.parent().map(PathBuf::from), file.path.clone());
+        state.scan.large_files.sort_by_cached_key(place);
         state.scan.large_files.retain(|file| seen.insert(file.id));
         state.scan.add_up();
         (state.scan.started, state.scan.finished) = (started, now());
@@ -324,8 +329,10 @@ impl<'a> Walker<'a> {
         if totals.disk >= LARGE_FILE && !job.sensitive {
             found.large_files.push(LargeFile {
                 path: job.path.join(name),
+                folder: job.folder,
                 id,
                 disk: totals.disk,
+                apparent: totals.apparent,
                 modified: totals.newest,
             });
         }

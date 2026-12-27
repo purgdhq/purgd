@@ -30,7 +30,7 @@ pub(crate) enum Part {
 
 impl Part {
     /// Whether one name can fit both.
-    fn meets(&self, other: &Self) -> bool {
+    pub(super) fn meets(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Names(mine), Self::Names(other)) => mine.iter().any(|n| other.contains(n)),
             (Self::Names(names), Self::Like(text)) | (Self::Like(text), Self::Names(names)) => {

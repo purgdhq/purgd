@@ -468,3 +468,19 @@ impl Drop for Mounts {
         }
     }
 }
+
+#[test]
+fn large_file_with_several_names_is_listed_where_it_counts() {
+    // By path alone `a/b/file` would come first, but the size counts in `a`.
+    let fixture = Fixture::new()
+        .file("a/b/file", LARGE_FILE, at(1))
+        .hardlink("a/other", "a/b/file");
+    let root = fixture.root();
+    let scan = walk_root(&fixture);
+    let [file] = &scan.large_files[..] else {
+        panic!("{:?}", scan.large_files);
+    };
+    assert_eq!(file.path, root.join("a/other"));
+    assert_eq!(scan.path(file.folder), root.join("a"));
+    assert!(folder(&scan, &root.join("a/b")).totals.disk < LARGE_FILE);
+}

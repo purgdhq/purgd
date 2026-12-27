@@ -151,8 +151,10 @@ fn prune_keeps_ten_finished_scans_and_gives_back_space() {
     let id = scan.folders[1].id;
     scan.large_files.push(LargeFile {
         path: "/large".into(),
+        folder: 1,
         id,
         disk: 1,
+        apparent: 1,
         modified: 1,
     });
     let large = size(&path);

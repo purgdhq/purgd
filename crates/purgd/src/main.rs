@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
+use purgd_core::assess::{assess, total};
 use purgd_core::catalog::{Catalog, Verdict};
 use purgd_core::platform::{Distro, Home, MountKind, OpenFiles, PlatformError, current_mounts};
 use purgd_core::store::Store;
@@ -35,6 +36,8 @@ enum Debug {
     Walk { path: Option<PathBuf> },
     /// Measure the whole system and save the result
     Store,
+    /// Measure the whole system and show what may be cleaned
+    Assess,
     /// Check the user's rules, and show what purgd knows about paths
     Rules {
         /// Read rules from this file instead
@@ -49,6 +52,7 @@ fn main() -> ExitCode {
         Command::Debug(Debug::Platform) => debug_platform(),
         Command::Debug(Debug::Walk { path }) => debug_walk(path),
         Command::Debug(Debug::Store) => debug_store(),
+        Command::Debug(Debug::Assess) => debug_assess(),
         Command::Debug(Debug::Rules { rules, paths }) => debug_rules(rules, &paths),
     };
     match result {
@@ -139,6 +143,62 @@ fn debug_rules(rules: Option<PathBuf>, paths: &[PathBuf]) -> Result<(), Box<dyn 
         if found.holds_protected && verdict != Verdict::Protected {
             println!("  Something inside is protected");
         }
+    }
+    Ok(())
+}
+
+fn debug_assess() -> Result<(), Box<dyn Error>> {
+    let home = Home::current().ok_or("Can't find your home folder. Set HOME and try again.")?;
+    let mut catalog = Catalog::new(&home, Distro::current()?.family);
+    catalog.load_rules(&home.config().join("purgd/rules.toml"));
+    if let Some(error) = catalog.rules_error() {
+        println!("Rules: {error}");
+    }
+    let scan = walk(None)?;
+    let start = Instant::now();
+    let open = OpenFiles::current()?;
+    let read = start.elapsed();
+    let mut findings = assess(&scan, &catalog, &open);
+    println!(
+        "\rOpen files: {read:.2?}, assessment: {:.2?}",
+        start.elapsed() - read
+    );
+
+    findings.sort_by_key(|finding| Reverse(finding.totals.disk));
+    for verdict in [
+        Verdict::Safe,
+        Verdict::SafeIf,
+        Verdict::Review,
+        Verdict::Keep,
+        Verdict::Protected,
+    ] {
+        let group: Vec<_> = findings.iter().filter(|f| f.verdict == verdict).collect();
+        let bytes = total(&findings, verdict).disk;
+        println!("\n{verdict:?}: {} findings, {bytes} bytes", group.len());
+        for finding in group.iter().take(15) {
+            let idle = (scan.finished - finding.totals.newest) / (24 * 60 * 60);
+            let (path, name) = (finding.path.display(), &finding.entry.name);
+            println!("  {:>15}  {path}", finding.totals.disk);
+            println!(
+                "{:19}{name} ({:?}), idle for {idle} days",
+                "", finding.source
+            );
+            let condition = finding
+                .entry
+                .condition
+                .iter()
+                .filter(|_| finding.clean.is_some());
+            for text in condition.chain(&finding.reason) {
+                println!("{:19}{text}", "");
+            }
+            if !finding.in_use.is_empty() {
+                println!("{:19}In use by {:?}", "", finding.in_use);
+            }
+        }
+    }
+    println!("\n{} findings", findings.len());
+    if open.incomplete > 0 {
+        println!("{} programs could not be checked", open.incomplete);
     }
     Ok(())
 }

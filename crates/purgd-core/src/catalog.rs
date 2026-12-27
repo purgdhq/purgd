@@ -3,6 +3,7 @@
 mod pattern;
 
 use std::cmp::Reverse;
+use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
@@ -11,6 +12,7 @@ use std::{fmt, fs};
 use serde::Deserialize;
 use toml::Spanned;
 
+use crate::assess::Build;
 use crate::platform::{Family, Home};
 pub(crate) use pattern::Part;
 pub use pattern::Pattern;
@@ -73,9 +75,10 @@ struct Sensitive {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BuiltIn {
+pub(crate) struct BuiltIn {
     sensitive: Vec<Sensitive>,
     entry: Vec<Entry>,
+    pub build: Vec<Build>,
 }
 
 #[derive(Deserialize)]
@@ -85,7 +88,7 @@ struct Rules {
     entry: Vec<Spanned<Entry>>,
 }
 
-static BUILT_IN: LazyLock<BuiltIn> = LazyLock::new(|| {
+pub(crate) static BUILT_IN: LazyLock<BuiltIn> = LazyLock::new(|| {
     toml::from_str(include_str!("../catalog.toml")).expect("tests check the built-in catalog")
 });
 
@@ -96,8 +99,17 @@ pub(crate) static SENSITIVE: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
     patterns.collect()
 });
 
+/// What is said about every sensitive folder.
+pub(crate) static PRIVATE: LazyLock<Entry> = LazyLock::new(|| Entry {
+    name: "Keys, passwords or a browser profile".into(),
+    verdict: Some(Verdict::Protected),
+    what: "Private data. purgd only looks at its size".into(),
+    if_removed: "You may lose passwords, keys or access for good".into(),
+    ..Entry::default()
+});
+
 pub struct Catalog {
-    home: PathBuf,
+    pub(crate) home: PathBuf,
     built_in: Vec<Entry>,
     rules: Vec<Entry>,
     rules_error: Option<RulesError>,
@@ -112,7 +124,7 @@ pub struct Match<'a> {
     /// A rule of the user calls this safe, but the built-in catalog doesn't, for
     /// all of it or for something inside.
     pub user_override: bool,
-    /// Something inside may be protected, so it can't be cleaned as a whole.
+    /// Something inside must or may have to stay, so it can't be cleaned as a whole.
     pub holds_protected: bool,
 }
 
@@ -138,12 +150,8 @@ impl Catalog {
         let applies = |e: &&Entry| e.families.as_ref().is_none_or(|f| f.contains(&family));
         let entries = BUILT_IN.entry.iter().filter(applies).cloned();
         let sensitive = SENSITIVE.iter().map(|path| Entry {
-            name: "Keys, passwords or a browser profile".into(),
             path: path.clone(),
-            verdict: Some(Verdict::Protected),
-            what: "Private data. purgd only looks at its size".into(),
-            if_removed: "You may lose passwords, keys or access for good".into(),
-            ..Entry::default()
+            ..PRIVATE.clone()
         });
         let built_in = entries.chain(sensitive).flat_map(|entry| {
             let paths = match (&entry.user_dir, &user_dirs) {
@@ -198,7 +206,12 @@ impl Catalog {
             .map_err(|e| error(e.span().and_then(|span| line(span.start)), e.message()))?;
         let checked = rules.entry.into_iter().map(|rule| {
             let start = rule.span().start;
-            let rule = self.check(rule.into_inner());
+            let mut rule = self.check(rule.into_inner());
+            if let (Ok(rule), Some(line)) = (&mut rule, line(start))
+                && rule.name.is_empty()
+            {
+                rule.name = format!("Your rule on line {line}");
+            }
             rule.map_err(|message| error(line(start), &message))
         });
         checked.collect()
@@ -235,7 +248,17 @@ impl Catalog {
     /// rules, the built-in catalog. Of several, the one with the most names in its
     /// path wins, then the most parts of names, the fewest `**`, and the first in the
     /// file.
-    pub fn find<'a>(&'a self, path: &Path) -> Option<Match<'a>> {
+    pub fn find(&self, path: &Path) -> Option<Match<'_>> {
+        self.find_if(path, &|_, _| true)
+    }
+
+    /// Only with entries that pass `test`. It also gets how far up the folder is that
+    /// the entry is about.
+    pub(crate) fn find_if<'a>(
+        &'a self,
+        path: &Path,
+        test: &dyn Fn(&Entry, usize) -> bool,
+    ) -> Option<Match<'a>> {
         // Such a path could lead out of the folder that it seems to be in.
         if path.components().any(|part| part == Component::ParentDir) {
             return None;
@@ -243,6 +266,7 @@ impl Catalog {
         let at = Pattern::exactly(path);
         let best = |entries: &mut dyn Iterator<Item = &'a Entry>| {
             let covering = entries.filter_map(|entry| Some((entry, entry.path.covers(&at)?)));
+            let covering = covering.filter(|(entry, up)| test(entry, *up));
             // Of equals, `min` picks the first.
             covering.min_by_key(|(entry, _)| Reverse(entry.path.precision()))
         };
@@ -260,11 +284,36 @@ impl Catalog {
         let mut doubts = inside.chain(built_in.map(|(entry, _)| entry));
         Some(Match {
             entry,
-            folder,
             is_user_rule,
             user_override: is_user_rule && is_safe(entry) && doubts.any(|entry| !is_safe(entry)),
-            holds_protected: protected(all()).any(|entry| reaches(&entry)),
+            holds_protected: !self.kept_inside(&folder, entry).is_empty(),
+            folder,
         })
+    }
+
+    /// What must stay and may be inside `folder`, which is what `entry` is about: all
+    /// that is protected, and what the user keeps with a more specific rule.
+    pub(crate) fn kept_inside(&self, folder: &Path, entry: &Entry) -> Vec<&Entry> {
+        let (at, precision) = (Pattern::exactly(folder), entry.path.precision());
+        let is_kept =
+            |rule: &&Entry| rule.verdict() == Verdict::Keep && rule.path.precision() > precision;
+        let kept = self.rules.iter().filter(is_kept);
+        let all = kept.chain(protected(self.rules.iter().chain(&self.built_in)));
+        all.filter(|entry| at.can_hold(&entry.path)).collect()
+    }
+
+    /// Whether an entry can be about something with this name. Much faster than
+    /// `find`, which can then be left out for nearly everything on the disk.
+    pub(crate) fn has_name(&self, name: &OsStr) -> bool {
+        let name = Part::Names(vec![name.into()]);
+        let last = |entry: &Entry| {
+            entry
+                .path
+                .parts
+                .last()
+                .is_some_and(|part| part.meets(&name))
+        };
+        self.rules.iter().chain(&self.built_in).any(last)
     }
 }
 

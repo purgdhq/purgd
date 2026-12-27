@@ -1,0 +1,324 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, SystemTime};
+
+use purgd_core::assess::{About, Finding, Source, assess, total};
+use purgd_core::catalog::{Catalog, Clean, Verdict};
+use purgd_core::platform::{Family, Home, OpenFiles};
+use purgd_core::walker::{LARGE_FILE, Scan, Walk};
+use purgd_fixtures::Fixture;
+
+const VERDICTS: [Verdict; 5] = [
+    Verdict::Safe,
+    Verdict::SafeIf,
+    Verdict::Review,
+    Verdict::Keep,
+    Verdict::Protected,
+];
+
+fn days_ago(days: u64) -> SystemTime {
+    SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)
+}
+
+/// Files of 5000 bytes, last changed 100 days ago, in a home folder.
+fn home_with(files: &str) -> Fixture {
+    let files = files.split_whitespace();
+    files.fold(Fixture::new(), |fixture, file| {
+        fixture.file(&format!("me/{file}"), 5000, days_ago(100))
+    })
+}
+
+fn scan(fixture: &Fixture) -> Scan {
+    Walk {
+        roots: &[fixture.root()],
+        mounts: &[],
+        homes: &[Home::new(fixture.root().join("me"))],
+        stop: &AtomicBool::new(false),
+        progress: &|_| {},
+    }
+    .run()
+}
+
+fn catalog(fixture: &Fixture, rules: &str) -> Catalog {
+    let home = Home::new(fixture.root().join("me"));
+    let mut catalog = Catalog::new(&home, Family::Apt);
+    let path = fixture.outside().join("rules.toml");
+    fs::write(&path, rules).unwrap();
+    catalog.load_rules(&path);
+    assert!(
+        catalog.rules_error().is_none(),
+        "{:?}",
+        catalog.rules_error()
+    );
+    catalog
+}
+
+fn rule(path: &str, rest: &str) -> String {
+    format!("[[entry]]\npath = \"{path}\"\n{rest}\n")
+}
+
+/// Path in the home, verdict and source of each finding, by path. Also checks that
+/// every byte is in one finding at most.
+fn list(scan: &Scan, findings: &[Finding]) -> Vec<(String, Verdict, Source)> {
+    let home = scan.path(0).join("me");
+    let outermost = findings.iter().filter(|f| f.outer.is_none());
+    let whole = outermost.map(|finding| match finding.about {
+        About::Folder(folder) => scan.folders[folder as usize].totals.disk,
+        About::File(file) => scan.large_files[file].disk,
+    });
+    let by_verdict = VERDICTS.map(|verdict| total(findings, verdict).disk);
+    let each: u64 = findings.iter().map(|finding| finding.totals.disk).sum();
+    assert_eq!(each, whole.sum::<u64>());
+    assert_eq!(each, by_verdict.iter().sum::<u64>());
+    for finding in findings {
+        let stays = matches!(finding.verdict, Verdict::Keep | Verdict::Protected);
+        assert_eq!(
+            finding.clean.is_none(),
+            stays || finding.holds_protected,
+            "{finding:?}"
+        );
+        assert_eq!(
+            finding.reason.is_some(),
+            finding.holds_protected,
+            "{finding:?}"
+        );
+    }
+    let path = |f: &Finding| f.path.strip_prefix(&home).unwrap().display().to_string();
+    let mut list: Vec<_> = findings
+        .iter()
+        .map(|f| (path(f), f.verdict, f.source))
+        .collect();
+    list.sort_by(|a, b| a.0.cmp(&b.0));
+    list
+}
+
+fn find<'f, 'a>(findings: &'f [Finding<'a>], path: PathBuf) -> &'f Finding<'a> {
+    let mut findings = findings.iter();
+    findings
+        .find(|f| f.path == path)
+        .unwrap_or_else(|| panic!("no finding for {path:?}"))
+}
+
+fn disk(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let own = fs::symlink_metadata(path).unwrap().blocks() * 512;
+    let inside = fs::read_dir(path).into_iter().flatten();
+    own + inside
+        .map(|entry| disk(&entry.unwrap().path()))
+        .sum::<u64>()
+}
+
+#[test]
+fn known_folders_are_findings_and_unknown_ones_are_not() {
+    let fixture = home_with(
+        ".cache/pip/a/b .cache/unknown/a work/notes \
+         .claude/projects/a .ssh/keys/id .config/chromium/p/key Documents/app/target/a",
+    )
+    // A sensitive folder that only the walker can recognise.
+    .file("disk/mozilla/key", 5000, days_ago(1))
+    .symlink("me/.var/app/x/config", "../../../../disk");
+    let scan = scan(&fixture);
+    let catalog = catalog(&fixture, "");
+    let mut findings = assess(&scan, &catalog, &OpenFiles::default());
+    let moved = findings
+        .iter()
+        .position(|f| f.path == fixture.root().join("disk/mozilla"));
+    let moved = findings.swap_remove(moved.unwrap());
+    assert_eq!((moved.verdict, moved.totals.files), (Verdict::Protected, 1));
+
+    use {Source::BuiltIn, Verdict::*};
+    let found = list(&scan, &findings);
+    let expected = [
+        (".cache/pip", Safe),
+        (".claude", Keep),
+        (".claude/projects", Review),
+        (".config/chromium", Protected),
+        (".ssh", Protected),
+        ("Documents", Protected),
+    ];
+    assert_eq!(
+        found,
+        expected.map(|(path, verdict)| (path.to_owned(), verdict, BuiltIn))
+    );
+    // The inner one is not counted in the outer one.
+    let home = fixture.root().join("me");
+    let outer = find(&findings, home.join(".claude"));
+    let inner = find(&findings, home.join(".claude/projects"));
+    assert_eq!(inner.totals.disk, disk(&inner.path));
+    assert_eq!(outer.totals.disk, disk(&outer.path) - disk(&inner.path));
+    assert_eq!((outer.totals.files, inner.totals.files), (0, 1));
+    assert_eq!(findings[inner.outer.unwrap()].path, outer.path);
+}
+
+#[test]
+fn build_output_belongs_to_the_innermost_project() {
+    let fixture = home_with(
+        "rust/Cargo.toml rust/target/debug/a rust/src/target/a rust/src/node_modules/a \
+         web/package.json web/node_modules/dep/package.json web/node_modules/dep/node_modules/a \
+         web/packages/ui/package.json web/packages/ui/node_modules/a web/packages/ui/.next/a \
+         web/packages/target/a py/pyproject.toml py/.venv/a py/__pycache__/a py/build/a \
+         go/go.mod go/target/a \
+         .nvm/node/lib/node_modules/npm/package.json .nvm/node/lib/node_modules/npm/node_modules/a \
+         node/lib/node_modules/npm/package.json node/lib/node_modules/npm/node_modules/a \
+         .local/share/app/package.json .local/share/app/node_modules/a \
+         Documents/rust/Cargo.toml Documents/rust/target/a kept/Cargo.toml kept/target/a \
+         .password-store/x/Cargo.toml .password-store/x/target/a",
+    )
+    // Not in the home, so not a project of this user.
+    .file("srv/Cargo.toml", 1, days_ago(1))
+    .dir("srv/target");
+    let scan = scan(&fixture);
+    let catalog = catalog(&fixture, &rule("~/kept", "protect = true"));
+    let findings = assess(&scan, &catalog, &OpenFiles::default());
+    let builds = list(&scan, &findings)
+        .into_iter()
+        .filter(|f| f.2 == Source::Build);
+    let builds: Vec<_> = builds.map(|(path, verdict, _)| (path, verdict)).collect();
+    use Verdict::{Review, SafeIf};
+    let expected = [
+        ("py/.venv", Review),
+        ("py/__pycache__", SafeIf),
+        ("rust/target", SafeIf),
+        ("web/node_modules", SafeIf),
+        ("web/packages/ui/.next", SafeIf),
+        ("web/packages/ui/node_modules", SafeIf),
+    ];
+    assert_eq!(
+        builds,
+        expected.map(|(path, verdict)| (path.to_owned(), verdict))
+    );
+    let target = find(&findings, fixture.root().join("me/rust/target"));
+    assert_eq!(target.clean, Some(Clean::Trash));
+    assert!(target.entry.comes_back && target.entry.condition.is_some());
+}
+
+#[test]
+fn every_build_folder_in_the_catalog_is_found() {
+    let file: toml::Table = include_str!("../catalog.toml").parse().unwrap();
+    for (i, build) in file["build"].as_array().unwrap().iter().enumerate() {
+        let marker = build["marker"].as_str().unwrap();
+        for folder in build["folders"].as_array().unwrap() {
+            let folder = folder.as_str().unwrap();
+            let fixture = home_with(&format!("p/{marker} p/{folder}/a"));
+            let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
+            let findings = assess(&scan, &catalog, &OpenFiles::default());
+            assert_eq!(findings.len(), 1, "{marker} {folder}");
+            let entry = &build["entry"];
+            assert_eq!(
+                findings[0].entry.name,
+                entry["name"].as_str().unwrap(),
+                "{i}"
+            );
+            let is_environment = matches!(folder, ".venv" | ".tox");
+            let expected = if is_environment {
+                Verdict::Review
+            } else {
+                Verdict::SafeIf
+            };
+            assert_eq!(findings[0].verdict, expected, "{folder}");
+            assert_eq!(entry.get("condition").is_none(), is_environment, "{folder}");
+        }
+    }
+}
+
+#[test]
+fn rules_only_count_while_their_conditions_hold() {
+    let fixture = home_with("old/a new/a small/a large/a .cache/uv/a Downloads/a both/a")
+        .file("me/new/b", 5000, days_ago(10))
+        .file("me/large/b", 2_000_000, days_ago(100))
+        .file("me/Downloads/disk.iso", LARGE_FILE, days_ago(100));
+    // A folder changes when something is put in it.
+    for folder in ["old", "new", "small", "large", ".cache/uv", "both"] {
+        let folder = fs::File::open(fixture.root().join("me").join(folder)).unwrap();
+        folder.set_modified(days_ago(100)).unwrap();
+    }
+    let rules = [
+        rule("~/old", "verdict = 'safe'\nolder-than-days = 90"),
+        rule("~/new", "verdict = 'safe'\nolder-than-days = 90"),
+        rule("~/small", "verdict = 'safe'\nlarger-than = '1 MB'"),
+        rule("~/large", "verdict = 'safe'\nlarger-than = '1 MB'"),
+        rule(
+            "~/both",
+            "verdict = 'safe'\nlarger-than = '1 MB'\nolder-than-days = 90",
+        ),
+        rule("~/.cache/uv", "verdict = 'review'\nolder-than-days = 200"),
+        rule(
+            "~/Downloads/*.iso",
+            "verdict = 'safe'\nolder-than-days = 90",
+        ),
+    ];
+    let (scan, catalog) = (scan(&fixture), catalog(&fixture, &rules.concat()));
+    let findings = assess(&scan, &catalog, &OpenFiles::default());
+    use {Source::*, Verdict::*};
+    let expected = [
+        // The next match counts instead.
+        (".cache/uv", SafeIf, BuiltIn),
+        ("Downloads", Review, BuiltIn),
+        ("Downloads/disk.iso", Safe, UserRule),
+        ("large", Safe, UserRule),
+        ("old", Safe, UserRule),
+    ];
+    let expected = expected.map(|(path, verdict, source)| (path.to_owned(), verdict, source));
+    assert_eq!(list(&scan, &findings), expected);
+    let iso = find(&findings, fixture.root().join("me/Downloads/disk.iso"));
+    assert!(iso.user_override && iso.totals.disk >= LARGE_FILE);
+}
+
+#[test]
+fn a_folder_with_something_that_stays_is_not_cleaned_as_a_whole() {
+    let files = "go/pkg/mod/mine/a .cache/pip/a .cargo/registry/kept/a rust/Cargo.toml \
+        rust/target/keep/a .npm/_cacache/a .npm/_npx/a";
+    let fixture = home_with(files);
+    let rules = [
+        rule("~/go/pkg/mod/mine", "protect = true"),
+        rule("~/.cargo/registry/kept", "verdict = 'keep'"),
+        rule("~/rust/target/keep", "protect = true"),
+        // Not in the scan: it could be a small file.
+        rule("~/.npm/_cacache/note", "protect = true\nname = 'My note'"),
+        rule("~/.npm/_npx/note", "verdict = 'keep'"),
+    ];
+    let (scan, catalog) = (scan(&fixture), catalog(&fixture, &rules.concat()));
+    let findings = assess(&scan, &catalog, &OpenFiles::default());
+    list(&scan, &findings);
+    for (path, reason) in [
+        ("go/pkg/mod", "me/go/pkg/mod/mine"),
+        (".cargo/registry", "me/.cargo/registry/kept"),
+        ("rust/target", "me/rust/target/keep"),
+        (".npm/_cacache", "My note"),
+        (".npm/_npx", "Your rule on line 14"),
+    ] {
+        let finding = find(&findings, fixture.root().join("me").join(path));
+        assert_eq!(
+            (finding.verdict, finding.clean),
+            (Verdict::Review, None),
+            "{path}"
+        );
+        assert!(
+            finding.reason.as_ref().unwrap().ends_with(reason),
+            "{finding:?}"
+        );
+    }
+    let pip = find(&findings, fixture.root().join("me/.cache/pip"));
+    assert_eq!(pip.clean, Some(Clean::Trash));
+}
+
+#[test]
+fn a_program_working_inside_uses_all_findings_around_it() {
+    let fixture = home_with("go/pkg/mod/a/b/c go/pkg/mod/mine/x .cache/pip/a");
+    let rules = rule("~/go/pkg/mod/a", "verdict = 'safe'");
+    let (scan, catalog) = (scan(&fixture), catalog(&fixture, &rules));
+    let home = fixture.root().join("me");
+    let mut folders = (0..).zip(&scan.folders);
+    let (_, folder) = folders
+        .find(|(i, _)| scan.path(*i) == home.join("go/pkg/mod/a/b"))
+        .unwrap();
+    let mut open = OpenFiles::default();
+    let programs = BTreeSet::from(["bash".to_owned()]);
+    open.in_use.insert(folder.id, programs.clone());
+    let findings = assess(&scan, &catalog, &open);
+    assert_eq!(find(&findings, home.join("go/pkg/mod/a")).in_use, programs);
+    assert_eq!(find(&findings, home.join("go/pkg/mod")).in_use, programs);
+    assert!(find(&findings, home.join(".cache/pip")).in_use.is_empty());
+}

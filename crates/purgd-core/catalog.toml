@@ -35,6 +35,87 @@ names = [
 in = ["~/.config", "~/snap/*/*/.config", "~/.var/app/*/.config", "~/.var/app/*/config"]
 names = ["mozilla"]
 
+# ---- Build output in projects ----
+#
+# In a folder that has the file `marker`, these folders right inside it. Only in the
+# home, and not for installed programs: see src/assess.rs.
+
+[[build]]
+marker = "Cargo.toml"
+folders = ["target"]
+[build.entry]
+name = "Rust build output"
+verdict = "safe-if"
+what = "What Cargo built for this project"
+if-removed = "The next build starts from nothing, which can take a while"
+comes-back = true
+condition = "Rebuild or reinstall when you next work on it"
+
+[[build]]
+marker = "package.json"
+folders = ["node_modules"]
+[build.entry]
+name = "JavaScript packages"
+verdict = "safe-if"
+what = "Packages that this project uses"
+if-removed = "The project does not run until you install them again"
+comes-back = true
+condition = "Rebuild or reinstall when you next work on it"
+
+[[build]]
+marker = "package.json"
+folders = [".next", ".nuxt", ".svelte-kit", ".parcel-cache", ".turbo"]
+[build.entry]
+name = "JavaScript build output"
+verdict = "safe-if"
+what = "What the build tools of this project made"
+if-removed = "The next build starts from nothing, which can take a while"
+comes-back = true
+condition = "Rebuild or reinstall when you next work on it"
+
+[[build]]
+marker = "pyproject.toml"
+folders = [".venv", ".tox"]
+[build.entry]
+name = "Python environment"
+verdict = "review"
+what = "Python packages installed for this project"
+if-removed = "The project does not run until you make it again. Packages you added by hand are not listed anywhere"
+comes-back = true
+
+[[build]]
+marker = "pyproject.toml"
+folders = ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]
+[build.entry]
+name = "Python tool caches"
+verdict = "safe-if"
+what = "What Python and its tools remember about this project"
+if-removed = "The next run is a little slower"
+comes-back = true
+condition = "Rebuild or reinstall when you next work on it"
+
+[[build]]
+marker = "pom.xml"
+folders = ["target"]
+[build.entry]
+name = "Maven build output"
+verdict = "safe-if"
+what = "What Maven built for this project"
+if-removed = "The next build starts from nothing, which can take a while"
+comes-back = true
+condition = "Rebuild or reinstall when you next work on it"
+
+[[build]]
+marker = "build.gradle"
+folders = ["build", ".gradle"]
+[build.entry]
+name = "Gradle build output"
+verdict = "safe-if"
+what = "What Gradle built for this project"
+if-removed = "The next build starts from nothing, which can take a while"
+comes-back = true
+condition = "Rebuild or reinstall when you next work on it"
+
 # ---- System: package managers ----
 
 [[entry]]
@@ -206,6 +287,22 @@ what = "Temporary files that are kept when you restart"
 if-removed = "Programs that are running may lose their work. The system removes old files here by itself"
 comes-back = false
 
+[[entry]]
+name = "Old system logs"
+path = "/var/log/*.gz"
+verdict = "review"
+what = "Older messages from the system and its services. The system removes these by itself after a while"
+if-removed = "You can't look up older problems any more"
+comes-back = false
+
+[[entry]]
+name = "Old system logs"
+path = "/var/log/*.1"
+verdict = "review"
+what = "Older messages from the system and its services. The system removes these by itself after a while"
+if-removed = "You can't look up older problems any more"
+comes-back = false
+
 # ---- System: containers and virtual machines ----
 
 [[entry]]
@@ -246,6 +343,14 @@ path = "/var/lib/libvirt"
 verdict = "protected"
 what = "Virtual machines, their disks and networks"
 if-removed = "Virtual machines are lost or stop working. Remove them in Virtual Machine Manager instead"
+comes-back = false
+
+[[entry]]
+name = "Podman data"
+path = "~/.local/share/containers"
+verdict = "protected"
+what = "Podman images, containers and volumes"
+if-removed = "Podman breaks. Remove images and containers with podman instead"
 comes-back = false
 
 # ---- System: the rest ----
@@ -417,6 +522,33 @@ what = "Packages that Maven downloaded, and those you installed yourself"
 if-removed = "Downloaded packages come back on the next build. Those you installed yourself don't"
 comes-back = true
 
+[[entry]]
+name = "Miniconda packages"
+path = "~/miniconda3/pkgs"
+verdict = "safe-if"
+what = "Packages that conda downloaded"
+if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only when conda isn't running, and no environment uses links to it"
+
+[[entry]]
+name = "Anaconda packages"
+path = "~/anaconda3/pkgs"
+verdict = "safe-if"
+what = "Packages that conda downloaded"
+if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only when conda isn't running, and no environment uses links to it"
+
+[[entry]]
+name = "conda packages"
+path = "~/.conda/pkgs"
+verdict = "safe-if"
+what = "Packages that conda downloaded"
+if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only when conda isn't running, and no environment uses links to it"
+
 # ---- Developer tools: installed versions ----
 
 [[entry]]
@@ -450,6 +582,30 @@ verdict = "keep"
 what = "Node.js versions that fnm installed"
 if-removed = "The node command stops working"
 comes-back = true
+
+[[entry]]
+name = "Miniconda environments"
+path = "~/miniconda3/envs"
+verdict = "review"
+what = "Python environments that you made with conda"
+if-removed = "What you run in them stops working until you make them again"
+comes-back = false
+
+[[entry]]
+name = "Anaconda environments"
+path = "~/anaconda3/envs"
+verdict = "review"
+what = "Python environments that you made with conda"
+if-removed = "What you run in them stops working until you make them again"
+comes-back = false
+
+[[entry]]
+name = "conda environments"
+path = "~/.conda/envs"
+verdict = "review"
+what = "Python environments that you made with conda"
+if-removed = "What you run in them stops working until you make them again"
+comes-back = false
 
 # ---- Desktop ----
 
@@ -867,6 +1023,40 @@ what = "Indexes and caches of IntelliJ, PyCharm and others"
 if-removed = "Projects are indexed again, which takes a while"
 comes-back = true
 condition = "Close your JetBrains programs first"
+
+# ---- AI models ----
+
+[[entry]]
+name = "Ollama models"
+path = "~/.ollama/models"
+verdict = "review"
+what = "AI models that you downloaded"
+if-removed = "The programs that use a model have to download it again, which can take hours"
+comes-back = true
+
+[[entry]]
+name = "Hugging Face models"
+path = "~/.cache/huggingface/hub"
+verdict = "review"
+what = "AI models and data that you downloaded"
+if-removed = "The programs that use a model have to download it again, which can take hours"
+comes-back = true
+
+[[entry]]
+name = "LM Studio models"
+path = "~/.lmstudio/models"
+verdict = "review"
+what = "AI models that you downloaded"
+if-removed = "The programs that use a model have to download it again, which can take hours. Models you added by hand do not come back"
+comes-back = true
+
+[[entry]]
+name = "LM Studio models"
+path = "~/.cache/lm-studio/models"
+verdict = "review"
+what = "AI models that you downloaded"
+if-removed = "The programs that use a model have to download it again, which can take hours. Models you added by hand do not come back"
+comes-back = true
 
 # ---- Your own files ----
 

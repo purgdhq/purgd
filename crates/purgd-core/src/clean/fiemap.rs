@@ -87,7 +87,32 @@ fn each_extent(file: &File, mut look: impl FnMut(u64, u32)) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::mem::{align_of, offset_of, size_of};
     use std::os::unix::fs::FileExt;
+
+    /// As in the kernel's `linux/fiemap.h`.
+    #[test]
+    fn the_layout_is_the_same_as_the_kernels() {
+        assert_eq!((size_of::<Header>(), size_of::<Extent>()), (32, 56));
+        // 8, except on 32-bit x86.
+        let align = align_of::<u64>();
+        assert_eq!((align_of::<Header>(), align_of::<Extent>()), (align, align));
+        let header = [
+            offset_of!(Header, start),
+            offset_of!(Header, length),
+            offset_of!(Header, flags),
+            offset_of!(Header, found),
+            offset_of!(Header, capacity),
+        ];
+        assert_eq!(header, [0, 8, 16, 20, 24]);
+        let extent = [
+            offset_of!(Extent, start),
+            offset_of!(Extent, length),
+            offset_of!(Extent, flags),
+        ];
+        assert_eq!(extent, [0, 16, 40]);
+        assert_eq!(offset_of!(Request, extents), 32);
+    }
 
     #[test]
     fn every_extent_is_found() {

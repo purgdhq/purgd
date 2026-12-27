@@ -39,7 +39,7 @@ pub enum Clean {
 }
 
 /// A user's rule only needs a path, and a verdict or `protect`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 #[serde(rename_all(deserialize = "kebab-case"))]
 pub struct Entry {

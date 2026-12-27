@@ -637,7 +637,9 @@ impl Found<'_> {
         let findings = &self.assessment.findings;
         let rules = self.engine.catalog.rules().iter().map(|rule| {
             let places = findings.iter().enumerate();
-            let places = places.filter(|(_, finding)| std::ptr::eq(&*finding.entry, rule));
+            let places = places.filter(|(_, finding)| {
+                finding.source == Source::UserRule && finding.entry == rule.at(&finding.path)
+            });
             Rule {
                 what: match rule.verdict() {
                     Verdict::Protected => "protect",

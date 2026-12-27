@@ -511,6 +511,11 @@ fn rules() {
     demo.refuses("clean pip --yes", &[]);
     assert!(demo.path(".cache/pip/a").exists());
 
+    // The item is called "Old-app output".
+    let rule = "name = 'App output'\npath = '~/dev/*/target'\nverdict = 'safe'";
+    let demo = Demo::with_rules(&format!("[[entry]]\n{rule}\n"));
+    demo.plain("rules").has(&["always, 1 item, 4 MB"]);
+
     let demo = Demo::with_rules("[[entry]]\npaht = '~/x'\n");
     for words in ["rules", "rules check", "clean", "clean --yes"] {
         demo.refuses(

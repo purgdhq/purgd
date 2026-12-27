@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use super::PlatformError;
+use super::{PlatformError, zpool};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MountKind {
@@ -34,6 +34,9 @@ pub struct Mount {
     /// Options of the whole filesystem.
     pub super_options: Vec<String>,
     pub kind: MountKind,
+    /// Whether [`mark_removable`] found the disks this mount is stored on. A
+    /// `Root` whose disks are not known may be on a removable disk.
+    pub disks_known: bool,
     /// The mount point where the same files are already visible, if any.
     pub duplicate_of: Option<PathBuf>,
 }
@@ -42,7 +45,12 @@ pub fn current_mounts() -> Result<Vec<Mount>, PlatformError> {
     let path = Path::new("/proc/self/mountinfo");
     let text = fs::read(path).map_err(|e| PlatformError::read(path, e))?;
     let mut mounts = parse_mounts(&text)?;
-    mark_removable(&mut mounts, Path::new("/sys"), Path::new("/dev"));
+    mark_removable(
+        &mut mounts,
+        Path::new("/sys"),
+        Path::new("/dev"),
+        zpool::list_pool,
+    );
     Ok(mounts)
 }
 
@@ -65,15 +73,27 @@ pub fn parse_mounts(text: &[u8]) -> Result<Vec<Mount>, PlatformError> {
 
 /// Turns every `Root` on a removable or USB disk into `External`, wherever it is
 /// mounted. Mounts that share a disk with `/` stay `Root`, so a system that runs
-/// from USB is still scanned. So do mounts that name no disk, such as zfs pools.
+/// from USB is still scanned. So do mounts whose disks are not found; see
+/// [`Mount::disks_known`].
 ///
-/// `sys` and `dev` are folders laid out like `/sys` and `/dev`.
-pub fn mark_removable(mounts: &mut [Mount], sys: &Path, dev: &Path) {
+/// `sys` and `dev` are folders laid out like `/sys` and `/dev`. `list_pool` gives
+/// the output of `zpool list -vHP` for a pool; it is called once per mounted pool.
+pub fn mark_removable(
+    mounts: &mut [Mount],
+    sys: &Path,
+    dev: &Path,
+    list_pool: impl Fn(&str) -> Option<String>,
+) {
     let (Ok(sys), Ok(dev)) = (sys.canonicalize(), dev.canonicalize()) else {
         return;
     };
+    let pools: BTreeSet<_> = mounts.iter().filter_map(zfs_pool).collect();
     let finder = DiskFinder {
         mounts,
+        pools: pools
+            .into_iter()
+            .filter_map(|pool| Some((pool, zpool::parse_devices(&list_pool(pool)?))))
+            .collect(),
         sys: &sys,
         dev: &dev,
     };
@@ -89,6 +109,7 @@ pub fn mark_removable(mounts: &mut [Mount], sys: &Path, dev: &Path) {
         .collect();
 
     for (mount, disks) in mounts.iter_mut().zip(&disks) {
+        mount.disks_known = !disks.is_empty();
         if mount.kind == MountKind::Root
             && !disks.iter().any(|disk| system_disks.contains(disk))
             && disks.iter().any(|disk| is_removable(disk, &sys))
@@ -101,14 +122,22 @@ pub fn mark_removable(mounts: &mut [Mount], sys: &Path, dev: &Path) {
 /// Finds the whole disks that mounts are stored on, as folders in `sys`.
 struct DiskFinder<'a> {
     mounts: &'a [Mount],
+    /// The device paths of each ZFS pool that could be listed.
+    pools: BTreeMap<&'a str, Vec<PathBuf>>,
     sys: &'a Path,
     dev: &'a Path,
 }
 
 impl DiskFinder<'_> {
-    /// `above` holds the devices already being looked at, so that disk images
-    /// stored on each other can't go round forever.
+    /// `above` holds the devices and overlays already being looked at, so that
+    /// disk images or overlays stored on each other can't go round forever.
     fn disks_of_mount(&self, mount: &Mount, above: &mut Vec<PathBuf>) -> BTreeSet<PathBuf> {
+        if mount.fs_type == "overlay" {
+            return self.disks_of_overlay(mount, above);
+        }
+        if let Some(pool) = zfs_pool(mount) {
+            return self.disks_of_pool(pool, above);
+        }
         // By source, not device number: btrfs reports a number no disk has.
         let Some(device) = self.block_device(&mount.source) else {
             return BTreeSet::new();
@@ -120,6 +149,38 @@ impl DiskFinder<'_> {
         };
         devices
             .iter()
+            .flat_map(|device| self.disks_of_device(device, above))
+            .collect()
+    }
+
+    /// An overlay's files are stored in its layers, on other mounts.
+    fn disks_of_overlay(&self, mount: &Mount, above: &mut Vec<PathBuf>) -> BTreeSet<PathBuf> {
+        if above.contains(&mount.mount_point) {
+            return BTreeSet::new();
+        }
+        above.push(mount.mount_point.clone());
+        let disks = overlay_layers(&mount.super_options)
+            .iter()
+            .filter_map(|layer| self.mount_holding(layer))
+            .flat_map(|holder| self.disks_of_mount(holder, above))
+            .collect();
+        above.pop();
+        disks
+    }
+
+    /// Empty unless every device is found: a part of the disks can't tell whether
+    /// the pool is on a removable one.
+    fn disks_of_pool(&self, pool: &str, above: &mut Vec<PathBuf>) -> BTreeSet<PathBuf> {
+        let devices: Option<Vec<_>> = self
+            .pools
+            .get(pool)
+            .into_iter()
+            .flatten()
+            .map(|path| self.block_device(path.to_str()?))
+            .collect();
+        devices
+            .iter()
+            .flatten()
             .flat_map(|device| self.disks_of_device(device, above))
             .collect()
     }
@@ -140,7 +201,7 @@ impl DiskFinder<'_> {
                 .iter()
                 .flat_map(|slave| self.disks_of_device(slave, above))
                 .collect()
-        } else if let Some(mount) = self.mount_of_disk_image(disk) {
+        } else if let Some(mount) = disk_image(disk).and_then(|file| self.mount_holding(&file)) {
             self.disks_of_mount(mount, above)
         } else {
             BTreeSet::new()
@@ -175,17 +236,55 @@ impl DiskFinder<'_> {
             .unwrap_or_else(|| vec![device])
     }
 
-    /// The mount that holds the file behind a loop device.
-    fn mount_of_disk_image(&self, disk: &Path) -> Option<&Mount> {
-        let mut file = fs::read(disk.join("loop/backing_file")).ok()?;
-        file.pop_if(|last| *last == b'\n');
-        let file = PathBuf::from(OsString::from_vec(file));
+    /// The mount that `path` is on.
+    fn mount_holding(&self, path: &Path) -> Option<&Mount> {
         // Of mounts stacked on one mount point, `max_by_key` picks the last: the visible one.
         self.mounts
             .iter()
-            .filter(|mount| file.starts_with(&mount.mount_point))
+            .filter(|mount| path.starts_with(&mount.mount_point))
             .max_by_key(|mount| mount.mount_point.as_os_str().len())
     }
+}
+
+/// The pool in a ZFS mount's source, such as `tank` in `tank/home`.
+fn zfs_pool(mount: &Mount) -> Option<&str> {
+    let is_zfs = mount.fs_type == "zfs";
+    mount.source.split('/').next().filter(|_| is_zfs)
+}
+
+/// The file behind a loop device.
+fn disk_image(disk: &Path) -> Option<PathBuf> {
+    let mut file = fs::read(disk.join("loop/backing_file")).ok()?;
+    file.pop_if(|last| *last == b'\n');
+    Some(OsString::from_vec(file).into())
+}
+
+/// The upper and lower folders in an overlay's options. Lower folders come as one
+/// list separated by `:`, or on newer kernels as one `lowerdir+` or `datadir+` each.
+fn overlay_layers(options: &[String]) -> Vec<PathBuf> {
+    let mut layers = Vec::new();
+    for option in options {
+        match option.split_once('=') {
+            Some(("upperdir" | "lowerdir+" | "datadir+", folder)) => layers.push(folder.into()),
+            Some(("lowerdir", list)) => layers.extend(split_layers(list)),
+            _ => {}
+        }
+    }
+    layers
+}
+
+/// Splits at `:`, where a backslash makes the next character part of the name.
+fn split_layers(list: &str) -> Vec<PathBuf> {
+    let mut layers = vec![String::new()];
+    let mut chars = list.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ':' => layers.push(String::new()),
+            '\\' => layers.last_mut().unwrap().extend(chars.next()),
+            _ => layers.last_mut().unwrap().push(c),
+        }
+    }
+    layers.into_iter().map(PathBuf::from).collect()
 }
 
 /// The devices that the symlinks in a sysfs folder point to.
@@ -202,18 +301,44 @@ fn is_removable(disk: &Path, sys: &Path) -> bool {
     let has = |folder: &Path, value: &[u8]| {
         fs::read(folder.join("removable")).is_ok_and(|text| text.trim_ascii() == value)
     };
-    // Many USB hard drives say they are not removable, so look at the path too.
-    let on_usb = disk.strip_prefix(sys).is_ok_and(|path| {
-        path.iter()
-            .any(|part| part.as_encoded_bytes().starts_with(b"usb"))
-    });
-    // Thunderbolt and USB4 enclosures are PCI devices. The kernel marks the PCI
-    // device, not the disk, and uses a word instead of a number.
-    let in_enclosure = disk
-        .ancestors()
-        .take_while(|folder| *folder != sys)
-        .any(|folder| has(folder, b"removable"));
-    on_usb || in_enclosure || has(disk, b"1")
+    let mut places = nvme_controllers(disk);
+    places.push(disk.to_owned());
+    has(disk, b"1")
+        || places
+            .iter()
+            .flat_map(|place| place.ancestors().take_while(|folder| *folder != sys))
+            .any(|folder| {
+                // Many USB hard drives say they are not removable, so look for USB itself.
+                let is_usb = folder
+                    .file_name()
+                    .is_some_and(|name| name.as_encoded_bytes().starts_with(b"usb"));
+                // Thunderbolt and USB4 enclosures are PCI devices. The kernel marks the
+                // PCI device, not the disk, and uses a word instead of a number.
+                is_usb || has(folder, b"removable")
+            })
+}
+
+/// With NVMe multipath, a disk sits in a virtual subsystem folder that links to
+/// the controllers it is reached through (`nvme0`), which are the real hardware.
+fn nvme_controllers(disk: &Path) -> Vec<PathBuf> {
+    let Some(subsystem) = disk.parent().filter(|folder| {
+        folder
+            .parent()
+            .is_some_and(|p| p.ends_with("nvme-subsystem"))
+    }) else {
+        return Vec::new();
+    };
+    fs::read_dir(subsystem)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let number = name.as_encoded_bytes().strip_prefix(b"nvme");
+            number.is_some_and(|n| !n.is_empty() && n.iter().all(u8::is_ascii_digit))
+        })
+        .filter_map(|entry| entry.path().canonicalize().ok())
+        .collect()
 }
 
 /// `id parent major:minor root mount_point options [tag...] - type source super_options`
@@ -237,6 +362,7 @@ fn parse_line(line: &[u8]) -> Option<Mount> {
         root,
         options,
         super_options,
+        disks_known: false,
         duplicate_of: None,
     })
 }

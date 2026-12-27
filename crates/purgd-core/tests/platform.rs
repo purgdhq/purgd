@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write;
@@ -7,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use purgd_core::platform::{
-    Distro, Family, Mount, MountKind, OpenFiles, PlatformError, mark_removable, parse_mounts,
+    Distro, Family, FileId, Mount, MountKind, OpenFiles, PlatformError, mark_removable,
+    parse_mounts,
 };
 use purgd_fixtures::Fixture;
 
@@ -359,7 +361,7 @@ fn removable_and_usb_disks_are_external_wherever_they_are_mounted() {
     assert_eq!(mounts[0].kind, Root, "parsing alone doesn't look at disks");
 
     let root = fixture.root();
-    mark_removable(&mut mounts, &root.join("sys"), &root.join("dev"));
+    mark_removable(&mut mounts, &root.join("sys"), &root.join("dev"), |_| None);
     for (mount, (point, .., kind)) in mounts.iter().zip(cases) {
         assert_eq!(mount.kind, kind, "{point}");
     }
@@ -385,7 +387,7 @@ fn system_running_from_a_usb_disk_stays_root() {
     )
     .unwrap();
     let root = fixture.root();
-    mark_removable(&mut mounts, &root.join("sys"), &root.join("dev"));
+    mark_removable(&mut mounts, &root.join("sys"), &root.join("dev"), |_| None);
     assert_eq!(
         summary(&mounts),
         [
@@ -401,7 +403,7 @@ fn system_running_from_a_usb_disk_stays_root() {
 fn kinds(fixture: &Fixture, lines: &[&str]) -> Vec<MountKind> {
     let mut mounts = parse_mounts(lines.join("\n").as_bytes()).unwrap();
     let root = fixture.root();
-    mark_removable(&mut mounts, &root.join("sys"), &root.join("dev"));
+    mark_removable(&mut mounts, &root.join("sys"), &root.join("dev"), |_| None);
     mounts.iter().map(|m| m.kind).collect()
 }
 
@@ -537,6 +539,162 @@ fn disks_in_thunderbolt_enclosures_are_external() {
 }
 
 #[test]
+fn overlay_is_on_the_disks_of_its_layers() {
+    use MountKind::*;
+    let mut fixture = Fixture::new();
+    fixture = disk(fixture, "pci0/usb2/2-1/host6", "sdb", "sdb1", "0\n");
+    fixture = disk(fixture, "pci0/usb2/2-2/host7", "sdc", "sdc1", "0\n");
+    fixture = loop_device(fixture, "loop0", "/run/live/system.squashfs");
+    let other = "9 0 0:9 / /mnt/other rw - ext4 /dev/sdc1 rw";
+
+    // An immutable distro on USB disk sdb: /var must stay Root.
+    for layers in [
+        "lowerdir=/none::/sysroot/objects",
+        "lowerdir=relative:/none,upperdir=/sysroot/upper,workdir=/sysroot/work",
+        "lowerdir+=/none,datadir+=/sysroot/objects",
+        "lowerdir=/none:/sysroot/a\\134:b",
+    ] {
+        let root = format!("1 0 0:1 / / rw - overlay overlay rw,{layers}");
+        let lines = [
+            &root,
+            "2 0 0:2 / /sysroot rw - ext4 /dev/sdb1 rw",
+            "3 0 0:2 /var /var rw - ext4 /dev/sdb1 rw",
+            other,
+        ];
+        assert_eq!(
+            kinds(&fixture, &lines),
+            [Root, Root, Root, External],
+            "{layers}"
+        );
+    }
+
+    // A live USB: the layer is an image on the USB disk, below a tmpfs.
+    let lines = [
+        "1 0 0:1 / / rw - overlay overlay rw,lowerdir=/run/base,upperdir=/run/upper",
+        "2 0 0:2 / /run rw - tmpfs tmpfs rw",
+        "3 0 0:3 / /run/live ro - vfat /dev/sdb1 ro",
+        "4 0 0:4 / /run/base ro - squashfs /dev/loop0 ro",
+        "5 0 0:5 / /mnt/data rw - ext4 /dev/sdb1 rw",
+        other,
+    ];
+    assert_eq!(
+        kinds(&fixture, &lines),
+        [Root, Virtual, Virtual, Container, Root, External]
+    );
+}
+
+#[test]
+fn overlay_with_layers_out_of_sight_ends() {
+    let fixture = Fixture::new().dir("sys").dir("dev");
+    let line = "1 0 0:1 / / rw - overlay overlay rw,lowerdir=/host/a,upperdir=/host/b";
+    assert_eq!(kinds(&fixture, &[line]), [MountKind::Root]);
+}
+
+#[test]
+fn nvme_multipath_disks_are_judged_by_their_controllers() {
+    use MountKind::*;
+    let mut fixture = Fixture::new().dir("sys/class/nvme-subsystem");
+    for (n, attribute) in [("0", "fixed\n"), ("1", "removable\n")] {
+        let subsystem = format!("sys/devices/virtual/nvme-subsystem/nvme-subsys{n}");
+        let part = format!("nvme{n}n1p1");
+        let now = SystemTime::now();
+        fixture = fixture
+            .file(&format!("dev/{part}"), 0, now)
+            .file(&format!("{subsystem}/nvme{n}n1/{part}/partition"), 0, now)
+            .symlink(
+                &format!("sys/class/block/{part}"),
+                format!("../../devices/virtual/nvme-subsystem/nvme-subsys{n}/nvme{n}n1/{part}"),
+            )
+            .symlink(
+                &format!("{subsystem}/subsystem"),
+                "../../../../class/nvme-subsystem",
+            )
+            .dir(&format!("sys/devices/pci0/0:{n}/nvme/nvme{n}"))
+            .symlink(
+                &format!("{subsystem}/nvme{n}"),
+                format!("../../../pci0/0:{n}/nvme/nvme{n}"),
+            );
+        let port = fixture.root().join(format!("sys/devices/pci0/0:{n}"));
+        fs::write(port.join("removable"), attribute).unwrap();
+    }
+    let lines = [
+        "1 0 0:1 / /mnt/internal rw - ext4 /dev/nvme0n1p1 rw",
+        "2 0 0:2 / /mnt/enclosure rw - ext4 /dev/nvme1n1p1 rw",
+    ];
+    assert_eq!(kinds(&fixture, &lines), [Root, External]);
+}
+
+#[test]
+fn zfs_is_on_the_disks_of_its_pool() {
+    use MountKind::*;
+    let mut fixture = Fixture::new();
+    fixture = disk(fixture, "pci0/nvme/nvme0", "nvme0n1", "nvme0n1p2", "0\n");
+    fixture = disk(fixture, "pci0/ata1/host1", "sda", "sda1", "0\n");
+    fixture = disk(fixture, "pci0/usb2/2-1/host6", "sdb", "sdb1", "0\n");
+    fixture = fixture.symlink("dev/disk/by-id/usb-DISK-part1", "../../sdb1");
+    let list_pool = |pool: &str| {
+        let devices = match pool {
+            "internal" => "\t/dev/sda1\t931G\n",
+            "usb" => {
+                "\tmirror-0\t928G\n\t/dev/sda1\t931G\n\t/dev/disk/by-id/usb-DISK-part1\t931G\n"
+            }
+            "partly" => "\t/dev/sdb1\t931G\n\t/dev/missing\t931G\n",
+            _ => return None,
+        };
+        Some(format!("{pool}\t928G\n{devices}"))
+    };
+    let mark = |lines: &str| -> Vec<_> {
+        let mut mounts = parse_mounts(lines.as_bytes()).unwrap();
+        let root = fixture.root();
+        mark_removable(&mut mounts, &root.join("sys"), &root.join("dev"), list_pool);
+        mounts.iter().map(|m| (m.kind, m.disks_known)).collect()
+    };
+    assert_eq!(
+        mark(
+            "1 0 0:1 / / rw - ext4 /dev/nvme0n1p2 rw\n\
+             2 0 0:2 / /a rw - zfs internal/data rw\n\
+             3 0 0:3 / /b rw - zfs usb rw\n\
+             4 0 0:4 / /c rw - zfs partly/data rw\n\
+             5 0 0:5 / /d rw - zfs unlisted/data rw\n"
+        ),
+        [
+            (Root, true),
+            (Root, true),
+            (External, true),
+            (Root, false),
+            (Root, false)
+        ]
+    );
+    // A system on that pool keeps its other mounts.
+    assert_eq!(
+        mark(
+            "1 0 0:1 / / rw - zfs usb/ROOT/os rw\n\
+             2 0 0:2 / /home rw - zfs usb/home rw\n\
+             3 0 0:3 / /boot rw - ext4 /dev/sdb1 rw\n"
+        ),
+        [(Root, true); 3]
+    );
+}
+
+#[test]
+fn zpool_is_asked_once_per_mounted_pool() {
+    let fixture = Fixture::new().dir("sys").dir("dev");
+    let root = fixture.root();
+    let asked = |lines: &str| {
+        let asked = RefCell::new(Vec::new());
+        let mut mounts = parse_mounts(lines.as_bytes()).unwrap();
+        mark_removable(&mut mounts, &root.join("sys"), &root.join("dev"), |pool| {
+            asked.borrow_mut().push(pool.to_owned());
+            None
+        });
+        asked.into_inner()
+    };
+    assert!(asked("1 0 0:1 / / rw - ext4 /dev/sda1 rw").is_empty());
+    let zfs = "1 0 0:1 / /a rw - zfs tank/a rw\n2 0 0:2 / /b rw - zfs tank/b rw";
+    assert_eq!(asked(zfs), ["tank"]);
+}
+
+#[test]
 fn malformed_mount_line_is_an_error() {
     let error = parse_mounts(b"1 0 8:1 / /mnt rw ext4\n").unwrap_err();
     assert!(error.to_string().contains("/mnt rw ext4"), "{error}");
@@ -654,21 +812,59 @@ fn deleted_file_both_open_and_mapped_is_listed_once() {
 }
 
 #[test]
-fn programs_in_another_mount_namespace_are_only_counted() {
-    let fixture = program(fake_proc(), "10", "host", "").symlink("10/fd/0", "/data/host");
-    let fixture = fixture
-        .symlink("20/ns/mnt", "mnt:[2]")
-        .symlink("20/cwd", "/app")
-        .symlink("20/exe", "/app/server")
-        .symlink("20/fd/0", "/data/container");
-    fs::write(fixture.root().join("20/comm"), "server\n").unwrap();
-    let open = OpenFiles::read(&fixture.root()).unwrap();
+fn programs_in_another_mount_namespace_are_identified_by_file() {
+    let now = SystemTime::now();
+    let mut fixture = program(fake_proc(), "10", "host", "")
+        .file("shared", 1, now)
+        .file("library", 1, now)
+        .file("server", 1, now)
+        .dir("work");
+    let root = fixture.root();
+    let id = |name: &str| FileId::from(&fs::metadata(root.join(name)).unwrap());
+    fixture = fixture.symlink("10/fd/0", root.join("shared"));
+    // 20 can be identified in full; the mapped library of 30 can't.
+    for pid in ["20", "30"] {
+        fixture = fixture
+            .symlink(&format!("{pid}/ns/mnt"), "mnt:[2]")
+            .symlink(&format!("{pid}/cwd"), root.join("work"))
+            .symlink(&format!("{pid}/exe"), root.join("server"))
+            .symlink(&format!("{pid}/fd/0"), root.join("shared"))
+            .symlink(
+                &format!("{pid}/map_files/400000-7f0000401000"),
+                root.join("library"),
+            );
+        let dir = root.join(pid);
+        fs::write(dir.join("comm"), format!("app {pid}\n")).unwrap();
+        let maps = "00400000-7f0000401000 r-xp 0 08:01 5   /app/library\n";
+        fs::write(dir.join("maps"), maps).unwrap();
+    }
+    let _fixture = fixture.unreadable_dir("30/map_files");
+
+    let open = OpenFiles::read(&root).unwrap();
     assert_eq!(
         (open.read, open.unreadable, open.other_namespace),
-        (1, 0, 1)
+        (2, 0, 1)
     );
-    assert_eq!(used_files(&open), ["/data/host"]);
+    assert_eq!(
+        open.by_id[&id("shared")],
+        names(&["host", "app 20", "app 30"])
+    );
+    assert_eq!(open.by_id[&id("server")], names(&["app 20", "app 30"]));
+    assert_eq!(open.by_id[&id("work")], names(&["app 20", "app 30"]));
+    assert_eq!(open.by_id[&id("library")], names(&["app 20"]));
+    assert_eq!(used_files(&open), [root.join("shared").to_str().unwrap()]);
     assert!(open.working_folders.is_empty());
+}
+
+#[test]
+fn deleted_mapped_file_has_a_size_when_the_kernel_shows_it() {
+    let maps = "1000-2000 r-xp 0 08:01 5   /usr/lib/old.so (deleted)\n";
+    let fixture = program(fake_proc(), "10", "app", maps).file("old", 700, SystemTime::now());
+    let old = fixture.root().join("old");
+    let fixture = fixture.symlink("10/map_files/1000-2000", old);
+    let open = OpenFiles::read(&fixture.root()).unwrap();
+    assert_eq!(open.deleted.len(), 1);
+    assert_eq!(open.deleted[0].size, Some(700));
 }
 
 #[test]
@@ -706,4 +902,6 @@ fn deleted_file_held_open_by_this_test() {
 
     let own_executable = std::env::current_exe().unwrap();
     assert!(open.files.contains_key(&own_executable));
+    let id = FileId::from(&fs::metadata(&own_executable).unwrap());
+    assert!(open.by_id.contains_key(&id));
 }

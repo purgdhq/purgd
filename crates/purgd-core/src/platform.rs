@@ -6,6 +6,7 @@
 mod distro;
 mod mounts;
 mod open_files;
+mod zpool;
 
 use std::fmt;
 use std::io;
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 pub use distro::{Distro, Family};
 pub use mounts::{Mount, MountKind, current_mounts, mark_removable, parse_mounts};
-pub use open_files::{DeletedFile, OpenFiles};
+pub use open_files::{DeletedFile, FileId, OpenFiles};
 
 #[derive(Debug)]
 pub enum PlatformError {

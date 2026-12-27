@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use purgd_core::platform::{
-    Distro, Family, Mount, MountKind, OpenFiles, PlatformError, parse_mounts,
+    Distro, Family, Mount, MountKind, OpenFiles, PlatformError, mark_removable, parse_mounts,
 };
 use purgd_fixtures::Fixture;
 
@@ -288,6 +288,111 @@ fn mount_points_are_unescaped_and_may_not_be_utf8() {
     assert_eq!(
         mounts[0].mount_point.as_os_str().as_bytes(),
         b"/a b\\040\t\xff"
+    );
+}
+
+/// Adds a disk with one partition to a fake `/sys` and `/dev`.
+fn disk(fixture: Fixture, path: &str, name: &str, part: &str, removable: &str) -> Fixture {
+    let now = SystemTime::now();
+    let disk = format!("sys/devices/{path}/block/{name}");
+    let fixture = fixture
+        .file(&format!("dev/{part}"), 0, now)
+        .file(&format!("{disk}/{part}/partition"), 0, now)
+        .symlink(
+            &format!("sys/class/block/{part}"),
+            format!("../../devices/{path}/block/{name}/{part}"),
+        );
+    fs::write(fixture.root().join(disk).join("removable"), removable).unwrap();
+    fixture
+}
+
+/// Adds a LUKS or LVM device built on `slave` to a fake `/sys` and `/dev`.
+fn mapper(fixture: Fixture, name: &str, label: &str, slave: &str) -> Fixture {
+    let device = format!("sys/devices/virtual/block/{name}");
+    let fixture = fixture
+        .file(&format!("dev/{name}"), 0, SystemTime::now())
+        .symlink(&format!("dev/mapper/{label}"), format!("../{name}"))
+        .symlink(
+            &format!("{device}/slaves/{slave}"),
+            format!("../../../../../class/block/{slave}"),
+        )
+        .symlink(
+            &format!("sys/class/block/{name}"),
+            format!("../../devices/virtual/block/{name}"),
+        );
+    fs::write(fixture.root().join(device).join("removable"), "0\n").unwrap();
+    fixture
+}
+
+#[test]
+fn removable_and_usb_disks_are_external_wherever_they_are_mounted() {
+    use MountKind::*;
+    let mut fixture = Fixture::new();
+    // No `usb` in the first path, so that only `removable` can give it away.
+    fixture = disk(fixture, "pci0/ata3/host3", "sdb", "sdb1", "1\n");
+    fixture = disk(fixture, "pci0/usb2/2-1/host6", "sdc", "sdc1", "0\n");
+    fixture = disk(fixture, "pci0/nvme/nvme0", "nvme0n1", "nvme0n1p2", "0\n");
+    fixture = mapper(fixture, "dm-0", "usb-luks", "sdc1");
+    fixture = mapper(fixture, "dm-1", "lvm-on-usb-luks", "dm-0");
+    fixture = mapper(fixture, "dm-2", "internal-luks", "nvme0n1p2");
+
+    let cases = [
+        ("/mnt/usb", "ext4", "/dev/sdb1", External),
+        ("/mnt/hdd", "ext4", "/dev/sdc1", External),
+        ("/mnt/luks", "btrfs", "/dev/mapper/usb-luks", External),
+        ("/mnt/lvm", "xfs", "/dev/mapper/lvm-on-usb-luks", External),
+        ("/", "ext4", "/dev/mapper/internal-luks", Root),
+        ("/boot", "ext4", "/dev/nvme0n1p2", Root),
+        ("/pool", "zfs", "tank/data", Root),
+        ("/missing", "ext4", "/dev/sdz1", Root),
+        ("/tmp", "tmpfs", "tmpfs", Virtual),
+        ("/snap/x", "ext4", "/dev/sdb1", Container),
+    ];
+    let text: String = cases
+        .iter()
+        .map(|(point, fs_type, source, _)| {
+            format!("1 0 0:33 / {point} rw - {fs_type} {source} rw\n")
+        })
+        .collect();
+    let mut mounts = parse_mounts(text.as_bytes()).unwrap();
+    assert_eq!(mounts[0].kind, Root, "parsing alone doesn't look at disks");
+
+    let root = fixture.root();
+    mark_removable(&mut mounts, &root.join("sys"), &root.join("dev"));
+    for (mount, (point, .., kind)) in mounts.iter().zip(cases) {
+        assert_eq!(mount.kind, kind, "{point}");
+    }
+}
+
+#[test]
+fn system_running_from_a_usb_disk_stays_root() {
+    use MountKind::*;
+    let mut fixture = Fixture::new();
+    // One system disk: a plain /boot, and / and /home on LUKS.
+    for part in ["sdb1", "sdb2", "sdb3"] {
+        fixture = disk(fixture, "pci0/usb2/2-1/host6", "sdb", part, "0\n");
+    }
+    fixture = disk(fixture, "pci0/usb2/2-2/host7", "sdc", "sdc1", "1\n");
+    fixture = mapper(fixture, "dm-0", "root", "sdb2");
+    fixture = mapper(fixture, "dm-1", "home", "sdb3");
+
+    let mut mounts = parse_mounts(
+        b"1 0 8:33 / /mnt/usb rw - ext4 /dev/sdc1 rw\n\
+          2 0 253:0 / / rw - ext4 /dev/mapper/root rw\n\
+          3 0 253:1 / /home rw - ext4 /dev/mapper/home rw\n\
+          4 0 8:17 / /boot rw - ext4 /dev/sdb1 rw\n",
+    )
+    .unwrap();
+    let root = fixture.root();
+    mark_removable(&mut mounts, &root.join("sys"), &root.join("dev"));
+    assert_eq!(
+        summary(&mounts),
+        [
+            ("/mnt/usb", External, None),
+            ("/", Root, None),
+            ("/home", Root, None),
+            ("/boot", Root, None),
+        ]
     );
 }
 

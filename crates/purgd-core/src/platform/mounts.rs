@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
@@ -9,6 +10,8 @@ use super::PlatformError;
 pub enum MountKind {
     /// An internal local filesystem: the only kind scanned by default.
     Root,
+    /// Under `/media` or `/run/media`, or on a removable or USB disk other than
+    /// the one `/` is on.
     External,
     Network,
     Container,
@@ -38,11 +41,14 @@ pub struct Mount {
 pub fn current_mounts() -> Result<Vec<Mount>, PlatformError> {
     let path = Path::new("/proc/self/mountinfo");
     let text = fs::read(path).map_err(|e| PlatformError::read(path, e))?;
-    parse_mounts(&text)
+    let mut mounts = parse_mounts(&text)?;
+    mark_removable(&mut mounts, Path::new("/sys"), Path::new("/dev"));
+    Ok(mounts)
 }
 
 /// Parses the format of `/proc/self/mountinfo`. Takes bytes because mount
-/// points don't have to be UTF-8.
+/// points don't have to be UTF-8. Kinds are decided from the text alone; follow
+/// with [`mark_removable`] to look at the disks.
 pub fn parse_mounts(text: &[u8]) -> Result<Vec<Mount>, PlatformError> {
     let mut mounts = text
         .split(|&b| b == b'\n')
@@ -55,6 +61,78 @@ pub fn parse_mounts(text: &[u8]) -> Result<Vec<Mount>, PlatformError> {
         .collect::<Result<Vec<_>, _>>()?;
     mark_duplicates(&mut mounts);
     Ok(mounts)
+}
+
+/// Turns every `Root` on a removable or USB disk into `External`, wherever it is
+/// mounted. Two exceptions stay `Root`: mounts that share a disk with `/`, so a
+/// system that runs from USB is still scanned, and mounts whose disk can't be
+/// found, such as a zfs pool.
+///
+/// `sys` and `dev` are folders laid out like `/sys` and `/dev`.
+pub fn mark_removable(mounts: &mut [Mount], sys: &Path, dev: &Path) {
+    let (Ok(sys), Ok(dev)) = (sys.canonicalize(), dev.canonicalize()) else {
+        return;
+    };
+    // By source, not device number: btrfs reports a number no disk has.
+    let disks_of = |mount: &Mount| {
+        let mut disks = BTreeSet::new();
+        if let Some(device) = block_device(&mount.source, &sys, &dev) {
+            add_disks(&device, &mut disks);
+        }
+        disks
+    };
+    let system_disks: BTreeSet<PathBuf> = mounts
+        .iter()
+        .filter(|m| m.mount_point == Path::new("/"))
+        .flat_map(disks_of)
+        .collect();
+
+    for mount in mounts.iter_mut().filter(|m| m.kind == MountKind::Root) {
+        let disks = disks_of(mount);
+        if disks.is_disjoint(&system_disks) && disks.iter().any(|disk| is_removable(disk, &sys)) {
+            mount.kind = MountKind::External;
+        }
+    }
+}
+
+/// The folder in `sys` that describes a mount source such as `/dev/mapper/home`.
+fn block_device(source: &str, sys: &Path, dev: &Path) -> Option<PathBuf> {
+    let node = dev
+        .join(source.strip_prefix("/dev/")?)
+        .canonicalize()
+        .ok()?;
+    // sysfs writes a slash in a device name as `!`.
+    let name = node.strip_prefix(dev).ok()?.to_str()?.replace('/', "!");
+    sys.join("class/block").join(name).canonicalize().ok()
+}
+
+/// Adds the whole disks a device is stored on. LUKS, LVM and RAID devices list
+/// the devices they are built on in `slaves`.
+fn add_disks(device: &Path, disks: &mut BTreeSet<PathBuf>) {
+    let slaves: Vec<PathBuf> = fs::read_dir(device.join("slaves"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|slave| slave.path().canonicalize().ok())
+        .collect();
+    for slave in &slaves {
+        add_disks(slave, disks);
+    }
+    if slaves.is_empty() {
+        // A partition's folder is inside its disk's.
+        let is_partition = device.join("partition").exists();
+        let disk = device.parent().filter(|_| is_partition).unwrap_or(device);
+        disks.insert(disk.to_owned());
+    }
+}
+
+fn is_removable(disk: &Path, sys: &Path) -> bool {
+    // USB hard drives often say they are not removable, so look at the path too.
+    let on_usb = disk.strip_prefix(sys).is_ok_and(|path| {
+        path.iter()
+            .any(|part| part.as_encoded_bytes().starts_with(b"usb"))
+    });
+    on_usb || fs::read(disk.join("removable")).is_ok_and(|text| text.trim_ascii() == b"1")
 }
 
 /// `id parent major:minor root mount_point options [tag...] - type source super_options`
@@ -125,6 +203,7 @@ fn classify(mount_point: &Path, fs_type: &str) -> MountKind {
 
     if is_network(fs_type) {
         MountKind::Network
+    // This includes `/` on overlay; revisit if the Fedora/Arch CI containers need it scanned.
     } else if matches!(fs_type, "overlay" | "squashfs")
         || under(&["/var/lib/docker", "/var/lib/containers", "/snap"])
     {

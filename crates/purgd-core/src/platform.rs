@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use distro::{Distro, Family};
-pub use mounts::{Mount, MountKind, current_mounts, parse_mounts};
+pub use mounts::{Mount, MountKind, current_mounts, mark_removable, parse_mounts};
 pub use open_files::{DeletedFile, OpenFiles};
 
 #[derive(Debug)]

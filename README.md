@@ -62,7 +62,7 @@ Most cleaners show a big number and a button. purgd tells you what each item is 
 | `purgd history` | Shows every clean, restore and delete, with sizes |
 | `purgd rules` | Shows your own rules. `purgd rules check` finds mistakes in them |
 
-Add `--json` to any command for exact numbers. Piped output is plain text.
+Sizes on screen are rounded to be easy to read, and every one is exact underneath. Add `--json` to any command for output other programs can read, with sizes in bytes. Piped output is plain text.
 
 ## How it decides
 

@@ -146,13 +146,8 @@ impl Store {
 
         let folders = (0u32..).zip(&scan.folders).map(|(i, folder)| {
             let (parent, name) = (folder.parent, folder.name.as_bytes());
-            let Totals {
-                disk,
-                apparent,
-                files,
-                newest,
-            } = folder.totals;
-            let (disk, apparent, files) = (disk as i64, apparent as i64, files as i64);
+            let (t, newest) = (folder.totals, folder.totals.newest);
+            let (disk, apparent, files) = (t.disk as i64, t.apparent as i64, t.files as i64);
             let (sensitive, (device, inode)) = (folder.sensitive, signed(folder.id));
             (
                 id, i, parent, name, disk, apparent, files, newest, sensitive, device, inode,

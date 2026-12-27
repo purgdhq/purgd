@@ -249,9 +249,7 @@ impl<'a> Assessor<'a, '_> {
     /// for a folder to be protected.
     fn applies(&self, entry: &Entry, totals: Totals) -> bool {
         let age = (self.scan.started - totals.newest) / (24 * 60 * 60);
-        let is_old = entry
-            .older_than_days
-            .is_none_or(|days| age >= i64::from(days));
+        let is_old = entry.older_than_days.is_none_or(|days| age >= days.into());
         let is_large = entry.larger_than.is_none_or(|size| totals.disk > size.0);
         entry.verdict() == Verdict::Protected || is_old && is_large
     }
@@ -278,9 +276,7 @@ impl<'a> Assessor<'a, '_> {
         };
         let inside = |folder| {
             let path = self.scan.path(folder);
-            path.strip_prefix(&self.catalog.home)
-                .map(PathBuf::from)
-                .ok()
+            Some(path.strip_prefix(&self.catalog.home).ok()?.to_owned())
         };
         let is_installed =
             |name: &OsStr| name == "node_modules" || name.as_encoded_bytes().starts_with(b".");

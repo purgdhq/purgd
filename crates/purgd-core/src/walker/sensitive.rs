@@ -56,11 +56,8 @@ impl Sensitive {
                 let ids = names.iter().filter_map(|name| id(&base.join(name)));
                 found.folders.extend(ids);
                 if let Some(id) = id(&base) {
-                    found
-                        .bases
-                        .entry(id)
-                        .or_default()
-                        .extend(names.iter().cloned());
+                    let looked_for = found.bases.entry(id).or_default();
+                    looked_for.extend(names.iter().cloned());
                 }
             }
         }
@@ -71,14 +68,11 @@ impl Sensitive {
     pub(super) fn matches(&self, path: &Path, id: FileId, parent: FileId) -> bool {
         let is_base =
             |names: &HashSet<OsString>| path.file_name().is_some_and(|n| names.contains(n));
-        let is_place = |path| {
-            self.places
-                .iter()
-                .any(|place| place.covers(&path) == Some(0))
-        };
+        let at = Pattern::exactly(path);
+        let mut places = self.places.iter();
         self.folders.contains(&id)
             || self.bases.get(&parent).is_some_and(is_base)
-            || is_place(Pattern::exactly(path))
+            || places.any(|place| place.covers(&at) == Some(0))
     }
 }
 

@@ -72,9 +72,8 @@ impl Pattern {
     /// This pattern with one more part, which is any of these names.
     pub(super) fn join(&self, names: &[String]) -> Self {
         let mut joined = self.clone();
-        joined
-            .parts
-            .push(Part::Names(names.iter().map(OsString::from).collect()));
+        let names = names.iter().map(OsString::from).collect();
+        joined.parts.push(Part::Names(names));
         joined
     }
 
@@ -168,10 +167,8 @@ fn covered(parts: &[Part], names: &[Part]) -> Option<usize> {
     let next = |parts| Some(1 + covered(parts, names.get(1..)?)?);
     match part {
         Part::Any => covered(rest, names).or_else(|| next(parts)),
-        _ => names
-            .first()
-            .filter(|name| part.meets(name))
-            .and_then(|_| next(rest)),
+        _ if part.meets(names.first()?) => next(rest),
+        _ => None,
     }
 }
 

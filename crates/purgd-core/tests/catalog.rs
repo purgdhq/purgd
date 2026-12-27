@@ -200,10 +200,8 @@ fn rules_cannot_reach_what_is_protected() {
     // This only might be inside of something protected, and then doesn't count.
     let catalog = with_rules(&rule("~/**/node_modules", "verdict = 'safe'")).unwrap();
     assert!(find(&catalog, "~/work/x/node_modules").is_user_rule);
-    assert_eq!(
-        verdict(&catalog, "~/.mozilla/x/node_modules"),
-        Verdict::Protected
-    );
+    let inside = verdict(&catalog, "~/.mozilla/x/node_modules");
+    assert_eq!(inside, Verdict::Protected);
     assert!(find(&catalog, "~/snap/node_modules").holds_protected);
 }
 
@@ -263,15 +261,10 @@ fn a_broken_file_leaves_the_built_in_catalog() {
 
 #[test]
 fn protect_beats_the_user_and_the_user_beats_the_built_in() {
-    let safe = [
-        "~/.cache/pip",
-        "~/Downloads",
-        "~/.cargo",
-        "~/.local/share/zed",
-    ];
-    let safe = safe.map(|path| rule(path, "verdict = 'safe'"));
+    let safe = "~/.cache/pip ~/Downloads ~/.cargo ~/.local/share/zed".split(' ');
+    let safe: String = safe.map(|path| rule(path, "verdict = 'safe'")).collect();
     let protect = ["~/.cache", "~/go/pkg/mod/mine"].map(|path| rule(path, "protect = true"));
-    let rules = safe.concat() + &protect.concat() + &rule("~/.npm/_cacache", "verdict = 'review'");
+    let rules = safe + &protect.concat() + &rule("~/.npm/_cacache", "verdict = 'review'");
     let catalog = with_rules(&rules).unwrap();
     for (path, verdict, user_override) in [
         ("~/.cache/pip", Verdict::Protected, false),
@@ -358,11 +351,8 @@ fn moved_folders_are_known_as_well() {
         let catalog = Catalog::new(&moved(variable, Path::new(folder)), Family::Apt);
         let expected = verdict(&usual, &format!("{usual_folder}{inside}"));
         for folder in [folder, usual_folder] {
-            assert_eq!(
-                verdict(&catalog, &format!("{folder}{inside}")),
-                expected,
-                "{line}"
-            );
+            let found = verdict(&catalog, &format!("{folder}{inside}"));
+            assert_eq!(found, expected, "{line}");
         }
         assert!(catalog.find(&home().join("work/logs")).is_none(), "{line}");
     }

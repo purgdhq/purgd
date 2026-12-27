@@ -4,10 +4,10 @@ mod pattern;
 
 use std::cmp::Reverse;
 use std::ffi::OsStr;
+use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
-use std::{fmt, fs};
 
 use serde::Deserialize;
 use toml::Spanned;
@@ -112,7 +112,7 @@ pub struct Catalog {
     pub(crate) home: PathBuf,
     built_in: Vec<Entry>,
     rules: Vec<Entry>,
-    rules_error: Option<RulesError>,
+    rules_error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -127,10 +127,6 @@ pub struct Match<'a> {
     /// Something inside must or may have to stay, so it can't be cleaned as a whole.
     pub holds_protected: bool,
 }
-
-/// Why the user's rules can't be used.
-#[derive(Debug)]
-pub struct RulesError(String);
 
 impl Entry {
     pub fn verdict(&self) -> Verdict {
@@ -188,14 +184,17 @@ impl Catalog {
 
     /// While there is one, scanning is fine but nothing may be cleaned: the rules
     /// that aren't used could protect it.
-    pub fn rules_error(&self) -> Option<&RulesError> {
-        self.rules_error.as_ref()
+    pub fn rules_error(&self) -> Option<&str> {
+        self.rules_error.as_deref()
     }
 
-    fn read_rules(&self, path: &Path) -> Result<Vec<Entry>, RulesError> {
+    fn read_rules(&self, path: &Path) -> Result<Vec<Entry>, String> {
         let error = |line: Option<usize>, message: &str| {
             let line = line.map_or(String::new(), |line| format!(", line {line}"));
-            RulesError(format!("{}{line}: {message}.", path.display()))
+            let path = path.display();
+            format!(
+                "Your rules can't be used, so nothing is cleaned until this is fixed. {path}{line}: {message}."
+            )
         };
         let text = match fs::read_to_string(path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -313,14 +312,9 @@ impl Catalog {
     /// `find`, which can then be left out for nearly everything on the disk.
     pub(crate) fn has_name(&self, name: &OsStr) -> bool {
         let name = Part::Names(vec![name.into()]);
-        let last = |entry: &Entry| {
-            entry
-                .path
-                .parts
-                .last()
-                .is_some_and(|part| part.meets(&name))
-        };
-        self.rules.iter().chain(&self.built_in).any(last)
+        let entries = self.rules.iter().chain(&self.built_in);
+        let mut last = entries.filter_map(|entry| entry.path.parts.last());
+        last.any(|part| part.meets(&name))
     }
 }
 
@@ -359,12 +353,3 @@ impl TryFrom<String> for Size {
         size.ok_or_else(|| format!("“{text}” must be a size like 500 MB, in kB, MB or GB"))
     }
 }
-
-impl fmt::Display for RulesError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Your rules can't be used, so nothing is cleaned until this is fixed. ")?;
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for RulesError {}

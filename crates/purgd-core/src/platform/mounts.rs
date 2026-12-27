@@ -73,6 +73,8 @@ fn parse_line(line: &[u8]) -> Option<Mount> {
     if fs_type == "zfs" {
         source.truncate(source.find('/').unwrap_or(source.len()));
     }
+    let mut options = fields.next()?.split(|&b| b == b',');
+    let subvolume = options.find_map(|option| option.strip_prefix(b"subvol="));
     Some(Mount {
         id,
         kind: classify(&mount_point, &fs_type),
@@ -81,11 +83,7 @@ fn parse_line(line: &[u8]) -> Option<Mount> {
         source,
         device,
         root,
-        subvolume: fields
-            .next()?
-            .split(|&b| b == b',')
-            .find_map(|option| option.strip_prefix(b"subvol="))
-            .map(text),
+        subvolume: subvolume.map(text),
         duplicate_of: None,
     })
 }
@@ -193,10 +191,8 @@ fn mark_duplicates(mounts: &mut [Mount]) {
 /// is also mounted at `/var`.
 pub(crate) fn other_places(mounts: &[Mount], mount_points: &[PathBuf]) -> Vec<PathBuf> {
     let mut places = Vec::new();
-    for mount in mounts
-        .iter()
-        .filter(|m| mount_points.contains(&m.mount_point))
-    {
+    let mut inner = mounts.iter();
+    while let Some(mount) = inner.find(|m| mount_points.contains(&m.mount_point)) {
         for outer in mounts.iter().filter(|m| m.device == mount.device) {
             if let Ok(inside) = mount.root.strip_prefix(&outer.root) {
                 let place = outer.mount_point.join(inside);

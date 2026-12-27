@@ -1,3 +1,5 @@
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -6,27 +8,10 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use purgd_core::platform::{Home, Mount, current_mounts, parse_mounts};
+use common::walk;
+use purgd_core::platform::{Home, current_mounts, parse_mounts};
 use purgd_core::walker::{Folder, LARGE_FILE, Scan, Walk};
 use purgd_fixtures::Fixture;
-
-fn walk(roots: &[PathBuf], homes: &[PathBuf], mounts: &[Mount]) -> Scan {
-    let homes: Vec<_> = homes.iter().cloned().map(Home::new).collect();
-    walk_homes(roots, &homes, mounts)
-}
-
-fn walk_homes(roots: &[PathBuf], homes: &[Home], mounts: &[Mount]) -> Scan {
-    let scan = Walk {
-        roots,
-        mounts,
-        homes,
-        stop: &AtomicBool::new(false),
-        progress: &|_| {},
-    }
-    .run();
-    assert!(!scan.stopped);
-    scan
-}
 
 fn walk_root(fixture: &Fixture) -> Scan {
     walk(&[fixture.root()], &[], &[])
@@ -39,9 +24,12 @@ fn folder<'a>(scan: &'a Scan, path: &Path) -> &'a Folder {
 }
 
 fn paths(scan: &Scan) -> Vec<PathBuf> {
-    let mut paths: Vec<_> = (0..scan.folders.len() as u32)
-        .map(|i| scan.path(i))
-        .collect();
+    paths_if(scan, |_| true)
+}
+
+fn paths_if(scan: &Scan, test: fn(&Folder) -> bool) -> Vec<PathBuf> {
+    let folders = (0..).zip(&scan.folders).filter(|(_, f)| test(f));
+    let mut paths: Vec<_> = folders.map(|(i, _)| scan.path(i)).collect();
     paths.sort();
     paths
 }
@@ -171,11 +159,11 @@ fn symlinks_are_counted_but_never_followed() {
     let links = folder(&scan, &root.join("links")).totals;
     assert_eq!(links.files, 5);
     let names = ["to-file", "to-dir", "up", "dangling", "outside"];
-    let own: u64 = names
-        .iter()
-        .map(|n| disk(&root.join("links").join(n)))
-        .sum();
-    assert_eq!(links.disk, disk(&root.join("links")) + own);
+    let own = names.map(|name| disk(&root.join("links").join(name)));
+    assert_eq!(
+        links.disk,
+        disk(&root.join("links")) + own.iter().sum::<u64>()
+    );
 
     // Not even when the root itself is one.
     let link = root.join("links/to-dir");
@@ -236,12 +224,10 @@ fn sensitive_folders_are_sized_and_nothing_inside_is_listed() {
     let root = fixture.root();
     let scan = walk(
         std::slice::from_ref(&root),
-        &[root.join("homelink/me")],
+        &[Home::new(root.join("homelink/me"))],
         &[],
     );
-    let sensitive = (0..).zip(&scan.folders).filter(|(_, f)| f.sensitive);
-    let mut sensitive: Vec<_> = sensitive.map(|(i, _)| scan.path(i)).collect();
-    sensitive.sort();
+    let sensitive = paths_if(&scan, |f| f.sensitive);
     let expected = [
         "disk/profiles/thunderbird",
         "disk/settings/mozilla",
@@ -279,7 +265,7 @@ fn sensitive_folders_are_sized_and_nothing_inside_is_listed() {
     );
     let mounts = parse_mounts(mounts.as_bytes()).unwrap();
     let roots = [root.clone(), root.join("disk")];
-    let scan = walk(&roots, &[root.join("home/me")], &mounts);
+    let scan = walk(&roots, &[Home::new(root.join("home/me"))], &mounts);
     assert!(!folder(&scan, &root.join("disk/profiles/thunderbird")).sensitive);
     assert!(folder(&scan, &ssh).sensitive);
 
@@ -294,12 +280,8 @@ fn sensitive_folders_are_sized_and_nothing_inside_is_listed() {
             })
         };
         let is_found = |home: Home| {
-            let scan = walk_homes(std::slice::from_ref(&root), &[home], &[]);
-            scan.folders
-                .iter()
-                .filter(|folder| folder.sensitive)
-                .count()
-                == 1
+            let scan = walk(std::slice::from_ref(&root), &[home], &[]);
+            paths_if(&scan, |f| f.sensitive).len() == 1
         };
         assert!(is_found(home(root.join(folder))), "{name}");
         assert!(!is_found(home(folder.into())), "{name} is relative");
@@ -307,7 +289,7 @@ fn sensitive_folders_are_sized_and_nothing_inside_is_listed() {
     }
 
     // Nor when the walk starts inside one.
-    let scan = walk(&[ssh.join("repo")], &[root.join("home/me")], &[]);
+    let scan = walk(&[ssh.join("repo")], &[Home::new(root.join("home/me"))], &[]);
     assert_eq!(paths(&scan), [ssh.join("repo")]);
     assert!(scan.projects.is_empty());
 }
@@ -384,10 +366,8 @@ fn files_visible_at_two_roots_count_once() {
     let scan = walk(&roots[..], &[], &mounts);
     let mut boundaries = scan.boundaries.clone();
     boundaries.sort();
-    assert_eq!(
-        boundaries,
-        [path("sysroot/covered"), path("sysroot/ostree/var")]
-    );
+    let expected = ["sysroot/covered", "sysroot/ostree/var"].map(path);
+    assert_eq!(boundaries, expected);
     assert_eq!(folder(&scan, &path("sysroot")).totals.files, 0);
     assert_eq!(folder(&scan, &path("var")).totals.files, 1);
     assert_eq!(folder(&scan, &path("sysroot/covered/data")).totals.files, 1);
@@ -450,7 +430,11 @@ fn nested_mounts_are_boundaries() {
         fs::write(mount.join("inside"), [0; 5000]).unwrap();
     }
     let all = current_mounts().unwrap();
-    let scan = walk(std::slice::from_ref(&root), &[root.join("home")], &all);
+    let scan = walk(
+        std::slice::from_ref(&root),
+        &[Home::new(root.join("home"))],
+        &all,
+    );
     // The one inside a sensitive folder is not entered either, and not listed.
     assert_eq!(scan.boundaries, [root.join("a/mount")]);
     let listed = ["", "a", "home", "home/.ssh"].map(|path| root.join(path));

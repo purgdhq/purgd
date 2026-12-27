@@ -1,13 +1,15 @@
+mod common;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
+use common::walk;
 use purgd_core::assess::{About, Assessment, Finding, Source, assess};
 use purgd_core::catalog::{Catalog, Clean, Verdict};
 use purgd_core::platform::{Family, Home, OpenFiles};
-use purgd_core::walker::{LARGE_FILE, Scan, Walk};
+use purgd_core::walker::{LARGE_FILE, Scan};
 use purgd_fixtures::Fixture;
 
 fn days_ago(days: u64) -> SystemTime {
@@ -23,14 +25,8 @@ fn home_with(files: &str) -> Fixture {
 }
 
 fn scan(fixture: &Fixture) -> Scan {
-    Walk {
-        roots: &[fixture.root()],
-        mounts: &[],
-        homes: &[Home::new(fixture.root().join("me"))],
-        stop: &AtomicBool::new(false),
-        progress: &|_| {},
-    }
-    .run()
+    let home = Home::new(fixture.root().join("me"));
+    walk(&[fixture.root()], &[home], &[])
 }
 
 fn catalog(fixture: &Fixture, rules: &str) -> Catalog {
@@ -39,11 +35,8 @@ fn catalog(fixture: &Fixture, rules: &str) -> Catalog {
     let path = fixture.outside().join("rules.toml");
     fs::write(&path, rules).unwrap();
     catalog.load_rules(&path);
-    assert!(
-        catalog.rules_error().is_none(),
-        "{:?}",
-        catalog.rules_error()
-    );
+    let error = catalog.rules_error();
+    assert!(error.is_none(), "{error:?}");
     catalog
 }
 
@@ -53,7 +46,7 @@ fn rule(path: &str, rest: &str) -> String {
 
 /// Path in the home, verdict and source of each finding, by path. Also checks that
 /// every byte is in one finding at most.
-fn list(scan: &Scan, findings: &[Finding]) -> Vec<(String, Verdict, Source)> {
+fn list<'f>(scan: &Scan, findings: &'f [Finding]) -> Vec<(&'f str, Verdict, Source)> {
     let home = scan.path(0).join("me");
     let outermost = findings.iter().filter(|f| f.outer.is_none());
     let whole = outermost.map(|finding| match finding.about {
@@ -64,23 +57,16 @@ fn list(scan: &Scan, findings: &[Finding]) -> Vec<(String, Verdict, Source)> {
     assert_eq!(each, whole.sum::<u64>());
     for finding in findings {
         let stays = matches!(finding.verdict, Verdict::Keep | Verdict::Protected);
-        assert_eq!(
-            finding.clean.is_none(),
-            stays || finding.holds_protected,
-            "{finding:?}"
-        );
-        assert_eq!(
-            finding.reason.is_some(),
-            finding.holds_protected,
-            "{finding:?}"
-        );
+        let holds = finding.holds_protected;
+        let result = (finding.clean.is_none(), finding.reason.is_some());
+        assert_eq!(result, (stays || holds, holds), "{finding:?}");
     }
-    let path = |f: &Finding| f.path.strip_prefix(&home).unwrap().display().to_string();
-    let mut list: Vec<_> = findings
-        .iter()
-        .map(|f| (path(f), f.verdict, f.source))
-        .collect();
-    list.sort_by(|a, b| a.0.cmp(&b.0));
+    let list = findings.iter().map(|f| {
+        let path = f.path.strip_prefix(&home).unwrap().to_str().unwrap();
+        (path, f.verdict, f.source)
+    });
+    let mut list: Vec<_> = list.collect();
+    list.sort_by_key(|(path, ..)| *path);
     list
 }
 
@@ -112,14 +98,12 @@ fn known_folders_are_findings_and_unknown_ones_are_not() {
     let scan = scan(&fixture);
     let catalog = catalog(&fixture, "");
     let Assessment { mut findings, .. } = assess(&scan, &catalog, &OpenFiles::default());
-    let moved = findings
-        .iter()
-        .position(|f| f.path == fixture.root().join("disk/mozilla"));
+    let moved = fixture.root().join("disk/mozilla");
+    let moved = findings.iter().position(|f| f.path == moved);
     let moved = findings.swap_remove(moved.unwrap());
     assert_eq!((moved.verdict, moved.files), (Verdict::Protected, 1));
 
     use {Source::BuiltIn, Verdict::*};
-    let found = list(&scan, &findings);
     let expected = [
         (".cache/pip", Safe),
         (".claude", Keep),
@@ -128,10 +112,8 @@ fn known_folders_are_findings_and_unknown_ones_are_not() {
         (".ssh", Protected),
         ("Documents", Protected),
     ];
-    assert_eq!(
-        found,
-        expected.map(|(path, verdict)| (path.to_owned(), verdict, BuiltIn))
-    );
+    let expected = expected.map(|(path, verdict)| (path, verdict, BuiltIn));
+    assert_eq!(list(&scan, &findings), expected);
     // The inner one is not counted in the outer one.
     let home = fixture.root().join("me");
     let outer = find(&findings, home.join(".claude"));
@@ -176,10 +158,7 @@ fn build_output_belongs_to_the_innermost_project() {
         ("web/packages/ui/.next", SafeIf),
         ("web/packages/ui/node_modules", SafeIf),
     ];
-    assert_eq!(
-        builds,
-        expected.map(|(path, verdict)| (path.to_owned(), verdict))
-    );
+    assert_eq!(builds, expected);
     let target = find(&findings, fixture.root().join("me/rust/target"));
     assert_eq!(target.clean, Some(Clean::Trash));
     assert!(target.entry.comes_back && target.entry.condition.is_some());
@@ -188,7 +167,8 @@ fn build_output_belongs_to_the_innermost_project() {
 #[test]
 fn every_build_folder_in_the_catalog_is_found() {
     let file: toml::Table = include_str!("../catalog.toml").parse().unwrap();
-    for (i, build) in file["build"].as_array().unwrap().iter().enumerate() {
+    use Verdict::{Review, SafeIf};
+    for build in file["build"].as_array().unwrap() {
         let marker = build["marker"].as_str().unwrap();
         for folder in build["folders"].as_array().unwrap() {
             let folder = folder.as_str().unwrap();
@@ -197,17 +177,10 @@ fn every_build_folder_in_the_catalog_is_found() {
             let Assessment { findings, .. } = assess(&scan, &catalog, &OpenFiles::default());
             assert_eq!(findings.len(), 1, "{marker} {folder}");
             let entry = &build["entry"];
-            assert_eq!(
-                findings[0].entry.name,
-                entry["name"].as_str().unwrap(),
-                "{i}"
-            );
+            let name = entry["name"].as_str().unwrap();
+            assert_eq!(findings[0].entry.name, name, "{marker} {folder}");
             let is_environment = matches!(folder, "." | ".venv" | ".tox");
-            let expected = if is_environment {
-                Verdict::Review
-            } else {
-                Verdict::SafeIf
-            };
+            let expected = if is_environment { Review } else { SafeIf };
             assert_eq!(findings[0].verdict, expected, "{folder}");
             assert_eq!(entry.get("condition").is_none(), is_environment, "{folder}");
         }
@@ -251,7 +224,6 @@ fn rules_only_count_while_their_conditions_hold() {
         ("large", Safe, UserRule),
         ("old", Safe, UserRule),
     ];
-    let expected = expected.map(|(path, verdict, source)| (path.to_owned(), verdict, source));
     assert_eq!(list(&scan, &findings), expected);
     let iso = find(&findings, fixture.root().join("me/Downloads/disk.iso"));
     assert!(iso.user_override && iso.freed >= LARGE_FILE);
@@ -281,15 +253,10 @@ fn a_folder_with_something_that_stays_is_not_cleaned_as_a_whole() {
         (".npm/_npx", "Your rule on line 14"),
     ] {
         let finding = find(&findings, fixture.root().join("me").join(path));
-        assert_eq!(
-            (finding.verdict, finding.clean),
-            (Verdict::Review, None),
-            "{path}"
-        );
-        assert!(
-            finding.reason.as_ref().unwrap().ends_with(reason),
-            "{finding:?}"
-        );
+        let result = (finding.verdict, finding.clean);
+        assert_eq!(result, (Verdict::Review, None), "{path}");
+        let given = finding.reason.as_ref().unwrap();
+        assert!(given.ends_with(reason), "{finding:?}");
     }
     let pip = find(&findings, fixture.root().join("me/.cache/pip"));
     assert_eq!(pip.clean, Some(Clean::Trash));
@@ -334,7 +301,6 @@ fn environments_are_found_anywhere_in_the_home() {
         ("code/env", Review, Build),
         ("rust/target", SafeIf, Build),
     ];
-    let expected = expected.map(|(path, verdict, source)| (path.to_owned(), verdict, source));
     assert_eq!(list(&scan, &findings), expected);
 }
 

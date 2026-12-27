@@ -1,26 +1,21 @@
+mod common;
+
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
+use common::walk;
 use purgd_core::platform::{Home, parse_mounts};
 use purgd_core::store::{Store, StoreError};
-use purgd_core::walker::{LARGE_FILE, LargeFile, Scan, Walk};
+use purgd_core::walker::{LARGE_FILE, LargeFile, Scan};
 use purgd_fixtures::Fixture;
 use rusqlite::Connection;
 
 fn scan(roots: &[PathBuf]) -> Scan {
-    Walk {
-        roots,
-        mounts: &[],
-        homes: &[Home::new(roots[0].clone())],
-        stop: &AtomicBool::new(false),
-        progress: &|_| {},
-    }
-    .run()
+    walk(roots, &[Home::new(roots[0].clone())], &[])
 }
 
 /// A small scan, and where to keep a database.
@@ -74,14 +69,10 @@ fn a_scan_survives_saving_and_reading() {
     let totals = summary.totals;
     assert_eq!(totals.disk, one.disk + two.disk);
     assert_eq!(totals.apparent, one.apparent + two.apparent);
-    assert_eq!(
-        (totals.files, totals.newest),
-        (4, one.newest.max(two.newest))
-    );
-    assert_eq!(
-        (summary.started, summary.finished),
-        (scan.started, scan.finished)
-    );
+    let newest = one.newest.max(two.newest);
+    assert_eq!((totals.files, totals.newest), (4, newest));
+    let times = (scan.started, scan.finished);
+    assert_eq!((summary.started, summary.finished), times);
     assert!(scan.started > 1_700_000_000 && scan.finished >= scan.started);
     assert_eq!(summary.folders, scan.folders.len() as u64);
     assert_eq!((summary.large_files, summary.projects), (1, 1));

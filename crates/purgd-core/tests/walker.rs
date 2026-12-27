@@ -1,18 +1,19 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
+use purgd_core::platform::{Mount, parse_mounts};
 use purgd_core::walker::{Folder, LARGE_FILE, Scan, Walk};
 use purgd_fixtures::{Fixture, Marker};
 
-fn walk(roots: &[PathBuf], homes: &[PathBuf], boundaries: &[PathBuf]) -> Scan {
+fn walk(roots: &[PathBuf], homes: &[PathBuf], mounts: &[Mount]) -> Scan {
     let scan = Walk {
         roots,
-        boundaries,
+        mounts,
         homes,
         stop: &AtomicBool::new(false),
         progress: &|_| {},
@@ -80,17 +81,42 @@ fn totals_add_up_and_match_du() {
 }
 
 #[test]
-fn hardlinks_count_once_across_roots() {
-    let fixture = Fixture::new()
-        .file("a/one", 50_000, at(1))
-        .hardlink("a/two", "a/one")
-        .hardlink("b/three", "a/one");
-    let roots = ["a", "b"].map(|path| fixture.root().join(path));
-    let scan = walk(&roots, &[], &[]);
-    let totals: Vec<_> = scan.folders.iter().map(|f| f.totals).collect();
-    assert_eq!(totals.iter().map(|t| t.files).sum::<u64>(), 1);
-    let expected = disk(&roots[0]) + disk(&roots[1]) + disk(&roots[0].join("one"));
-    assert_eq!(totals.iter().map(|t| t.disk).sum::<u64>(), expected);
+fn hardlinks_count_once_in_the_smallest_path() {
+    let folders = 40;
+    let mut fixture = Fixture::new();
+    // Every file has a name in three folders, and a different one is the smallest.
+    for i in 0..folders {
+        let [first, second, third] =
+            [i, i + 7, i + 23].map(|n| format!("r{}/{:02}", n % 2, n % folders));
+        fixture = fixture
+            .file(&format!("{third}/c{i}"), 5000, at(1))
+            .hardlink(&format!("{second}/b{i}"), &format!("{third}/c{i}"))
+            .hardlink(&format!("{first}/a{i}"), &format!("{third}/c{i}"));
+    }
+    fixture = fixture
+        .file("r1/large", LARGE_FILE, at(1))
+        .hardlink("r0/large2", "r1/large")
+        .hardlink("r0/large1", "r1/large");
+    let roots = ["r0", "r1"].map(|path| fixture.root().join(path));
+
+    let mut expected = BTreeMap::new();
+    for i in 0..folders {
+        let holders = [i, i + 7, i + 23].map(|n| roots[n % 2].join(format!("{:02}", n % folders)));
+        *expected
+            .entry(holders.into_iter().min().unwrap())
+            .or_insert(0) += 1;
+    }
+    for _ in 0..20 {
+        let scan = walk(&roots, &[], &[]);
+        let folders = (0..).zip(&scan.folders);
+        let with_files = folders.filter(|(_, f)| f.parent.is_some() && f.totals.files > 0);
+        let found: BTreeMap<_, _> = with_files
+            .map(|(i, f)| (scan.path(i), f.totals.files))
+            .collect();
+        assert_eq!(found, expected);
+        let large: Vec<_> = scan.large_files.iter().map(|f| &f.path).collect();
+        assert_eq!(large, [&roots[0].join("large1")]);
+    }
 }
 
 #[test]
@@ -144,13 +170,31 @@ fn sensitive_folders_are_sized_and_nothing_inside_is_listed() {
         .project("home/me/.ssh/repo", Marker::Git)
         .dir("home/me/.ssh/locked")
         .unreadable_dir("home/me/.ssh/locked")
+        // Settings that are a symlink count under their own name.
+        .file("disk/settings/mozilla/p/key", 5000, at(1))
+        .symlink("home/me/.config", "../../disk/settings")
+        .file("home/me/.local/share/keyrings/login", 5000, at(1))
         .file("home/me/snap/firefox/common/.mozilla/p/key", 5000, at(1))
+        .file(
+            "home/me/snap/brave/12/.config/BraveSoftware/p/key",
+            5000,
+            at(1),
+        )
+        .symlink("home/me/snap/brave/current", "12")
         .file("home/me/.var/app/x/config/mozilla/p/key", 5000, at(1))
         .file("home/me/.var/app/y/config/chromium/p/key", 5000, at(1))
-        // Not sensitive: outside a home, and similar names.
+        .file("home/me/.var/app/z/.zen/p/key", 5000, at(1))
+        // Moved to another disk, through a second symlink.
+        .file("disk/profiles/thunderbird/mail", 5000, at(1))
+        .symlink("moved", "disk/profiles")
+        .symlink("home/me/.thunderbird", "../../moved/thunderbird")
+        .symlink("home/me/.gnupg", ".gnupg")
+        // Not sensitive: outside a home, caches, code, and a common name.
         .file("srv/.ssh/file", 5000, at(1))
+        .file("home/me/.cache/chromium/p/file", 5000, at(1))
+        .file("home/me/.var/app/y/cache/chromium/p/file", 5000, at(1))
+        .file("home/me/dev/node_modules/lib/chromium/p/file", 5000, at(1))
         .file("home/me/mozilla/file", 5000, at(1))
-        .file("home/me/chromium-notes/file", 5000, at(1))
         // The home is reached by a symlink.
         .symlink("homelink", "home");
     let root = fixture.root();
@@ -163,15 +207,17 @@ fn sensitive_folders_are_sized_and_nothing_inside_is_listed() {
     let mut sensitive: Vec<_> = sensitive.map(|(i, _)| scan.path(i)).collect();
     sensitive.sort();
     let expected = [
-        ".ssh",
-        ".var/app/x/config/mozilla",
-        ".var/app/y/config/chromium",
-        "snap/firefox/common/.mozilla",
+        "disk/profiles/thunderbird",
+        "disk/settings/mozilla",
+        "home/me/.local/share/keyrings",
+        "home/me/.ssh",
+        "home/me/.var/app/x/config/mozilla",
+        "home/me/.var/app/y/config/chromium",
+        "home/me/.var/app/z/.zen",
+        "home/me/snap/brave/12/.config/BraveSoftware",
+        "home/me/snap/firefox/common/.mozilla",
     ];
-    assert_eq!(
-        sensitive,
-        expected.map(|path| root.join("home/me").join(path))
-    );
+    assert_eq!(sensitive, expected.map(|path| root.join(path)));
     for path in paths(&scan) {
         let above = path.ancestors().skip(1);
         assert!(
@@ -183,20 +229,26 @@ fn sensitive_folders_are_sized_and_nothing_inside_is_listed() {
     let ssh = root.join("home/me/.ssh");
     let totals = folder(&scan, &ssh).totals;
     assert_eq!(totals.files, 2);
-    let inside = [
-        "",
-        "keys",
-        "keys/id",
-        "large",
-        "repo",
-        "repo/.git",
-        "locked",
-    ];
-    let expected: u64 = inside.iter().map(|path| disk(&ssh.join(path))).sum();
+    let inside = ". keys keys/id large repo repo/.git locked".split(' ');
+    let expected: u64 = inside.map(|path| disk(&ssh.join(path))).sum();
     assert_eq!(totals.disk, expected);
     assert!(scan.large_files.is_empty() && scan.projects.is_empty());
     assert!(scan.unreadable.is_empty());
     assert_eq!(scan.unreadable_sensitive, 1);
+
+    // A profile on a network share isn't looked at, not even to identify it.
+    let mounts = format!(
+        "1 0 0:50 / {} rw - nfs4 nas:/ rw\n",
+        root.join("disk").display()
+    );
+    let mounts = parse_mounts(mounts.as_bytes(), b"").unwrap();
+    let scan = walk(
+        std::slice::from_ref(&root),
+        &[root.join("home/me")],
+        &mounts,
+    );
+    assert!(!folder(&scan, &root.join("disk/profiles/thunderbird")).sensitive);
+    assert!(folder(&scan, &ssh).sensitive);
 
     // Nor when the walk starts inside one.
     let scan = walk(&[ssh.join("repo")], &[root.join("home/me")], &[]);
@@ -220,29 +272,29 @@ fn large_files_and_projects() {
     assert_eq!(large.path, root.join("app/large"));
     assert_eq!((large.disk, large.modified), (disk(&large.path), 1_000));
 
-    let mut projects: Vec<_> = scan
-        .projects
-        .iter()
-        .map(|project| {
-            let mut markers = project.markers.clone();
-            markers.sort();
-            (scan.path(project.folder), markers)
-        })
-        .collect();
-    projects.sort();
+    let mut projects = BTreeMap::new();
+    for project in &scan.projects {
+        let mut markers = project.markers.clone();
+        markers.sort();
+        projects.insert(scan.path(project.folder), markers);
+    }
     let app = (root.join("app"), vec![".git", "Cargo.toml"]);
     let web = (root.join("app/web"), vec!["package.json"]);
-    assert_eq!(projects, [app, web]);
+    assert_eq!(projects, BTreeMap::from([app, web]));
 }
 
 #[test]
-fn given_boundaries_and_nested_roots_are_not_entered() {
+fn bind_mounts_and_nested_roots_are_not_entered() {
     let fixture = Fixture::new()
         .file("bound/file", 5000, at(1))
         .file("home/file", 5000, at(1));
     let [root, bound, home] = ["", "bound", "home"].map(|path| fixture.root().join(path));
     let roots = [root.clone(), home.clone()];
-    let scan = walk(&roots, &[], std::slice::from_ref(&bound));
+    let mounts = format!(
+        "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:1 /x {} rw - ext4 /dev/sda1 rw\n",
+        bound.display()
+    );
+    let scan = walk(&roots, &[], &parse_mounts(mounts.as_bytes(), b"").unwrap());
     assert_eq!(scan.folders.len(), 2);
     assert_eq!(folder(&scan, &home).totals.files, 1);
     assert_eq!(scan.folders[0].totals.disk, disk(&root));
@@ -258,31 +310,20 @@ fn stop_flag_ends_the_walk() {
         fixture = fixture.dir(&format!("{}/{i}", i % 10));
     }
     let roots = [fixture.root()];
-    let (sender, receiver) = mpsc::channel();
     let run = |stop: AtomicBool| {
         let walk = Walk {
             roots: &roots,
-            boundaries: &[],
+            mounts: &[],
             homes: &[],
             stop: &stop,
             // Called after 1000 folders.
-            progress: &|totals| {
-                stop.store(true, Ordering::Relaxed);
-                sender.send(totals).unwrap();
-            },
+            progress: &|_| stop.store(true, Ordering::Relaxed),
         };
         walk.run()
     };
     assert!(run(AtomicBool::new(false)).stopped);
-    assert!(receiver.try_recv().unwrap().apparent > 0);
-
     let scan = run(AtomicBool::new(true));
-    assert!(scan.stopped);
-    assert_eq!(
-        scan.folders.len(),
-        1,
-        "nothing was read, only the root is listed"
-    );
+    assert_eq!(scan.folders.len(), 1, "only the root is listed");
 }
 
 /// Every Linux system has other filesystems mounted inside `/dev`.

@@ -4,7 +4,7 @@
 
 mod sensitive;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind};
@@ -15,28 +15,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::thread;
 
-use sensitive::is_sensitive;
+use crate::platform::Mount;
 pub use sensitive::user_homes;
 
 /// Files that take up at least this much are listed.
 pub const LARGE_FILE: u64 = 100_000_000;
 
-const PROJECT_MARKERS: [&str; 7] = [
-    ".git",
-    "Cargo.toml",
-    "package.json",
-    "pyproject.toml",
-    "go.mod",
-    "pom.xml",
-    "build.gradle",
-];
+/// A folder with one of these is a project.
+const PROJECT_MARKERS: &str =
+    ".git Cargo.toml package.json pyproject.toml go.mod pom.xml build.gradle";
+
+/// Device and inode.
+type FileId = (u64, u64);
+
+fn id_of(meta: &Metadata) -> FileId {
+    (meta.dev(), meta.ino())
+}
 
 /// What to walk.
 pub struct Walk<'a> {
     pub roots: &'a [PathBuf],
-    /// Mount points not to enter although they are on the same device, such as
-    /// bind mounts. Those on another device are found during the walk.
-    pub boundaries: &'a [PathBuf],
+    /// All mounts. Duplicates, such as bind mounts, are not entered even when they
+    /// are on the same device; other devices are noticed during the walk.
+    pub mounts: &'a [Mount],
     /// Home folders. Sensitive folders inside them are only sized.
     pub homes: &'a [PathBuf],
     /// Set this to stop early.
@@ -67,7 +68,7 @@ pub struct Folder {
     pub sensitive: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LargeFile {
     pub path: PathBuf,
     pub disk: u64,
@@ -102,7 +103,9 @@ pub struct Scan {
 struct Job {
     path: PathBuf,
     /// Device and inode, to notice if another folder takes its place.
-    id: (u64, u64),
+    id: FileId,
+    /// Its own, without what is inside.
+    totals: Totals,
     /// The folder that sizes are added to.
     folder: u32,
     sensitive: bool,
@@ -114,17 +117,23 @@ struct State {
     /// Last in, first out, which keeps it short.
     queue: Vec<Job>,
     busy: usize,
+    links: HashMap<FileId, Link>,
     totals: Totals,
     done: usize,
+}
+
+/// A file with several names. It counts once, in the folder with the smallest
+/// path, so that every run gives the same sizes.
+struct Link {
+    folder: u32,
+    totals: Totals,
+    large: Option<LargeFile>,
 }
 
 struct Walker<'a> {
     walk: &'a Walk<'a>,
     boundaries: HashSet<&'a Path>,
-    /// As given and with symlinks resolved: the walk meets a folder at its real path.
-    homes: Vec<PathBuf>,
-    /// Files with several names that were counted.
-    counted: Mutex<HashSet<(u64, u64)>>,
+    sensitive: HashSet<FileId>,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -133,7 +142,8 @@ struct Walker<'a> {
 #[derive(Default)]
 struct Found {
     totals: Totals,
-    folders: Vec<(Job, Totals)>,
+    folders: Vec<Job>,
+    links: Vec<(FileId, Totals, Option<LargeFile>)>,
     large_files: Vec<LargeFile>,
     markers: Vec<&'static str>,
     boundaries: Vec<PathBuf>,
@@ -149,9 +159,13 @@ impl Scan {
         }
     }
 
-    /// Adds every folder's totals to its parent's. Going backwards, a folder is
-    /// complete before it is added.
-    fn add_up(&mut self) {
+    /// Adds the files with several names, then every folder's totals to its
+    /// parent's. Going backwards, a folder is complete before it is added.
+    fn add_up(&mut self, links: HashMap<FileId, Link>) {
+        for link in links.into_values() {
+            self.folders[link.folder as usize].totals.add(link.totals);
+            self.large_files.extend(link.large);
+        }
         for i in (0..self.folders.len()).rev() {
             let Folder { parent, totals, .. } = self.folders[i];
             if let Some(parent) = parent {
@@ -188,46 +202,37 @@ impl Walk<'_> {
                 scope.spawn(|| walker.work());
             }
         });
-        let mut scan = walker.state.into_inner().unwrap().scan;
-        scan.stopped = self.stop.load(Ordering::Relaxed);
-        scan.add_up();
-        scan
+        let mut state = walker.state.into_inner().unwrap();
+        state.scan.stopped = self.stop.load(Ordering::Relaxed);
+        state.scan.add_up(state.links);
+        state.scan
     }
 }
 
 impl<'a> Walker<'a> {
     fn new(walk: &'a Walk) -> Self {
+        let duplicates = walk.mounts.iter().filter(|m| m.duplicate_of.is_some());
         // A root inside another root is walked on its own.
-        let boundaries = walk.roots.iter().chain(walk.boundaries);
-        let resolved = walk.homes.iter().map(|home| home.canonicalize());
+        let boundaries = walk.roots.iter().chain(duplicates.map(|m| &m.mount_point));
         Self {
             walk,
             boundaries: boundaries.map(PathBuf::as_path).collect(),
-            homes: walk
-                .homes
-                .iter()
-                .cloned()
-                .chain(resolved.flatten())
-                .collect(),
-            counted: Mutex::default(),
+            sensitive: sensitive::sensitive_folders(walk.homes, walk.mounts),
             state: Mutex::default(),
             changed: Condvar::new(),
         }
     }
 
     fn add_roots(&self) {
+        let is_sensitive =
+            |path| fs::metadata(path).is_ok_and(|m| self.sensitive.contains(&id_of(&m)));
         let mut state = self.state.lock().unwrap();
         for root in self.walk.roots {
             match fs::symlink_metadata(root) {
                 Ok(meta) if meta.is_dir() => {
-                    let sensitive = root.ancestors().any(|path| is_sensitive(path, &self.homes));
-                    let job = Job {
-                        path: root.clone(),
-                        id: (meta.dev(), meta.ino()),
-                        folder: 0,
-                        sensitive,
-                    };
-                    state.add_folder(job, Totals::of(&meta), None);
+                    let sensitive = root.ancestors().any(is_sensitive);
+                    let job = Job::new(root.clone(), &meta, sensitive);
+                    state.add_folder(job, None);
                 }
                 _ => state.scan.unreadable.push(root.clone()),
             }
@@ -244,7 +249,8 @@ impl<'a> Walker<'a> {
             if let Some(job) = state.queue.pop() {
                 state.busy += 1;
                 drop(state);
-                let found = self.read(&job);
+                let mut found = Found::default();
+                found.unreadable = self.read_folder(&job, &mut found).is_err();
                 state = self.state.lock().unwrap();
                 state.busy -= 1;
                 state.merge(job, found);
@@ -263,19 +269,12 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn read(&self, job: &Job) -> Found {
-        let mut found = Found::default();
-        found.unreadable = self.read_entries(job, &mut found).is_err();
-        found
-    }
-
     /// Reads what it can, then returns the first error.
-    fn read_entries(&self, job: &Job, found: &mut Found) -> io::Result<()> {
+    fn read_folder(&self, job: &Job, found: &mut Found) -> io::Result<()> {
         // A folder can be swapped for a symlink after it was found. So open it,
         // check that it is still the same one, and list what was opened.
         let folder = File::open(job.path.join("."))?;
-        let meta = folder.metadata()?;
-        if (meta.dev(), meta.ino()) != job.id {
+        if id_of(&folder.metadata()?) != job.id {
             return Err(io::Error::other("replaced during the scan"));
         }
         let mut result = Ok(());
@@ -292,36 +291,44 @@ impl<'a> Walker<'a> {
     }
 
     fn read_entry(&self, job: &Job, name: &OsStr, meta: &Metadata, found: &mut Found) {
-        let id = (meta.dev(), meta.ino());
-        let totals = Totals::of(meta);
+        let (id, totals) = (id_of(meta), Totals::of(meta));
         if !job.sensitive {
-            let marker = PROJECT_MARKERS.iter().find(|marker| name == **marker);
-            found.markers.extend(marker);
+            let mut markers = PROJECT_MARKERS.split(' ');
+            found.markers.extend(markers.find(|marker| name == *marker));
         }
         if meta.is_dir() {
             let path = job.path.join(name);
             if meta.dev() != job.id.0 || self.boundaries.contains(&*path) {
                 found.boundaries.push(path);
-                return;
+            } else {
+                let sensitive = job.sensitive || self.sensitive.contains(&id);
+                found.folders.push(Job::new(path, meta, sensitive));
             }
-            let sensitive = job.sensitive || is_sensitive(&path, &self.homes);
-            let folder = job.folder;
-            let job = Job {
-                path,
-                id,
-                folder,
-                sensitive,
-            };
-            found.folders.push((job, totals));
-        } else if meta.nlink() < 2 || self.counted.lock().unwrap().insert(id) {
+            return;
+        }
+        let is_large = totals.disk >= LARGE_FILE && !job.sensitive;
+        let large = is_large.then(|| LargeFile {
+            path: job.path.join(name),
+            disk: totals.disk,
+            modified: totals.newest,
+        });
+        if meta.nlink() > 1 {
+            found.links.push((id, totals, large));
+        } else {
             found.totals.add(totals);
-            if totals.disk >= LARGE_FILE && !job.sensitive {
-                found.large_files.push(LargeFile {
-                    path: job.path.join(name),
-                    disk: totals.disk,
-                    modified: totals.newest,
-                });
-            }
+            found.large_files.extend(large);
+        }
+    }
+}
+
+impl Job {
+    fn new(path: PathBuf, meta: &Metadata, sensitive: bool) -> Self {
+        Self {
+            path,
+            id: id_of(meta),
+            totals: Totals::of(meta),
+            folder: 0,
+            sensitive,
         }
     }
 }
@@ -330,13 +337,17 @@ impl State {
     fn merge(&mut self, job: Job, found: Found) {
         self.done += 1;
         self.add_totals(job.folder, found.totals);
-        for (child, totals) in found.folders {
+        for mut child in found.folders {
             if job.sensitive {
-                self.add_totals(job.folder, totals);
+                self.add_totals(job.folder, child.totals);
+                child.folder = job.folder;
                 self.queue.push(child);
             } else {
-                self.add_folder(child, totals, Some(job.folder));
+                self.add_folder(child, Some(job.folder));
             }
+        }
+        for (id, totals, large) in found.links {
+            self.add_link(id, job.folder, totals, large);
         }
         if job.sensitive {
             self.scan.unreadable_sensitive += usize::from(found.unreadable);
@@ -356,7 +367,7 @@ impl State {
     }
 
     /// Lists a folder and queues it for reading.
-    fn add_folder(&mut self, mut job: Job, totals: Totals, parent: Option<u32>) {
+    fn add_folder(&mut self, mut job: Job, parent: Option<u32>) {
         job.folder = u32::try_from(self.scan.folders.len()).expect("fewer than 4 billion folders");
         let name = parent.and_then(|_| job.path.file_name());
         self.scan.folders.push(Folder {
@@ -365,8 +376,24 @@ impl State {
             totals: Totals::default(),
             sensitive: job.sensitive,
         });
-        self.add_totals(job.folder, totals);
+        self.add_totals(job.folder, job.totals);
         self.queue.push(job);
+    }
+
+    fn add_link(&mut self, id: FileId, folder: u32, totals: Totals, large: Option<LargeFile>) {
+        let link = self.links.entry(id).or_insert_with(|| {
+            self.totals.add(totals);
+            Link {
+                folder,
+                totals,
+                large: None,
+            }
+        });
+        let path = |folder| self.scan.path(folder);
+        if folder != link.folder && path(folder) < path(link.folder) {
+            link.folder = folder;
+        }
+        link.large = link.large.take().into_iter().chain(large).min();
     }
 
     fn add_totals(&mut self, folder: u32, totals: Totals) {
@@ -386,20 +413,16 @@ mod tests {
         let meta = fs::metadata(fixture.root().join("folder")).unwrap();
         let walk = Walk {
             roots: &[],
-            boundaries: &[],
+            mounts: &[],
             homes: &[],
             stop: &AtomicBool::new(false),
             progress: &|_| {},
         };
         // Found as `folder`, but by the time it is read a symlink is there.
-        let job = Job {
-            path: fixture.root().join("swapped"),
-            id: (meta.dev(), meta.ino()),
-            folder: 0,
-            sensitive: false,
-        };
-        let found = Walker::new(&walk).read(&job);
-        assert!(found.unreadable);
+        let job = Job::new(fixture.root().join("swapped"), &meta, false);
+        let mut found = Found::default();
+        let result = Walker::new(&walk).read_folder(&job, &mut found);
+        assert!(result.is_err());
         assert_eq!(found.totals, Totals::default());
     }
 }

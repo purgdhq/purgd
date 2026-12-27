@@ -82,20 +82,18 @@ fn debug_platform() -> Result<(), PlatformError> {
 
 fn debug_walk(path: Option<PathBuf>) -> Result<(), PlatformError> {
     let mounts = current_mounts()?;
-    let (duplicates, originals): (Vec<_>, Vec<_>) =
-        mounts.iter().partition(|m| m.duplicate_of.is_some());
     let roots = match path {
         Some(path) => vec![path.canonicalize().unwrap_or(path)],
-        None => originals
+        None => mounts
             .iter()
-            .filter(|m| m.kind == MountKind::Root)
+            .filter(|m| m.kind == MountKind::Root && m.duplicate_of.is_none())
             .map(|m| m.mount_point.clone())
             .collect(),
     };
     let start = Instant::now();
     let scan = Walk {
         roots: &roots,
-        boundaries: &Vec::from_iter(duplicates.iter().map(|m| m.mount_point.clone())),
+        mounts: &mounts,
         homes: &user_homes(&mounts),
         stop: &AtomicBool::new(false),
         progress: &|totals| eprint!("\r{} files", totals.files),

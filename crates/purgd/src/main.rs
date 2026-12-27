@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
+use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -8,7 +9,8 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use purgd_core::platform::{Distro, MountKind, OpenFiles, PlatformError, current_mounts};
-use purgd_core::walker::{Walk, user_homes};
+use purgd_core::store::Store;
+use purgd_core::walker::{Scan, Walk, user_homes};
 
 #[derive(Parser)]
 #[command(version, about, arg_required_else_help = true)]
@@ -30,12 +32,15 @@ enum Debug {
     Platform,
     /// Measure a folder, or the whole system
     Walk { path: Option<PathBuf> },
+    /// Measure the whole system and save the result
+    Store,
 }
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Debug(Debug::Platform) => debug_platform(),
         Command::Debug(Debug::Walk { path }) => debug_walk(path),
+        Command::Debug(Debug::Store) => debug_store(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -46,7 +51,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn debug_platform() -> Result<(), PlatformError> {
+fn debug_platform() -> Result<(), Box<dyn Error>> {
     let distro = Distro::current()?;
     println!("Distro: {} ({:?})", distro.pretty_name, distro.family);
 
@@ -81,7 +86,8 @@ fn debug_platform() -> Result<(), PlatformError> {
     Ok(())
 }
 
-fn debug_walk(path: Option<PathBuf>) -> Result<(), PlatformError> {
+/// Walks a folder, or all roots.
+fn walk(path: Option<PathBuf>) -> Result<Scan, PlatformError> {
     let mounts = current_mounts()?;
     let roots = match path {
         Some(path) => vec![path.canonicalize().unwrap_or(path)],
@@ -95,7 +101,6 @@ fn debug_walk(path: Option<PathBuf>) -> Result<(), PlatformError> {
         .into_iter()
         .collect(),
     };
-    let start = Instant::now();
     let scan = Walk {
         roots: &roots,
         mounts: &mounts,
@@ -104,6 +109,43 @@ fn debug_walk(path: Option<PathBuf>) -> Result<(), PlatformError> {
         progress: &|totals| eprint!("\r{} files", totals.files),
     }
     .run();
+    Ok(scan)
+}
+
+fn debug_store() -> Result<(), Box<dyn Error>> {
+    let path = Store::default_path()?;
+    let mut store = Store::open(&path, &current_mounts()?)?;
+    let scan = walk(None)?;
+    let start = Instant::now();
+    let saved = store.save(&scan)?;
+    println!("\rSaved in {:.2?}", start.elapsed());
+    if let Err(error) = saved.pruned {
+        println!("Old scans could not be removed: {error}");
+    }
+    let size = fs::metadata(&path)?.len();
+    println!("{}: {size} bytes", path.display());
+    let latest = store.latest()?.ok_or("There is no finished scan.")?;
+    println!("Scan {latest}: {:#?}", store.summary(latest)?);
+
+    let roots = store.children(latest, None)?;
+    let (top, _) = roots
+        .iter()
+        .find(|(_, root)| *root.name == *"/")
+        .ok_or("/ was not scanned.")?;
+    println!("Largest folders in /:");
+    for (i, folder) in store.children(latest, Some(*top))?.iter().take(10) {
+        println!(
+            "  {:>15}  {}",
+            folder.totals.disk,
+            store.path(latest, *i)?.display()
+        );
+    }
+    Ok(())
+}
+
+fn debug_walk(path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+    let start = Instant::now();
+    let scan = walk(path)?;
     let time = start.elapsed();
     let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
     let memory = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));

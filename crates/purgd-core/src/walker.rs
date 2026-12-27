@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::thread;
+use std::time::SystemTime;
 
 use crate::platform::{FileId, Mount, id_of, other_places};
 use sensitive::Sensitive;
@@ -51,10 +52,11 @@ pub struct Totals {
     pub newest: i64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Folder {
     /// The whole path for a root, otherwise the last part.
-    name: Box<OsStr>,
+    pub name: Box<OsStr>,
+    pub id: FileId,
     pub parent: Option<u32>,
     /// Of everything inside, and the folder itself.
     pub totals: Totals,
@@ -78,6 +80,9 @@ pub struct Project {
 
 #[derive(Debug, Default)]
 pub struct Scan {
+    /// In seconds since 1970, like `finished`.
+    pub started: i64,
+    pub finished: i64,
     /// Every folder, parents before what is inside them. Nothing inside a
     /// sensitive folder is listed, here or below.
     pub folders: Vec<Folder>,
@@ -192,6 +197,7 @@ impl Totals {
 
 impl Walk<'_> {
     pub fn run(&self) -> Scan {
+        let started = now();
         let walker = Walker::new(self);
         walker.add_roots();
         thread::scope(|scope| {
@@ -205,8 +211,14 @@ impl Walk<'_> {
         state.scan.large_files.sort();
         state.scan.large_files.retain(|file| seen.insert(file.id));
         state.scan.add_up();
+        (state.scan.started, state.scan.finished) = (started, now());
         state.scan
     }
+}
+
+fn now() -> i64 {
+    let time = SystemTime::UNIX_EPOCH.elapsed();
+    time.map_or(0, |time| time.as_secs() as i64)
 }
 
 impl<'a> Walker<'a> {
@@ -377,6 +389,7 @@ impl State {
         let name = parent.and_then(|_| job.path.file_name());
         self.scan.folders.push(Folder {
             name: name.unwrap_or(job.path.as_os_str()).into(),
+            id: job.id,
             parent,
             totals: Totals::default(),
             sensitive: job.sensitive,

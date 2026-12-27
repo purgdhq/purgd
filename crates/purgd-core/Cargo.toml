@@ -7,3 +7,6 @@ license.workspace = true
 
 [dev-dependencies]
 purgd-fixtures.workspace = true
+
+[dependencies]
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }

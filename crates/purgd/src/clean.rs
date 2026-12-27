@@ -181,6 +181,15 @@ impl View<'_> {
         }
     }
 
+    /// The space that some of the `ready` ones give back together.
+    fn bytes(&self, ready: &[&(usize, u64)]) -> u64 {
+        let items = ready.iter().map(|(item, _)| *item).collect();
+        // Files can share space with others without having the same number.
+        let less = ready.iter();
+        let less = less.map(|(item, bytes)| self.report.items[*item].finding.freed - bytes);
+        self.found.bytes(&items).saturating_sub(less.sum())
+    }
+
     /// While somebody picks, only as many rows as fit.
     fn plan(&self, pick: &Pick, screen: &Screen) -> Vec<Line> {
         let hint = match (pick.at, self.is_all) {
@@ -245,13 +254,7 @@ impl View<'_> {
 
     fn picture(&self, pick: &Pick, screen: &Screen) -> Vec<Line> {
         let on: Vec<_> = pick.ticked(&self.ready).collect();
-        let all = self
-            .found
-            .bytes(&on.iter().map(|(item, _)| *item).collect());
-        // Files can share space with others without having the same number.
-        let less = on.iter();
-        let less = less.map(|(item, bytes)| self.report.items[*item].finding.freed - bytes);
-        let bytes = size(all.saturating_sub(less.sum()));
+        let bytes = size(self.bytes(&on));
         let what = bold(format!("{}, {bytes}", count(on.len(), "item")));
         let question = [plain("Move "), what, plain(", to the Trash?")];
         let buttons = [(Style::Danger, "Move to Trash"), (Style::Button, "Cancel")];
@@ -317,7 +320,9 @@ impl View<'_> {
         left.extend(planned.filter_map(|i| Some((i, self.reason(plan, i, screen).err()?))));
         let failed = failed.into_iter();
         left.extend(failed.filter_map(|action| Some((at(&action.path)?, action.result.clone()))));
-        let bytes = self.found.bytes(&moved);
+        let ready = self.ready.iter();
+        let ready: Vec<_> = ready.filter(|(item, _)| moved.contains(item)).collect();
+        let bytes = self.bytes(&ready);
         if screen.options.json {
             let left = left.iter().map(|(item, reason)| {
                 let path = self.report.items[*item].finding.path.to_string_lossy();
@@ -367,5 +372,45 @@ impl View<'_> {
             screen.advise(title, "purgd trash", "Bring anything back.");
         }
         Ok(!moved.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{Demo, Output, without_codes};
+
+    /// Making files that share space needs root and another filesystem.
+    #[test]
+    fn what_was_moved_is_as_large_as_the_plan_said() {
+        let demo = Demo::new();
+        let output = Output::default();
+        let mut screen = Screen::new(Box::new(output.clone()), 100, false);
+        let found = look(&demo.engine, &mut screen).unwrap();
+        let report = found.report();
+        let items = ["npm", "pip"].map(|name| report.find(name, &screen.home).unwrap());
+        let [npm, pip] = items.map(|item| (item, report.items[item].finding.freed));
+        let view = View {
+            found: &found,
+            report: &report,
+            ready: vec![(npm.0, npm.1 - 1_000_000), pip],
+            left: Vec::new(),
+            is_all: true,
+        };
+        let pick = Pick::new(vec![true; 2], true);
+        let shown = view.picture(&pick, &screen);
+        screen.print_all(shown);
+        let plan = found.plan(&items.into(), &HashSet::new());
+        let results = demo.engine.clean(&plan, &mut |_| {}).unwrap();
+        view.finish(&plan, &results, &mut screen, false).unwrap();
+        // 3 MB and 2 MB, less the million that is shared.
+        let text = without_codes(&String::from_utf8(output.0.take()).unwrap());
+        assert!(text.contains("Move 2 items, 4 MB, to the Trash?"), "{text}");
+        assert!(text.contains("Moved 4 MB to the Trash"), "{text}");
+
+        screen.options.json = true;
+        view.finish(&plan, &results, &mut screen, false).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output.0.take()).unwrap();
+        assert_eq!(json["moved_bytes"], npm.1 + pip.1 - 1_000_000);
     }
 }

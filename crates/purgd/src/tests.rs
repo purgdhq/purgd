@@ -24,7 +24,7 @@ const YES: Key = Key::Enter;
 const SPACE: Key = Key::Char(' ');
 
 #[derive(Clone, Default)]
-struct Output(Rc<RefCell<Vec<u8>>>);
+pub struct Output(pub Rc<RefCell<Vec<u8>>>);
 
 impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -36,9 +36,9 @@ impl Write for Output {
     }
 }
 
-struct Demo {
+pub struct Demo {
     fixture: Fixture,
-    engine: Engine,
+    pub engine: Engine,
 }
 
 /// If it failed, the reason comes last.
@@ -48,7 +48,7 @@ struct Shown {
 }
 
 impl Demo {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let now = SystemTime::now();
         let fixture = Fixture::new()
             .file("me/.npm/_cacache/a", 3_000_000, now)
@@ -157,7 +157,7 @@ impl Shown {
     }
 }
 
-fn without_codes(text: &str) -> String {
+pub fn without_codes(text: &str) -> String {
     let codes = text.split("\x1b[").enumerate().map(|(i, part)| match i {
         0 => part,
         _ => {

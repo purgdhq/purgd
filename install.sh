@@ -34,26 +34,41 @@ fail() { # what went wrong, what to do
     exit 1
 }
 
+pid=''
+
+# Ctrl+C and other signals: nothing keeps running, and the terminal is as before.
+stop() { # exit code
+    trap '' INT TERM HUP
+    if [ -n "$pid" ]; then
+        kill "$pid" 2>/dev/null || :
+        wait "$pid" 2>/dev/null || :
+    fi
+    [ "$fancy" = 0 ] || printf '\r\033[K\033[?25h'
+    [ "$1" != 130 ] || printf "${red}✕${off}  Stopped. Nothing was installed.\n"
+    exit "$1"
+}
+
 # Runs a command while a spinner turns next to the step.
 during() { # label, command...
     label=$1
     shift
-    if [ "$fancy" = 0 ]; then
-        "$@"
-        return
-    fi
-    printf '\033[?25l'
     "$@" &
     pid=$!
-    while kill -0 "$pid" 2>/dev/null; do
-        for frame in ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏; do
-            kill -0 "$pid" 2>/dev/null || break
-            printf "\r${green}%s${off}  %s" "$frame" "$label"
-            sleep 0.08
+    if [ "$fancy" = 1 ]; then
+        printf '\033[?25l'
+        while kill -0 "$pid" 2>/dev/null; do
+            for frame in ⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧; do
+                kill -0 "$pid" 2>/dev/null || break
+                printf "\r${green}%s${off}  %s" "$frame" "$label"
+                sleep 0.08
+            done
         done
-    done
-    printf '\r\033[K\033[?25h'
-    wait "$pid"
+        printf '\r\033[K\033[?25h'
+    fi
+    code=0
+    wait "$pid" || code=$?
+    pid=''
+    return "$code"
 }
 
 echo
@@ -75,10 +90,14 @@ fi
 file="purgd-$arch-linux.tar.gz"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-trap 'printf "\033[?25h"; exit 130' INT TERM
+trap 'stop 130' INT
+trap 'stop 143' TERM
+trap 'stop 129' HUP
 
-get() { curl -fsSL "$base/$file" -o "$tmp/$file" && curl -fsSL "$base/SHA256SUMS" -o "$tmp/SHA256SUMS"; }
-during "Downloading purgd" get || fail "The download failed." "$repo/releases" "Check your connection, or download it there."
+# One curl for both, so that there is only one program to stop.
+during "Downloading purgd" curl -fsSL --fail-early "$base/$file" -o "$tmp/$file" \
+    "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" 2>"$tmp/error" ||
+    fail "The download failed. $(sed -n 's/^curl: ([0-9]*) //p' "$tmp/error")" "$repo/releases" "Check your connection, or download it there."
 size=$(du -k "$tmp/$file" | cut -f1)
 done_step "Downloaded purgd" "$((size / 1024)).$((size % 1024 * 10 / 1024)) MB"
 
@@ -90,6 +109,8 @@ done_step "Checked the download" "it matches its checksum"
 tar -xzf "$tmp/$file" -C "$tmp" purgd
 mkdir -p "$dir"
 install -m 755 "$tmp/purgd" "$dir/purgd"
+# From here on it would be wrong to say that nothing was installed.
+trap '' INT TERM HUP
 done_step "Installed" "$shown_dir/purgd"
 
 printf "\n   ${dim}To uninstall, delete %s/purgd${off}\n" "$shown_dir"

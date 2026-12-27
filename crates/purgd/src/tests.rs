@@ -152,18 +152,20 @@ pub fn without_codes(text: &str) -> String {
 fn what_each_command_tells() {
     let demo = Demo::new();
     assert_eq!(demo.plain("scan -q").text.lines().count(), 3);
+    // Not empty: how much an empty folder takes depends on the filesystem.
     fs::create_dir(demo.path(".cache/uv")).unwrap();
+    fs::write(demo.path(".cache/uv/a"), vec![1; 700_000]).unwrap();
     for (words, texts) in [
         (
             "scan",
             &[
-                "    4 items",
+                "    5 items",
                 "    2 items",
                 "3 MB  npm cache ",
-                "          1 more. ",
+                "          2 more. ",
             ][..],
         ),
-        ("scan --all", &["1 small item, ", "~/dev/old-app/target\n"]),
+        ("scan --all", &["2 small items, ", "~/dev/old-app/target\n"]),
         (
             "explain old-app",
             &[

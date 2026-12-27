@@ -191,11 +191,16 @@ impl Session {
 
     #[track_caller]
     fn wait_for(&mut self, text: &str) {
+        self.wait_until(text, |shown| shown.contains(text));
+    }
+
+    #[track_caller]
+    fn wait_until(&mut self, what: &str, is_there: impl Fn(&str) -> bool) {
         let start = Instant::now();
-        while !self.terminal.text().contains(text) {
+        while !is_there(&self.terminal.text()) {
             self.read(Duration::from_millis(100));
             let is_late = start.elapsed() > Duration::from_secs(30);
-            assert!(!is_late, "no {text:?} in:\n{}", self.terminal.text());
+            assert!(!is_late, "no {what:?} in:\n{}", self.terminal.text());
         }
         // The rest of the picture.
         while self.read(Duration::from_millis(30)) {}
@@ -383,12 +388,16 @@ fn a_window_that_gets_narrower_leaves_nothing_behind() {
         session.wait_for(ready);
         for columns in [70, 50, 90] {
             session.resize(columns, 30);
-            session.wait_for(ready);
+            // The picture from before has the same words, so they don't say that it was replaced.
+            let is_drawn = |text: &str| {
+                let lines = text.lines().skip_while(|line| *line != START);
+                let widest = lines.map(|line| line.chars().count()).max();
+                text.matches(ready).count() == 1 && widest < Some(columns.into())
+            };
+            let what = format!("{words}, once and {columns} wide");
+            session.wait_until(&what, is_drawn);
             let text = session.terminal.text();
-            assert_eq!(text.matches(ready).count(), 1, "{words}: {text}");
-            let widest = text.lines().skip_while(|line| *line != START);
-            let widest = widest.map(|line| line.chars().count()).max();
-            assert!(widest < Some(columns.into()), "{words}: {text}");
+            assert!(is_drawn(&text), "{what}: {text}");
         }
         session.press(CTRL_C);
         let (status, left) = session.end();

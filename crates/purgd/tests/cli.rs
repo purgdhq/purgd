@@ -37,7 +37,7 @@ fn rules_are_read_from_the_config_folder() {
         let text = String::from_utf8(output.stdout).unwrap();
         assert_eq!(
             text,
-            format!("✓ No mistakes in {folder}/purgd/rules.toml\n")
+            format!("✓  No mistakes in {folder}/purgd/rules.toml\n")
         );
     }
 }
@@ -66,7 +66,7 @@ fn signals_leave_the_terminal_as_it_was() {
     let home = Fixture::new()
         .file(".local/share/Trash/files/x", 1, now)
         .dir(".local/share/Trash/info");
-    for signal in [Signal::TERM, Signal::HUP] {
+    for signal in [Signal::TERM, Signal::HUP, Signal::INT, Signal::QUIT] {
         let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         grantpt(&ours).unwrap();
         unlockpt(&ours).unwrap();

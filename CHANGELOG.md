@@ -9,6 +9,19 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 - More known locations: Hugging Face datasets and uploads (also where `HF_HOME` points), GPT4All, PyTorch and mamba.
 - Podman storage and old system logs now need a look, each with the command that removes them.
 
+### Changed
+
+- Questions and lists go away once you answer. Cancelling `purgd clean` leaves one line instead of the whole plan.
+- `purgd trash delete` keeps the question and its warning in view, and the list scrolls. Saying no in `purgd trash` keeps what you ticked.
+- Ctrl+C at a question or during a scan exits with code 130, so `purgd clean && …` ends there. `n` answers no.
+- Narrow windows have a layout of their own, and buttons are never cut off.
+- Clearer signs: `[✓]` for what is ticked in the Trash, `?` for questions.
+
+### Fixed
+
+- The terminal is as before after every signal, and is drawn again when the window changes its size.
+- A stopped installer stops its download too, and says why a download failed.
+
 ## [0.1.0] - 2026-12-27
 
 The first release, for testers. purgd finds what takes space in your home folder, explains each item in plain words, and moves only what you choose to the Trash.

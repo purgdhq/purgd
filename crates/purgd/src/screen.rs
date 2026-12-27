@@ -10,15 +10,15 @@ use std::{env, iter, mem, thread};
 use purgd_core::store::Action;
 
 use crate::Options;
-use crate::keys::{Key, Keys};
+use crate::keys::{self, Key, Keys};
 
 const TICK: Duration = Duration::from_millis(85);
 /// Wider than this, lines get hard to follow.
 const WIDEST: usize = 100;
 /// The most that names and paths take with something after them.
 pub const NAME: usize = 36;
-/// Narrower than this, all is plain text.
-const NARROWEST: usize = 60;
+/// The most that failed or was left out that is worth a line of its own.
+pub const FEW: usize = 3;
 const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
 
 #[derive(Clone)]
@@ -33,11 +33,18 @@ pub struct Screen {
     out: Box<dyn Write>,
     pub width: usize,
     height: usize,
+    /// With colours and moving signs.
     pub is_fancy: bool,
+    /// Not a pipe or a file, where lines can have any length.
+    is_terminal: bool,
+    /// Not a test.
+    is_real: bool,
     pub can_ask: bool,
+    /// The user pressed Ctrl+C.
+    pub is_stopped: bool,
     /// Keys that a test presses.
     pub pressed: VecDeque<Key>,
-    /// How many lines are drawn that the next picture replaces.
+    /// Like `Taken::lines`, for when no keys are read.
     live: usize,
     /// Some of the output could not be written.
     pub is_broken: bool,
@@ -139,9 +146,8 @@ impl Screen {
         let has_colour = env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
         let mut screen = Self::new(Box::new(out), 80, is_terminal && has_colour);
         screen.can_ask = is_terminal && io::stdin().is_terminal();
-        if is_terminal {
-            screen.measure();
-        }
+        (screen.is_terminal, screen.is_real) = (is_terminal, true);
+        screen.measure();
         screen
     }
 
@@ -152,22 +158,27 @@ impl Screen {
             out,
             width: columns.min(WIDEST),
             height: 24,
-            is_fancy: is_fancy && columns >= NARROWEST,
+            is_fancy,
+            is_terminal: is_fancy,
+            is_real: false,
             can_ask: false,
+            is_stopped: false,
             pressed: VecDeque::new(),
             live: 0,
             is_broken: false,
         }
     }
 
-    /// Windows can change their size while a question is open.
+    /// Windows can change their size at any time.
     fn measure(&mut self) {
+        if !self.is_real || !self.is_terminal {
+            return;
+        }
         // Some terminals don't know their size.
         let size = rustix::termios::tcgetwinsize(io::stdout()).ok();
         if let Some(size) = size.filter(|size| size.ws_col > 0 && size.ws_row > 0) {
             self.width = usize::from(size.ws_col).min(WIDEST);
             self.height = size.ws_row.into();
-            self.is_fancy &= self.width >= NARROWEST;
         }
     }
 
@@ -210,7 +221,24 @@ impl Screen {
     }
 
     pub fn is_wide(&self) -> bool {
-        self.width >= 90 || !self.is_fancy
+        self.width >= 90 || !self.is_terminal
+    }
+
+    /// If not, only what the question is about is shown.
+    pub fn is_tall(&self) -> bool {
+        self.height >= 24
+    }
+
+    pub fn is_piped(&self) -> bool {
+        !self.is_terminal
+    }
+
+    /// The most that a name takes, with `others` around it on the line.
+    pub fn name(&self, others: usize) -> usize {
+        match self.is_wide() {
+            true => NAME,
+            false => NAME.min(self.inner().saturating_sub(others)),
+        }
     }
 
     /// Goes below the line if there is no room.
@@ -227,11 +255,17 @@ impl Screen {
 
     pub fn fold(&self, mut line: Line, width: usize) -> Vec<Line> {
         let used: usize = line.iter().map(Span::width).sum();
-        let Some(Span(style, text)) = line.pop_if(|_| self.is_fancy && used > width) else {
+        let Some(Span(style, text)) = line.pop_if(|_| self.is_terminal && used > width) else {
             return vec![line];
         };
         let space = text.len() - text.trim_start().len();
         let indent = used - width_of(&text) + space;
+        if indent > 3 && indent + 16 > width {
+            // Too little room beside the rest, so it goes below.
+            let lines = wrap(&text, width.saturating_sub(3)).into_iter();
+            let lines = lines.map(|text| vec![plain("   "), Span(style, text)]);
+            return iter::once(line).chain(lines).collect();
+        }
         let mut lines = wrap(&text, width.saturating_sub(indent)).into_iter();
         let first = lines.next().unwrap_or_default();
         line.push(Span(style, " ".repeat(space) + &first));
@@ -246,12 +280,17 @@ impl Screen {
         }
         let bar = if self.is_fancy { "┃ " } else { "" };
         let text = match text.split_once(". ") {
-            Some((first, _)) if !self.is_wide() => format!("   {first}."),
-            _ => format!("   {text}"),
+            Some((first, _)) if !self.is_wide() => format!("{first}."),
+            _ => text.to_owned(),
         };
         let bar = Span(title.0, bar.to_owned());
-        let command = vec![bar.clone(), bold(command), dim(text)];
-        vec![Vec::new(), vec![bar, title], command]
+        let mut lines = vec![Vec::new(), vec![bar.clone(), title]];
+        let used = width_of(command) + width_of(&text) + 5;
+        match self.is_terminal && used > self.width {
+            true => lines.extend([vec![bar.clone(), bold(command)], vec![bar, dim(text)]]),
+            false => lines.push(vec![bar, bold(command), plain("   "), dim(text)]),
+        }
+        lines
     }
 
     pub fn advise(&mut self, title: Span, command: &str, text: &str) {
@@ -266,13 +305,33 @@ impl Screen {
         self.print([yellow("!  "), plain(text)]);
     }
 
-    pub fn warn_unlogged(&mut self, results: &[Action]) {
-        for action in results {
-            if let Some(why) = &action.unlogged {
-                let path = self.tidy(&action.path);
-                self.warn(format!("{path}: done, but its log entry is missing. {why}"));
-            }
+    /// Not among the output, which can be JSON.
+    pub fn warn_aside(&self, text: &str) {
+        let sign = match self.is_fancy && io::stderr().is_terminal() {
+            true => "\x1b[33m!\x1b[0m",
+            false => "!",
+        };
+        eprintln!("{sign}  {text}");
+    }
+
+    /// The first ones, then how many `more` there are.
+    pub fn few(&mut self, sign: &Span, texts: Vec<String>, more: &str) {
+        let left = texts.len().saturating_sub(FEW);
+        for text in texts.into_iter().take(FEW) {
+            self.print([sign.clone(), plain(text)]);
         }
+        if left > 0 {
+            self.print([dim(format!("   {left} more {more}"))]);
+        }
+    }
+
+    pub fn warn_unlogged(&mut self, results: &[Action]) {
+        let missing = results.iter().filter_map(|action| {
+            let (path, why) = (self.tidy(&action.path), action.unlogged.as_ref()?);
+            Some(format!("{path}: done, but its log entry is missing. {why}"))
+        });
+        let missing = missing.collect();
+        self.few(&yellow("!  "), missing, "without a log entry.");
     }
 
     /// The first line of the first part is a heading.
@@ -303,33 +362,41 @@ impl Screen {
         lines.collect()
     }
 
-    /// `None` if the user wants out. The picture stays until the next one is drawn.
+    fn keys(&self) -> Option<Keys> {
+        self.is_real.then(Keys::open)?
+    }
+
+    /// `None` if the user wants out. The picture is gone afterwards.
     pub fn ask<S, T>(
         &mut self,
         state: &mut S,
         picture: &dyn Fn(&S, &Self) -> Vec<Line>,
         press: &dyn Fn(&mut S, Key) -> Option<T>,
     ) -> Option<T> {
-        let keys = Keys::open();
-        loop {
-            if self.pressed.is_empty() && keys.is_some() {
-                self.measure();
-            }
+        let keys = self.keys();
+        let answer = loop {
+            self.measure();
             self.draw(&picture(state, self));
             let key = match (self.pressed.pop_front(), &keys) {
                 (None, Some(keys)) => keys.next(None),
                 (key, _) => key.or(Some(Key::Interrupt)),
             };
-            if let Some(Key::Escape | Key::Interrupt | Key::Char('q')) = key {
-                return None;
+            match key {
+                Some(Key::Escape | Key::Char('q' | 'n')) => break None,
+                Some(Key::Interrupt) => {
+                    self.is_stopped = true;
+                    break None;
+                }
+                _ => {}
             }
             if let Some(answer) = key.and_then(|key| press(state, key)) {
-                return Some(answer);
+                break Some(answer);
             }
-        }
+        };
+        self.draw(&[]);
+        answer
     }
 
-    /// Takes the question away afterwards.
     pub fn choose(
         &mut self,
         question: &[Span],
@@ -342,46 +409,69 @@ impl Screen {
         };
         let press = |at: &mut usize, key| turn(at, buttons.len(), key).then_some(*at);
         let mut at = first;
-        let answer = self.ask(&mut at, &picture, &press);
-        self.draw(&[]);
-        self.print([]);
-        answer
+        self.ask(&mut at, &picture, &press)
     }
 
+    /// Buttons are never shortened: people have to see what they can answer.
     pub fn with_buttons(
         &self,
         question: &[Span],
         buttons: &[(Style, &str)],
         at: usize,
     ) -> Vec<Line> {
-        let buttons = buttons.iter().enumerate().flat_map(|(i, (style, text))| {
+        let buttons = buttons.iter().enumerate().map(|(i, (style, text))| {
             let button = match i == at {
                 true => Span(*style, format!("[ {text} ]")),
                 false => plain(format!("  {text}  ")),
             };
-            [plain("  "), button]
+            vec![plain("  "), button]
         });
-        let line = [&[bold("◉ ")], question].concat();
-        match self.is_wide() {
-            true => vec![line.into_iter().chain(buttons).collect()],
-            false => vec![line, buttons.collect()],
+        let buttons: Vec<Line> = buttons.collect();
+        let line = [&[bold("?  ")], question].concat();
+        let fits = |line: &Line| {
+            let used: usize = line.iter().map(Span::width).sum();
+            !self.is_terminal || used < self.width
+        };
+        let (row, all) = (buttons.concat(), [&line[..], &buttons.concat()].concat());
+        if self.is_wide() && fits(&all) {
+            return vec![all];
         }
+        let mut lines = self.fold(line, self.width.saturating_sub(1));
+        match fits(&row) {
+            true => lines.push(row),
+            false => lines.extend(buttons),
+        }
+        lines
     }
 
-    /// Each entry has `tall` lines, and what is around the list `others`.
-    pub fn window(&self, pick: &Pick, others: usize, tall: usize) -> Range<usize> {
-        let length = pick.is_on.len();
-        let Some(at) = pick.at else {
-            return 0..length;
-        };
-        let room = self.height.saturating_sub(others + 1) / tall;
-        let room = room.max(1).min(length);
-        let start = at.saturating_sub(room / 2).min(length - room);
-        start..start + room
+    /// Leaves out the entries of a list that don't fit, but not the one `at` which the user is.
+    /// They are left out after the layout, so that nothing jumps while scrolling.
+    pub fn scroll(
+        &self,
+        mut lines: Vec<Line>,
+        list: Range<usize>,
+        length: usize,
+        at: usize,
+    ) -> Vec<Line> {
+        let tall = (list.len() / length.max(1)).max(1);
+        let height = self.height.saturating_sub(1);
+        if lines.len() <= height {
+            return lines;
+        }
+        let others = lines.len() - list.len() + 1;
+        let room = (height.saturating_sub(others) / tall).clamp(1, length.max(1));
+        let start = at.saturating_sub(room / 2).min(length.saturating_sub(room));
+        let rest = lines.split_off(list.end);
+        lines.truncate(list.start + (start + room) * tall);
+        lines.drain(list.start..list.start + start * tall);
+        let text = format!("{room} of {length}, ↑↓ for more");
+        lines.push(vec![plain(" ".repeat(18)), dim(text)]);
+        lines.extend(rest);
+        lines
     }
 
     pub fn done(&mut self, text: impl Into<String>) {
-        self.print([green("✓ "), plain(text)]);
+        self.print([green("✓  "), plain(text)]);
     }
 
     pub fn tidy(&self, path: &Path) -> String {
@@ -395,9 +485,9 @@ impl Screen {
     /// Without a window, paths are more useful whole.
     pub fn short(&self, path: &Path) -> String {
         let most = match self.is_wide() {
-            true if !self.is_fancy => usize::MAX,
+            _ if !self.is_terminal => usize::MAX,
             true => 47,
-            false => self.inner() - 16,
+            false => self.inner().saturating_sub(16),
         };
         shorten(&self.tidy(path), most)
     }
@@ -408,7 +498,8 @@ impl Screen {
         name: &str,
         work: impl FnOnce() -> T + Send,
     ) -> T {
-        let picture = |spinner: &str| vec![vec![green(spinner), plain(format!(" {name}"))]];
+        let picture =
+            |spinner: &str, _: &Self| vec![vec![green(spinner), plain(format!("  {name}"))]];
         self.during(stop, &picture, work)
     }
 
@@ -416,22 +507,24 @@ impl Screen {
     pub fn during<T: Send>(
         &mut self,
         stop: &AtomicBool,
-        picture: &dyn Fn(&str) -> Vec<Line>,
+        picture: &dyn Fn(&str, &Self) -> Vec<Line>,
         work: impl FnOnce() -> T + Send,
     ) -> T {
         if !self.is_fancy {
             return work();
         }
-        let keys = Keys::open();
+        let keys = self.keys();
         thread::scope(|scope| {
             let worker = scope.spawn(work);
             for spinner in SPINNER.iter().cycle() {
                 if worker.is_finished() {
                     break;
                 }
-                self.draw(&picture(spinner));
+                self.measure();
+                self.draw(&picture(spinner, self));
                 match &keys {
                     Some(keys) if keys.next(Some(TICK)) == Some(Key::Interrupt) => {
+                        self.is_stopped = true;
                         stop.store(true, Ordering::Relaxed);
                     }
                     Some(_) => {}
@@ -439,6 +532,8 @@ impl Screen {
                 }
             }
             self.draw(&[]);
+            // What is printed next has to fit too.
+            self.measure();
             worker.join().unwrap_or_else(|panic| resume_unwind(panic))
         })
     }
@@ -446,13 +541,18 @@ impl Screen {
     /// In one go, so that it doesn't flicker.
     pub fn draw(&mut self, lines: &[Line]) {
         // What is above the window can't be replaced.
-        let lines = &lines[lines.len().saturating_sub(self.height - 1)..];
-        let up = "\x1b[A".repeat(mem::replace(&mut self.live, lines.len()));
-        let lines = lines
+        let lines = &lines[lines.len().saturating_sub(self.height.saturating_sub(1))..];
+        let texts = lines
             .iter()
             .map(|line| self.paint(&clip(line, self.width.saturating_sub(1))) + "\n");
-        let text = format!("{up}\r\x1b[J{}", lines.collect::<String>());
-        self.write(&text);
+        let text: String = texts.collect();
+        let mut taken = keys::taken();
+        let live = match &mut *taken {
+            Some(taken) => &mut taken.lines,
+            None => &mut self.live,
+        };
+        let up = "\x1b[A".repeat(mem::replace(live, lines.len()));
+        self.write(&format!("{up}\r\x1b[J{text}"));
     }
 }
 
@@ -470,7 +570,7 @@ pub fn turn(at: &mut usize, buttons: usize, key: Key) -> bool {
 pub fn bar(part: u64, whole: u64, cells: usize) -> [Span; 2] {
     let full = (part as f64 / whole.max(1) as f64 * cells as f64).round() as usize;
     let full = full.clamp(usize::from(part > 0), cells);
-    [green("━".repeat(full)), dim("━".repeat(cells - full))]
+    [green("━".repeat(full)), dim("─".repeat(cells - full))]
 }
 
 pub fn size(bytes: u64) -> String {

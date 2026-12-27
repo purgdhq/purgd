@@ -34,7 +34,9 @@ pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
     let all = screen.options.verbose;
     let limit = if all { usize::MAX } else { 20 };
     let mut titles = columns(dim("When"), dim("What"), dim("Size"));
-    titles.push(dim("  Items"));
+    if screen.is_piped() || screen.inner() > 52 {
+        titles.push(dim("  Items"));
+    }
     let mut rows = vec![titles];
     let shown = runs.iter().take(limit);
     rows.extend(shown.flat_map(|run| row(run, &history, screen)));
@@ -82,13 +84,13 @@ pub fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
         false => format!("{} {day} {year}", month(&run.when)),
     };
     let what = match (&*run.what, &run.error) {
-        _ if !run.is_known => yellow("! Not known"),
+        _ if !run.is_known => yellow("!  Not known"),
         ("clean", None) => plain("Moved to Trash"),
         ("restore", None) => plain("Restored"),
         (_, None) => green("Deleted for good"),
-        ("clean", _) => yellow("! Not moved"),
-        ("restore", _) => yellow("! Not restored"),
-        _ => yellow("! Not deleted"),
+        ("clean", _) => yellow("!  Not moved"),
+        ("restore", _) => yellow("!  Not restored"),
+        _ => yellow("!  Not deleted"),
     };
     let mut names = match &run.items[..] {
         [_, _, ..] if run.what == "delete" => format!("{} items from the Trash", run.items.len()),

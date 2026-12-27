@@ -12,10 +12,10 @@ use crate::screen::{
 
 const ABOUT: &str = "\
 What rules can and can't do
-✓  Protect any folder in your home. A protect rule always wins.
-✓  Offer more of your own files for cleaning, by age or size.
-✕  Reach outside your home, or open private folders like ~/.ssh.
-✕  Run commands.";
+Can    Protect any folder in your home. A protect rule always wins.
+Can    Offer more of your own files for cleaning, by age or size.
+Can't  Reach outside your home, or open private folders like ~/.ssh.
+Can't  Run commands.";
 
 pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
     let path = engine.home.config().join("purgd/rules.toml");
@@ -37,7 +37,7 @@ pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
         return Ok(true);
     }
     let state = if path.exists() {
-        green("✓ no mistakes")
+        green("✓  no mistakes")
     } else {
         dim("not there yet")
     };
@@ -47,8 +47,8 @@ pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
         false => rules.iter().map(|rule| row(rule, screen)).collect(),
     };
     let about = ABOUT.lines().map(|line| match line.split_once("  ") {
-        Some(("✓", text)) => vec![green("  ✓  "), plain(text)],
-        Some((sign, text)) => vec![dim(format!("  {sign}  ")), plain(text)],
+        Some(("Can", text)) => vec![green("  Can    "), plain(text.trim_start())],
+        Some((word, text)) => vec![dim(format!("  {word}  ")), plain(text)],
         None => vec![dim(line)],
     });
     screen.show(&[vec![head], list, about.collect()]);

@@ -1,0 +1,467 @@
+//! What stays in a real terminal. The program in it is this test binary with a made-up home, as
+//! purgd itself would read the whole computer.
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Child, Command, ExitStatus, exit};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use std::{env, thread};
+
+use clap::Parser;
+use purgd_fixtures::Fixture;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::process::{Pid, Signal, kill_process};
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{LocalModes, Termios, Winsize, tcgetattr, tcsetwinsize};
+
+use crate::screen::Screen;
+use crate::tests::Demo;
+use crate::{Cli, finish, obey};
+
+const START: &str = "$ purgd";
+const ESCAPE: &str = "\x1b";
+const CTRL_C: &str = "\x03";
+
+/// Not a test of its own: this is what runs in the terminal.
+#[test]
+#[ignore = "started by the others"]
+fn inside() {
+    let (root, words) = (env::var_os("ROOT").unwrap(), env::var("WORDS").unwrap());
+    let mut screen = Screen::stdout();
+    screen.print([crate::screen::plain(START)]);
+    if words == "slow" {
+        let stop = AtomicBool::new(false);
+        let name = "A step with a text that is wider than the window is going to be soon";
+        screen.working(&stop, name, || {
+            while !stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        exit(finish(Ok(true), &mut screen).into());
+    }
+    let cli = Cli::try_parse_from(["purgd"].into_iter().chain(words.split(' '))).unwrap();
+    let engine = Demo::engine_in(root.into());
+    let result = obey(&cli.command.unwrap(), &engine, &mut screen);
+    exit(finish(result, &mut screen).into());
+}
+
+/// As much of a terminal as purgd uses. It doesn't fold lines again when it gets narrower.
+struct Terminal {
+    rows: Vec<Vec<char>>,
+    at: (usize, usize),
+    size: (usize, usize),
+    has_cursor: bool,
+    is_wrapping: bool,
+    unread: Vec<u8>,
+}
+
+impl Terminal {
+    fn read(&mut self, bytes: &[u8]) {
+        self.unread.extend(bytes);
+        let text = String::from_utf8_lossy(&self.unread).into_owned();
+        let mut chars = text.chars();
+        loop {
+            let left = chars.as_str().len();
+            let is_whole = match chars.next() {
+                None => break self.unread.clear(),
+                Some('\x1b') => {
+                    chars.next();
+                    let code: String = chars
+                        .by_ref()
+                        .take_while(|c| !c.is_ascii_alphabetic())
+                        .collect();
+                    let end = text[..text.len() - chars.as_str().len()].chars().last();
+                    self.obey(&code, end.unwrap_or(' '))
+                }
+                Some(char::REPLACEMENT_CHARACTER) => false,
+                Some(c) => self.put(c),
+            };
+            if !is_whole {
+                // The rest comes with the next bytes.
+                break drop(self.unread.drain(..text.len() - left));
+            }
+        }
+    }
+
+    fn put(&mut self, c: char) -> bool {
+        let (y, x) = &mut self.at;
+        match c {
+            '\r' => *x = 0,
+            '\n' => *y += 1,
+            _ => {
+                if *x == self.size.0 && self.is_wrapping {
+                    (*y, *x) = (*y + 1, 0);
+                }
+                self.rows.resize(self.rows.len().max(*y + 1), Vec::new());
+                *x = (*x).min(self.size.0 - 1);
+                let row = &mut self.rows[*y];
+                row.resize(row.len().max(*x + 1), ' ');
+                row[*x] = c;
+                *x += 1;
+            }
+        }
+        self.rows.resize(self.rows.len().max(*y + 1), Vec::new());
+        true
+    }
+
+    fn obey(&mut self, code: &str, end: char) -> bool {
+        let top = self.rows.len().saturating_sub(self.size.1);
+        let (y, x) = &mut self.at;
+        match (code, end) {
+            ("", 'A') => *y = (*y - 1).max(top),
+            ("", 'J') => {
+                self.rows.truncate(*y + 1);
+                self.rows[*y].truncate(*x);
+            }
+            ("?25", 'h' | 'l') => self.has_cursor = end == 'h',
+            ("?7", 'h' | 'l') => self.is_wrapping = end == 'h',
+            ("", 'K') => self.rows[*y].truncate(*x),
+            (_, 'm') => {}
+            (_, 'a'..='z' | 'A'..='Z') => panic!("unknown code: {code}{end}"),
+            _ => return false,
+        }
+        true
+    }
+
+    fn text(&self) -> String {
+        let rows = self.rows.iter().map(|row| row.iter().collect::<String>());
+        let rows: Vec<_> = rows.map(|row| row.trim_end().to_owned()).collect();
+        rows.join("\n")
+    }
+}
+
+struct Session {
+    ours: File,
+    theirs: File,
+    before: Termios,
+    child: Child,
+    terminal: Terminal,
+}
+
+impl Session {
+    fn new(mut command: Command, columns: u16, rows: u16) -> Self {
+        let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&ours).unwrap();
+        unlockpt(&ours).unwrap();
+        let path = ptsname(&ours, Vec::new()).unwrap().into_string().unwrap();
+        let theirs = File::options().read(true).write(true).open(path).unwrap();
+        let (ours, copy) = (File::from(ours), || theirs.try_clone().unwrap());
+        tcsetwinsize(&ours, size(columns, rows)).unwrap();
+        let before = tcgetattr(&theirs).unwrap();
+        command.stdin(copy()).stdout(copy()).stderr(copy());
+        command.env("TERM", "xterm").env_remove("NO_COLOR");
+        Self {
+            child: command.spawn().unwrap(),
+            ours,
+            theirs,
+            before,
+            terminal: Terminal {
+                rows: vec![Vec::new()],
+                at: (0, 0),
+                size: (columns.into(), rows.into()),
+                has_cursor: true,
+                is_wrapping: true,
+                unread: Vec::new(),
+            },
+        }
+    }
+
+    fn purgd(demo: &Demo, words: &str, columns: u16, rows: u16) -> Self {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command.args(["--exact", "pty_tests::inside", "--ignored", "--nocapture"]);
+        command.env("ROOT", demo.fixture.root()).env("WORDS", words);
+        Self::new(command, columns, rows)
+    }
+
+    /// Returns whether anything came.
+    fn read(&mut self, wait: Duration) -> bool {
+        let wait = Timespec::try_from(wait).unwrap();
+        let mut ready = [PollFd::new(&self.ours, PollFlags::IN)];
+        if poll(&mut ready, Some(&wait)).unwrap() == 0 {
+            return false;
+        }
+        let mut bytes = [0; 4096];
+        let length = self.ours.read(&mut bytes).unwrap();
+        self.terminal.read(&bytes[..length]);
+        true
+    }
+
+    #[track_caller]
+    fn wait_for(&mut self, text: &str) {
+        let start = Instant::now();
+        while !self.terminal.text().contains(text) {
+            self.read(Duration::from_millis(100));
+            let is_late = start.elapsed() > Duration::from_secs(30);
+            assert!(!is_late, "no {text:?} in:\n{}", self.terminal.text());
+        }
+        // The rest of the picture.
+        while self.read(Duration::from_millis(30)) {}
+    }
+
+    fn press(&mut self, keys: &str) {
+        self.ours.write_all(keys.as_bytes()).unwrap();
+    }
+
+    fn send(&self, signal: Signal) {
+        kill_process(Pid::from_child(&self.child), signal).unwrap();
+    }
+
+    fn resize(&mut self, columns: u16, rows: u16) {
+        while self.read(Duration::from_millis(30)) {}
+        tcsetwinsize(&self.ours, size(columns, rows)).unwrap();
+        self.terminal.size = (columns.into(), rows.into());
+        // Only sent by itself to who the terminal belongs to.
+        self.send(Signal::WINCH);
+    }
+
+    #[track_caller]
+    fn is_as_before(&mut self) {
+        while self.read(Duration::from_millis(30)) {}
+        let now = tcgetattr(&self.theirs).unwrap();
+        let all = |modes: &Termios| {
+            let codes = (modes.control_modes, modes.local_modes);
+            (modes.input_modes, modes.output_modes, codes)
+        };
+        assert_eq!(all(&now), all(&self.before));
+        assert!(self.terminal.has_cursor && self.terminal.is_wrapping);
+    }
+
+    /// The lines after the command.
+    #[track_caller]
+    fn end(mut self) -> (ExitStatus, Vec<String>) {
+        let start = Instant::now();
+        let status = loop {
+            // A full terminal would keep it waiting.
+            self.read(Duration::from_millis(10));
+            if let Some(status) = self.child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(30) {
+                self.child.kill().unwrap();
+                panic!("still running:\n{}", self.terminal.text());
+            }
+        };
+        self.is_as_before();
+        let text = self.terminal.text();
+        let (_, left) = text.split_once(START).unwrap_or(("", &text));
+        let lines = left.trim_start_matches('\n').trim_end().lines();
+        (status, lines.map(str::to_owned).collect())
+    }
+}
+
+fn size(columns: u16, rows: u16) -> Winsize {
+    Winsize {
+        ws_col: columns,
+        ws_row: rows,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    }
+}
+
+/// With more in the plan and in the Trash than most windows have lines.
+fn full_demo() -> Demo {
+    let rule = |i| format!("[[entry]]\npath = '~/f{i}'\nverdict = 'safe'\nname = 'Item {i}'\n");
+    let demo = Demo::with_rules(&(10..30).map(rule).collect::<String>());
+    let fill = || {
+        for i in 10..30 {
+            let folder = demo.path(&format!("f{i}"));
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("a"), "a").unwrap();
+        }
+    };
+    fill();
+    assert!(demo.plain("clean --yes").is_done);
+    fill();
+    demo
+}
+
+#[test]
+fn every_question_goes_away_and_leaves_the_terminal_as_it_was() {
+    // What shows that it is ready, and what stays after a no.
+    let questions = [
+        ("clean", "to the Trash?", "Nothing was moved."),
+        ("explain old-app", "Keep it", "Kept. Nothing changes."),
+        ("trash", "q leave", ""),
+        ("trash delete", "Keep them", "Nothing was deleted."),
+    ];
+    let check = |demo: &Demo, (words, ready, no): (&str, &str, &str), (columns, rows)| {
+        let what = format!("{words} at {columns}");
+        let start = || {
+            let mut session = Session::purgd(demo, words, columns, rows);
+            session.wait_for(ready);
+            let modes = tcgetattr(&session.theirs).unwrap().local_modes;
+            assert!(!modes.contains(LocalModes::ECHO) && !session.terminal.has_cursor);
+            session
+        };
+        let is_explain = words.starts_with("explain");
+        for (key, code) in [(ESCAPE, 0), ("q", 0), ("n", 0), (CTRL_C, 130)] {
+            let mut session = start();
+            session.press(key);
+            let (status, mut left) = session.end();
+            assert_eq!(status.code(), Some(code), "{what}, {key:?}");
+            if is_explain {
+                // The details stay.
+                assert!(left.concat().contains("Where"), "{what}: {left:#?}");
+                left.drain(..left.len() - 1);
+            }
+            assert_eq!(left.join("\n"), no, "{what}, {key:?}");
+        }
+        for signal in [Signal::TERM, Signal::HUP, Signal::INT, Signal::QUIT] {
+            let session = start();
+            session.send(signal);
+            let (status, left) = session.end();
+            assert_eq!(status.signal(), Some(signal.as_raw()), "{what}");
+            let left = left.join("\n");
+            assert!(!left.contains(ready), "{what}, {signal:?}: {left}");
+            assert!(is_explain || left.is_empty(), "{what}, {signal:?}: {left}");
+        }
+    };
+    let demo = &full_demo();
+    thread::scope(|scope| {
+        for question in questions {
+            for size in [(100, 30), (80, 24), (50, 20)] {
+                scope.spawn(move || check(demo, question, size));
+            }
+        }
+    });
+}
+
+#[test]
+fn a_no_to_deleting_keeps_what_was_ticked() {
+    let demo = full_demo();
+    let mut session = Session::purgd(&demo, "trash", 80, 24);
+    session.wait_for("q leave");
+    session.press(" ");
+    session.wait_for("Restore 1");
+    session.press("d");
+    session.wait_for("Keep them");
+    // The question is about one item, and the picker isn't there too.
+    let text = session.terminal.text();
+    assert!(
+        text.contains("?  Delete 1 item, ") && !text.contains("q leave"),
+        "{text}"
+    );
+    session.press("\r");
+    session.wait_for("Restore 1");
+    session.press(ESCAPE);
+    let (status, left) = session.end();
+    assert!(status.success() && left.is_empty(), "{left:#?}");
+}
+
+#[test]
+fn a_long_delete_list_scrolls_below_its_warning() {
+    let demo = full_demo();
+    let mut session = Session::purgd(&demo, "trash delete", 80, 24);
+    session.wait_for("Keep them");
+    for _ in 0..23 {
+        session.press("\x1b[B");
+        while session.read(Duration::from_millis(30)) {}
+        let text = session.terminal.text();
+        let has_all = ["24 items", "This can't be undone.", "[ Keep them ]", "›"];
+        assert!(has_all.iter().all(|part| text.contains(part)), "{text}");
+    }
+    session.press("\x1b[D\r");
+    let (status, left) = session.end();
+    assert!(status.success());
+    assert!(left[0].starts_with("✓  Deleted ") && left[0].ends_with(", 24 items"));
+    // One line, an empty one and the hint.
+    assert_eq!(left.len(), 4, "{left:#?}");
+}
+
+#[test]
+fn a_window_that_gets_narrower_leaves_nothing_behind() {
+    let demo = full_demo();
+    for (words, ready) in [
+        ("clean", "to the Trash?"),
+        ("trash", "q leave"),
+        ("slow", "step"),
+    ] {
+        let mut session = Session::purgd(&demo, words, 100, 30);
+        session.wait_for(ready);
+        for columns in [70, 50, 90] {
+            session.resize(columns, 30);
+            session.wait_for(ready);
+            let text = session.terminal.text();
+            assert_eq!(text.matches(ready).count(), 1, "{words}: {text}");
+            let widest = text.lines().skip_while(|line| *line != START);
+            let widest = widest.map(|line| line.chars().count()).max();
+            assert!(widest < Some(columns.into()), "{words}: {text}");
+        }
+        session.press(CTRL_C);
+        let (status, left) = session.end();
+        assert!(status.code() == Some(130) && left.len() <= 1, "{left:#?}");
+    }
+}
+
+#[test]
+fn stopping_and_going_on_draws_it_again() {
+    let demo = full_demo();
+    let mut session = Session::purgd(&demo, "trash", 80, 24);
+    session.wait_for("q leave");
+    session.send(Signal::TSTP);
+    let state = format!("/proc/{}/stat", session.child.id());
+    while !fs::read_to_string(&state).unwrap().contains(") T ") {
+        thread::sleep(Duration::from_millis(10));
+    }
+    session.is_as_before();
+    assert!(session.terminal.text().trim_end().ends_with(START));
+    session.terminal.read(b"Stopped\r\n");
+    session.send(Signal::CONT);
+    session.wait_for("q leave");
+    session.press(ESCAPE);
+    let (status, left) = session.end();
+    assert!(status.success());
+    assert_eq!(left, ["Stopped"]);
+}
+
+#[test]
+fn a_stopped_installer_leaves_nothing_running() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../install.sh");
+    let start = |fixture: &Fixture, curl: &str| {
+        let bin = fixture.root().join("bin");
+        fs::write(bin.join("curl"), format!("#!/bin/sh\n{curl}\n")).unwrap();
+        fs::set_permissions(bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut command = Command::new("sh");
+        command.arg(script).env("HOME", fixture.root());
+        command.env("TMPDIR", fixture.root().join("tmp"));
+        let path = env::var("PATH").unwrap();
+        command.env("PATH", format!("{}:{path}", bin.display()));
+        command.env_remove("PURGD_INSTALL_DIR");
+        Session::new(command, 80, 24)
+    };
+    let is_clean = |fixture: &Fixture| {
+        let mut left = fs::read_dir(fixture.root().join("tmp")).unwrap();
+        left.next().is_none() && !fixture.root().join(".local").exists()
+    };
+    for (signal, code) in [(Signal::INT, 130), (Signal::TERM, 143), (Signal::HUP, 129)] {
+        let fixture = Fixture::new().dir("bin").dir("tmp");
+        let pid = fixture.root().join("pid");
+        let curl = format!("echo $$ > '{}'\nexec sleep 60", pid.display());
+        let mut session = start(&fixture, &curl);
+        session.wait_for("Downloading");
+        while fs::read_to_string(&pid).is_ok_and(|text| text.is_empty()) || !pid.exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        session.send(signal);
+        let (status, left) = session.end();
+        assert_eq!(status.code(), Some(code), "{left:#?}");
+        let last = match code {
+            130 => "✕  Stopped. Nothing was installed.",
+            _ => "✓  Found your system",
+        };
+        assert!(left.last().unwrap().starts_with(last), "{left:#?}");
+        let pid = fs::read_to_string(&pid).unwrap();
+        assert!(!fs::exists(format!("/proc/{}", pid.trim())).unwrap());
+        assert!(is_clean(&fixture));
+    }
+    let fixture = Fixture::new().dir("bin").dir("tmp");
+    let curl = "echo 'curl: (6) Could not resolve host: github.com' >&2; exit 6";
+    let (status, left) = start(&fixture, curl).end();
+    let text = left.join("\n");
+    let reason = "\n✕  The download failed. Could not resolve host: github.com\n";
+    assert!(status.code() == Some(1) && text.contains(reason), "{text}");
+    assert!(is_clean(&fixture));
+}

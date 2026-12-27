@@ -37,14 +37,14 @@ impl Write for Output {
 }
 
 pub struct Demo {
-    fixture: Fixture,
+    pub fixture: Fixture,
     pub engine: Engine,
 }
 
 /// If it failed, the reason comes last.
-struct Shown {
-    text: String,
-    is_done: bool,
+pub struct Shown {
+    pub text: String,
+    pub is_done: bool,
 }
 
 impl Demo {
@@ -63,7 +63,7 @@ impl Demo {
         Self { fixture, engine }
     }
 
-    fn with_rules(rules: &str) -> Self {
+    pub fn with_rules(rules: &str) -> Self {
         let demo = Self::new();
         fs::create_dir_all(demo.path(".config/purgd")).unwrap();
         fs::write(demo.path(".config/purgd/rules.toml"), rules).unwrap();
@@ -72,13 +72,17 @@ impl Demo {
     }
 
     fn engine(fixture: &Fixture) -> Engine {
-        let home = Home::new(fixture.root().join("me"));
+        Self::engine_in(fixture.root())
+    }
+
+    pub fn engine_in(root: PathBuf) -> Engine {
+        let home = Home::new(root.join("me"));
         let mut engine = Engine::new(home, Vec::new()).unwrap();
-        engine.root = fixture.root();
+        engine.root = root;
         engine
     }
 
-    fn path(&self, inside: &str) -> PathBuf {
+    pub fn path(&self, inside: &str) -> PathBuf {
         self.fixture.root().join("me").join(inside)
     }
 
@@ -107,7 +111,7 @@ impl Demo {
         }
     }
 
-    fn plain(&self, words: &str) -> Shown {
+    pub fn plain(&self, words: &str) -> Shown {
         self.show(words, None, &[])
     }
 
@@ -201,7 +205,13 @@ purgd clean See the plan first. Nothing moves until you say yes.");
 #[test]
 fn lines_fit_and_fold() {
     let demo = Demo::new();
-    for (columns, is_folded) in [(60, true), (80, true), (90, false), (200, false)] {
+    for (columns, is_folded) in [
+        (50, true),
+        (60, true),
+        (80, true),
+        (90, false),
+        (200, false),
+    ] {
         for words in ["scan --all", "explain pip", "clean", "history", "rules"] {
             let shown = demo.show(
                 words,
@@ -220,8 +230,8 @@ fn lines_fit_and_fold() {
         assert_eq!(text.contains("until you say yes"), !is_folded, "{text}");
         assert!(text.contains("~/.npm/_cacache"), "{text}");
     }
-    demo.show("scan", Some(59), &[])
-        .has(&["npm cache    ~/.npm/_cacache"]);
+    // Only what is piped has lines of any length.
+    demo.plain("scan").has(&["npm cache    ~/.npm/_cacache"]);
 }
 
 #[test]
@@ -245,7 +255,12 @@ purgd clean --review old-app It asks before it moves anything.");
     // Nothing small is left out here.
     demo.plain("explain old-app -v").has(&["    4 MB  a "]);
     fs::create_dir(demo.path(".cache/uv")).unwrap();
-    let texts = ["● Safe", "Only when", "✓ Not in use now", "purgd clean uv"];
+    let texts = [
+        "●  Safe",
+        "Only when",
+        "✓  Not in use now",
+        "purgd clean uv",
+    ];
     demo.plain("explain uv").has(&texts);
     demo.plain("explain downloads")
         .has(&["purgd never cleans all of it."]);
@@ -334,8 +349,7 @@ fn yes_never_takes_review_items() {
     let all = demo.plain("clean --yes");
     assert!(
         all.has(&[
-            "4 items. Needs a look is never included",
-            "Moved 7 MB to the Trash\n\nChanged your mind?\npurgd trash   Bring anything back.\n"
+            "✓  Moved 7 MB, 4 items, to the Trash\n\nChanged your mind?\npurgd trash   Bring anything back.\n"
         ])
         .is_done
     );
@@ -432,7 +446,7 @@ fn a_whole_clean() {
         "› [ ]",
         "[ ]     4 MB  Rust build output",
         "Move 3 items, 4 MB, to",
-        "✓ Moved 4 MB",
+        "✓  Moved 4 MB, 3 items, to the Trash",
         "┃ Changed your mind?\n┃ purgd trash   Bring anything back.\n",
     ]);
     assert!(demo.path(".npm/_cacache/a").exists() && demo.path("dev/old-app/target/a").exists());
@@ -444,15 +458,15 @@ fn a_whole_clean() {
 
     let one = [SPACE, Key::Char('r'), Key::Escape];
     demo.show("trash", Some(100), &one)
-        .has(&["Restore 1", "✓ Restored "]);
+        .has(&["[✓]", "Restore 1", "✓  Restored "]);
     demo.plain("trash restore pip")
-        .has(&["✓ Restored 2 MB to where it was."]);
+        .has(&["✓  Restored 2 MB, 1 item\n", "purgd history"]);
     assert!(demo.path(".cache/pip/a").exists());
     // Enter alone keeps them.
     demo.show("trash delete", Some(100), &[YES])
-        .has(&["Delete for good?", "Nothing was deleted."]);
+        .has(&["for good? This can't be undone.", "Nothing was deleted."]);
     let shown = demo.show("trash delete", Some(100), &[Key::Left, YES]);
-    shown.has(&["Deleted for good. ", " is free now."]);
+    shown.has(&["✓  Deleted ", " for good, 2 items\n", "purgd history"]);
     for item in ["~/.cache/yarn", "~/.cache/thumbnails"] {
         let has_path = shown.text.contains(&format!("  {item}\n"));
         assert_ne!(has_path, demo.path(&item[2..]).exists(), "{}", shown.text);
@@ -500,7 +514,7 @@ fn rules() {
     );
     let shown = demo.plain("rules");
     shown.has(&[
-        "~/.config/purgd/rules.toml  ✓ no mistakes",
+        "~/.config/purgd/rules.toml  ✓  no mistakes",
         "  protect   ~/.cache/pip   never",
         "  clean     ~/dev/logs     when",
     ]);
@@ -628,7 +642,7 @@ fn what_other_programs_keep_comes_with_its_command() {
     let row = format!("    3 MB  Unused Flatpak runtimes   {command}\n");
     demo.plain("scan").has(&["System  purgd can't", &row]);
     demo.plain("explain unused-flatpak-runtimes").has(&[
-        "Unused Flatpak runtimes  ● System",
+        "Unused Flatpak runtimes  ●  System",
         "No app you have uses these: org.gnome.Platform",
         &format!("\nWant it gone?\n{command}   Run it yourself.\n"),
     ]);
@@ -693,7 +707,7 @@ fn podman_storage_only_shows_the_command() {
         "{text}"
     );
     demo.plain("explain podman-storage").has(&[
-        "Podman storage  ● System",
+        "Podman storage  ●  System",
         "also from Distrobox and Toolbox",
         &format!("\nWant it gone?\n{command}   Run it yourself.\n"),
     ]);
@@ -781,7 +795,7 @@ fn a_plan_that_is_too_long_scrolls_in_the_same_columns() {
             let shown = demo.show("clean", Some(columns), &keys).text;
             let shown = shown.replace('\r', "");
             // The last picture with a question.
-            let (before, _) = shown.rsplit_once("◉ Move").unwrap();
+            let (before, _) = shown.rsplit_once("?  Move").unwrap();
             let picture = &before[before.rfind("Plan").unwrap()..];
             assert!(picture.lines().count() + 3 <= 24, "{picture}");
             assert!(picture.contains(" of 24, ↑↓ for more"), "{picture}");
@@ -817,11 +831,61 @@ fn history_never_says_not_moved_when_it_is_not_known() {
     let mut run = history.runs.remove(0);
     run.error = Some("the log doesn't say how it ended".to_owned());
     let screen = Screen::new(Box::new(Output::default()), 100, false);
-    for (is_known, what) in [(false, "! Not known"), (true, "! Not moved")] {
+    for (is_known, what) in [(false, "!  Not known"), (true, "!  Not moved")] {
         run.is_known = is_known;
         let lines = crate::history::row(&run, &history, &screen);
         let text: String = lines.iter().flatten().map(|span| &*span.1).collect();
         assert!(text.contains(what), "{text}");
         assert!(text.ends_with("pip cache, the log doesn't say how it ended"));
     }
+}
+
+#[test]
+fn at_most_three_reasons_are_listed() {
+    let rule = |i| format!("[[entry]]\npath = '~/f{i}'\nverdict = 'keep'\nname = 'Item {i}'\n");
+    let demo = Demo::with_rules(&(1..=5).map(rule).collect::<String>());
+    for i in 1..=5 {
+        fs::create_dir(demo.path(&format!("f{i}"))).unwrap();
+    }
+    let shown = demo.plain("clean f1 f2 f3 f4 f5 --yes");
+    assert_eq!(
+        shown.text.matches("Not moved:").count(),
+        3,
+        "{}",
+        shown.text
+    );
+    shown.has(&["2 more were not moved."]);
+
+    demo.plain("clean --yes");
+    for path in [
+        ".npm/_cacache",
+        ".cache/pip",
+        ".cache/yarn",
+        ".cache/thumbnails",
+    ] {
+        fs::create_dir_all(demo.path(path)).unwrap();
+    }
+    let shown = demo.plain("trash restore npm pip yarn thumbnails");
+    assert_eq!(shown.text.matches("✕  ~/").count(), 3, "{}", shown.text);
+    shown.has(&["1 more stay in the Trash."]);
+}
+
+#[test]
+fn buttons_are_never_shortened() {
+    let demo = Demo::new();
+    for columns in [100, 80, 50, 30] {
+        let shown = demo.show("clean", Some(columns), &[Key::Right, Key::Escape]);
+        shown.has(&["[ Move to Trash ]", "[ Cancel ]"]);
+        let shown = demo.show("explain old-app", Some(columns), &[Key::Escape]);
+        shown.has(&["[ Yes, I've looked ]", "  Keep it  "]);
+    }
+}
+
+#[test]
+fn nothing_ticked_says_so_and_enter_does_nothing() {
+    let demo = Demo::new();
+    let one = "clean pip";
+    let shown = demo.show(one, Some(100), &[SPACE, YES, Key::Char('n')]);
+    shown.has(&["Tick something first.", "Nothing was moved."]);
+    assert!(demo.path(".cache/pip/a").exists());
 }

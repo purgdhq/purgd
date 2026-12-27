@@ -3,13 +3,14 @@ use std::sync::atomic::Ordering;
 
 use clap::Subcommand;
 use purgd_core::engine::{Engine, Failure, Trashed, find};
+use purgd_core::store::Action;
 use serde_json::json;
 
 use crate::Outcome;
 use crate::keys::Key;
 use crate::screen::{
-    Line, Pick, Screen, Span, Style, ago, alarm, bold, count, dim, green, label, plain, red,
-    shorten, size,
+    Line, Pick, Screen, Span, Style, ago, alarm, bold, count, dim, green, label, next, plain, red,
+    shorten, size, turn,
 };
 
 #[derive(Subcommand)]
@@ -40,7 +41,11 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
         Ok(places.into_iter().map(|i| &all[i]).collect())
     };
     match command {
-        Some(TrashCommand::Restore { items }) => act(engine, screen, false, &named(items)?),
+        Some(TrashCommand::Restore { items }) => {
+            let is_fine = act(engine, screen, false, &named(items)?)?;
+            look_back(screen);
+            Ok(is_fine)
+        }
         Some(TrashCommand::Delete { items }) => {
             let mut chosen = named(items)?;
             if items.is_empty() {
@@ -54,7 +59,13 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
                 let next = "Run it in a terminal to confirm.";
                 return Err(Failure::new("Nothing was deleted.", next));
             }
-            Ok(!confirm(&chosen, screen) || act(engine, screen, true, &chosen)?)
+            if !confirm(&chosen, screen) {
+                screen.print([dim("Nothing was deleted.")]);
+                return Ok(true);
+            }
+            let is_fine = act(engine, screen, true, &chosen)?;
+            look_back(screen);
+            Ok(is_fine)
         }
         None if !screen.options.json && screen.can_ask && !screen.options.quiet => {
             browse(engine, screen, all)
@@ -65,8 +76,7 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
                 true => empty(screen),
                 false => {
                     let pick = Pick::new(vec![false; all.len()], false);
-                    screen.show(&table(&all, &pick, screen));
-                    screen.print_all(hint(&all, screen));
+                    screen.print_all(table(&all, &pick, screen));
                 }
             }
             Ok(true)
@@ -80,30 +90,29 @@ fn list(engine: &Engine, screen: &mut Screen) -> Result<Vec<Trashed>, Failure> {
 
 fn browse(engine: &Engine, screen: &mut Screen, mut all: Vec<Trashed>) -> Outcome {
     let mut is_fine = true;
+    let mut pick = Pick::new(vec![false; all.len()], true);
     while !all.is_empty() && !engine.stop.load(Ordering::Relaxed) {
-        let mut pick = Pick::new(vec![false; all.len()], true);
-        let picture = |pick: &Pick, screen: &Screen| {
-            let mut lines = screen.lay_out(&table(&all, pick, screen));
-            if !pick.is_on.contains(&true) {
-                lines.extend(hint(&all, screen));
-            }
-            lines
-        };
+        let picture = |pick: &Pick, screen: &Screen| table(&all, pick, screen);
         let press = |pick: &mut Pick, key| {
             pick.press(key);
             let is_act = matches!(key, Key::Char('r' | 'd')) && pick.is_on.contains(&true);
             is_act.then_some(key == Key::Char('d'))
         };
         let answer = screen.ask(&mut pick, &picture, &press);
-        screen.draw(&[]);
         let Some(is_delete) = answer else {
             return Ok(is_fine);
         };
         let chosen: Vec<_> = pick.ticked(&all).collect();
-        if !is_delete || confirm(&chosen, screen) {
-            is_fine &= act(engine, screen, is_delete, &chosen)?;
+        if is_delete && !confirm(&chosen, screen) {
+            if screen.is_stopped {
+                return Ok(is_fine);
+            }
+            // With what was ticked.
+            continue;
         }
+        is_fine &= act(engine, screen, is_delete, &chosen)?;
         all = list(engine, screen)?;
+        pick = Pick::new(vec![false; all.len()], true);
     }
     if all.is_empty() {
         empty(screen);
@@ -114,6 +123,13 @@ fn browse(engine: &Engine, screen: &mut Screen, mut all: Vec<Trashed>) -> Outcom
 fn empty(screen: &mut Screen) {
     screen.print([plain("The Trash is empty.")]);
     screen.suggest_scan("Want to free space?");
+}
+
+fn look_back(screen: &mut Screen) {
+    if !screen.options.json {
+        let text = "What was moved, restored and deleted.";
+        screen.advise(next("Want to look back?"), "purgd history", text);
+    }
 }
 
 /// `purgd trash delete` only takes what purgd moved.
@@ -127,15 +143,19 @@ fn hint(all: &[Trashed], screen: &Screen) -> Vec<Line> {
     screen.hint(alarm(title), "purgd trash delete", "This can't be undone.")
 }
 
-fn table(all: &[Trashed], pick: &Pick, screen: &Screen) -> Vec<Vec<Line>> {
+fn table(all: &[Trashed], pick: &Pick, screen: &Screen) -> Vec<Line> {
     let bytes = size(all.iter().map(|item| item.bytes).sum());
     let items = count(all.len(), "item");
     let text = format!("  {items}, {bytes}. They still take space until deleted.");
     let notes = if screen.is_wide() { 26 } else { 2 };
+    // Paths say more than when it was.
+    let has_age = screen.is_piped() || screen.width >= 60;
     // Without anybody to scroll, paths are more useful whole.
-    let most = match !screen.is_fancy && pick.at.is_none() {
-        true => usize::MAX,
-        false => screen.inner().saturating_sub(notes + 28),
+    let most = match pick.at {
+        None if screen.is_piped() => usize::MAX,
+        _ => screen
+            .inner()
+            .saturating_sub(notes + if has_age { 30 } else { 18 }),
     };
     let paths = all.iter().map(|item| screen.tidy(&item.path));
     let paths = paths.map(|path| plain(shorten(&path, most)));
@@ -143,56 +163,81 @@ fn table(all: &[Trashed], pick: &Pick, screen: &Screen) -> Vec<Vec<Line>> {
     let widest = paths.clone().map(|path| path.width()).max().unwrap_or(0);
     let row = |start: [Span; 2], [size, path]: [Span; 2], note, moved: &str| {
         let size = [size.right(8), plain("  ")];
-        let rest = [path.tab(most), dim(note).left(notes - 2), dim(moved)];
+        let rest = [
+            path.tab(most),
+            dim(note).left(notes - 2),
+            dim(if has_age { moved } else { "" }),
+        ];
         [&start[..], &size, &rest].concat()
     };
+    let indent = plain(if pick.at.is_some() { "    " } else { "  " });
     let titles = [dim("Size"), dim("Was at").left(widest.max(6).min(most))];
-    let mut lines = vec![row([plain("  "), plain("  ")], titles, "", "Moved")];
-    // In narrow windows the texts around the list take more lines.
-    let window = screen.window(pick, if screen.is_wide() { 10 } else { 12 }, 1);
-    let shown = all.iter().zip(paths).enumerate();
-    for (i, (item, path)) in shown.take(window.end).skip(window.start) {
-        let mark = green(if pick.is_on[i] { "● " } else { "  " });
+    let mut lines = vec![row([plain("  "), indent], titles, "", "Moved")];
+    for (i, (item, path)) in all.iter().zip(paths).enumerate() {
+        let mark = match (pick.at, pick.is_on[i]) {
+            (None, _) => plain("  "),
+            (_, true) => green("[✓] "),
+            (_, false) => dim("[ ] "),
+        };
         let note = item.name.as_deref().unwrap_or("not by purgd");
         let moved = item.moved.map_or("unknown".to_owned(), ago);
         let what = [bold(size(item.bytes)), path];
         lines.push(row([pick.here(i), mark], what, note, &moved));
     }
-    let mut parts = vec![vec![vec![label("Trash"), dim(text)]], lines];
-    if pick.at.is_some() {
-        let mut keys = "↑↓ move, Space select, r restore, d delete for good, q leave".to_owned();
-        if window.len() < all.len() {
-            keys += &format!(". {} of {} shown", window.len(), all.len());
-        }
-        let number = pick.ticked(all).count();
+    let head = vec![vec![label("Trash"), dim(text)]];
+    // An empty line, and the titles.
+    let start = screen.lay_out(std::slice::from_ref(&head)).len() + 2;
+    let list = start..start + all.len();
+    let Some(at) = pick.at else {
+        let lines = screen.lay_out(&[head, lines]);
+        return [lines, hint(all, screen)].concat();
+    };
+    let keys = "↑↓ move, Space select, r restore, d delete for good, q leave";
+    let mut parts = vec![head, lines, vec![vec![dim(keys)]]];
+    let number = pick.ticked(all).count();
+    if number > 0 {
         let restore = plain(format!("Restore {number}    "));
         let delete = red(format!("Delete {number} for good…"));
-        parts.push(vec![vec![dim(keys)]]);
-        if number > 0 {
-            parts.push(vec![vec![restore, delete]]);
-        }
+        parts.push(vec![vec![restore, delete]]);
     }
-    parts
+    let mut lines = screen.lay_out(&parts);
+    if number == 0 {
+        lines.extend(hint(all, screen));
+    }
+    screen.scroll(lines, list, all.len(), at)
 }
 
 /// Shows exactly what would be deleted.
 fn confirm(items: &[&Trashed], screen: &mut Screen) -> bool {
-    let rest = " This can't be undone, not even from the Trash.";
-    let title = vec![red("Delete for good?"), plain(rest)];
-    let lines = items.iter().map(|item| {
-        let path = format!("  {}", screen.tidy(&item.path));
-        vec![bold(size(item.bytes)).right(8), plain(path)]
-    });
-    let lines = lines.collect();
-    screen.show(&[vec![title], lines]);
     let bytes = size(items.iter().map(|item| item.bytes).sum());
+    let number = count(items.len(), "item");
+    let question = [
+        red(format!("Delete {number}, {bytes}, for good?")),
+        plain(" This can't be undone."),
+    ];
     let delete = format!("Delete {bytes} for good");
     let buttons = [(Style::Danger, &*delete), (Style::Button, "Keep them")];
-    let is_sure = screen.choose(&[], &buttons, 1) == Some(0);
-    if !is_sure {
-        screen.print([dim("Nothing was deleted.")]);
-    }
-    is_sure
+    let picture = |pick: &Pick, screen: &Screen| {
+        let rows = items.iter().enumerate().map(|(i, item)| {
+            let most = screen.inner().saturating_sub(12);
+            let path = plain(shorten(&screen.tidy(&item.path), most));
+            let size = bold(size(item.bytes)).right(8);
+            vec![pick.here(i), size, plain("  "), path]
+        });
+        let mut lines = screen.lay_out(&[rows.collect()]);
+        lines.push(Vec::new());
+        lines.extend(screen.with_buttons(&question, &buttons, pick.button));
+        screen.scroll(lines, 1..1 + items.len(), items.len(), pick.at.unwrap_or(0))
+    };
+    let press = |pick: &mut Pick, key| {
+        if key != Key::Char(' ') {
+            pick.press(key);
+        }
+        turn(&mut pick.button, 2, key).then_some(pick.button == 0)
+    };
+    let mut pick = Pick::new(vec![true; items.len()], true);
+    pick.button = 1;
+    screen.ask(&mut pick, &picture, &press) == Some(true)
 }
 
 fn act(engine: &Engine, screen: &mut Screen, is_delete: bool, items: &[&Trashed]) -> Outcome {
@@ -208,20 +253,19 @@ fn act(engine: &Engine, screen: &mut Screen, is_delete: bool, items: &[&Trashed]
         return Ok(is_fine);
     }
     let bytes = size(done.iter().map(|action| action.bytes).sum());
+    let number = count(done.len(), "item");
     match is_delete {
         _ if done.is_empty() => {}
-        true => screen.done(format!("Deleted for good. {bytes} is free now.")),
-        false => screen.done(format!("Restored {bytes} to where it was.")),
+        true => screen.done(format!("Deleted {bytes} for good, {number}")),
+        false => screen.done(format!("Restored {bytes}, {number}")),
     }
-    for action in &failed {
-        let text = format!("{}: {}", screen.tidy(&action.path), action.result);
-        screen.print([red("✕ "), plain(text)]);
-    }
+    let why = |action: &&Action| format!("{}: {}", screen.tidy(&action.path), action.result);
+    let failed = failed.iter().map(why).collect();
+    screen.few(&red("✕  "), failed, "stay in the Trash.");
     screen.warn_unlogged(&results);
     if results.len() < items.len() {
         let left = count(items.len() - done.len(), "item");
-        let done = count(done.len(), "item");
-        screen.warn(format!("Stopped. {done} done, {left} left in the Trash."));
+        screen.warn(format!("Stopped. {number} done, {left} left in the Trash."));
     }
     Ok(is_fine)
 }

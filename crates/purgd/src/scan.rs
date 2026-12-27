@@ -8,8 +8,8 @@ use serde_json::json;
 
 use crate::Outcome;
 use crate::screen::{
-    Line, NAME, Screen, Span, alarm, bar, bold, count, dim, green, label, look_first, next, plain,
-    size, yellow,
+    Line, Screen, Span, alarm, bar, bold, count, dim, green, label, look_first, next, plain, size,
+    yellow,
 };
 
 /// Items below this are only counted.
@@ -27,10 +27,10 @@ pub fn look<'e>(engine: &'e Engine, screen: &mut Screen) -> Result<Found<'e>, Fa
     let (disk, used) = engine.used();
     let home = &engine.home.path;
     let state = Mutex::new(State::default());
-    let picture = |spinner: &str| {
+    let picture = |spinner: &str, screen: &Screen| {
         let state = *state.lock().unwrap();
         let place = format!("{}, {disk}, {} used", home.display(), size(used));
-        steps(state, spinner, &place, used)
+        steps(state, spinner, &place, used, screen.width)
     };
     let progress = |progress| {
         let mut state = state.lock().unwrap();
@@ -57,7 +57,7 @@ pub fn go_on(engine: &Engine) -> Result<(), Failure> {
     }
 }
 
-fn steps(state: State, spinner: &str, place: &str, used: u64) -> Vec<Line> {
+fn steps(state: State, spinner: &str, place: &str, used: u64, width: usize) -> Vec<Line> {
     let step = |sign: Span, name: &str, rest: Line| {
         let start = [sign.left(3), plain(name).left(28)];
         start.into_iter().chain(rest).collect::<Line>()
@@ -65,9 +65,11 @@ fn steps(state: State, spinner: &str, place: &str, used: u64) -> Vec<Line> {
     let later = |name: &str| vec![dim("·  "), dim(name)];
     let found = step(green("✓"), "Found your home folder", vec![dim(place)]);
     let mut lines = vec![Vec::new(), found];
+    let stop = [Vec::new(), vec![dim("   Ctrl+C stops it.")]];
     let Some(programs) = state.programs else {
         lines.push(step(green(spinner), "Checking running programs", vec![]));
         lines.extend([later("Scanning"), later("Explaining what was found")]);
+        lines.extend(stop);
         return lines;
     };
     let programs = vec![dim(count(programs, "program"))];
@@ -76,20 +78,24 @@ fn steps(state: State, spinner: &str, place: &str, used: u64) -> Vec<Line> {
         let scanned = vec![dim(size(state.bytes))];
         lines.push(step(green("✓"), "Scanned", scanned));
         lines.push(step(green(spinner), "Explaining what was found", vec![]));
+        lines.extend(stop);
         return lines;
     }
     // The rest can't be read, or isn't in files.
     let percent = (state.bytes * 100 / used.max(1)).min(99);
-    let mut rest = bar(percent, 100, 26).to_vec();
+    let mut rest = bar(percent, 100, if width < 90 { 10 } else { 26 }).to_vec();
     let files = match state.files {
         files @ 1_000_000.. => format!("{:.1}M", files as f64 / 1e6),
         files => files.to_string(),
     };
     rest.push(plain(format!("  {percent}%")));
     let done = size(state.bytes);
-    rest.push(dim(format!("  {done} of {}, {files} files", size(used))));
+    if width >= 80 {
+        rest.push(dim(format!("  {done} of {}, {files} files", size(used))));
+    }
     lines.push(step(green(spinner), "Scanning", rest));
     lines.push(later("Explaining what was found"));
+    lines.extend(stop);
     lines
 }
 
@@ -109,14 +115,15 @@ pub fn unchecked(report: &Report) -> Option<Line> {
     let names: Vec<_> = report.unchecked.iter().map(String::as_str).collect();
     let names = names.join(", ");
     let text = format!("Couldn't look inside {names}; Linux keeps them private.");
-    (!names.is_empty()).then(|| vec![dim("  ·  "), dim(text)])
+    (!names.is_empty()).then(|| vec![dim(format!("  {text}"))])
 }
 
 pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     let found = look(engine, screen)?;
     let report = found.report();
     if let Err(error) = found.save(&report) {
-        eprintln!("! This scan wasn't saved. {} {}", error.error, error.next);
+        let text = format!("This scan wasn't saved. {} {}", error.error, error.next);
+        screen.warn_aside(&text);
     }
     if screen.options.json {
         screen.json(&json!(report));
@@ -150,7 +157,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     parts.push(list(vec![label("System"), dim(about)], &system));
     if screen.options.verbose {
         let folders = count(report.unreadable, "folder");
-        let text = format!("  ·  Couldn't read {folders}, so some sizes are too low.");
+        let text = format!("  Couldn't read {folders}, so some sizes are too low.");
         let unread = (report.unreadable > 0).then(|| vec![dim(text)]);
         parts.push(unchecked(&report).into_iter().chain(unread).collect());
     }
@@ -235,7 +242,7 @@ fn list(title: Line, report: &Report, items: &[usize], all: bool, screen: &Scree
         if entry.tool_command.is_some() && finding.verdict == Verdict::Review {
             name += ", needs a look";
         }
-        let line = vec![size, plain("  "), plain(name).tab(NAME)];
+        let line = vec![size, plain("  "), plain(name).tab(screen.name(10))];
         lines.extend(screen.beside(line, 10, dim(place)));
     }
     let more = match all {

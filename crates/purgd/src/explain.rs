@@ -23,10 +23,10 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
     let entry = &finding.entry;
 
     let state = match group {
-        Group::Safe => green("● Safe"),
-        Group::Review => yellow("● Needs a look"),
-        Group::Kept => dim("● Kept"),
-        Group::System => dim("● System"),
+        Group::Safe => green("●  Safe"),
+        Group::Review => yellow("●  Needs a look"),
+        Group::Kept => dim("●  Kept"),
+        Group::System => dim("●  System"),
     };
     let (name, bytes) = (label(&entry.name), bold(size(finding.freed)));
     let used = name.width() + state.width() + 4;
@@ -52,8 +52,8 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
         let condition = condition.strip_prefix("Only when ").unwrap_or(condition);
         about.push(fact("Only when", sentence(condition)));
         let state = match &details.in_use {
-            Some(programs) => yellow(format!("! {programs}")),
-            None => green("✓ Not in use now"),
+            Some(programs) => yellow(format!("!  {programs}")),
+            None => green("✓  Not in use now"),
         };
         about.push(vec![dim("").left(17), state]);
     }
@@ -102,7 +102,9 @@ fn ask(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(
         (Style::Caution, "Yes, I've looked"),
         (Style::Button, "Keep it"),
     ];
-    if screen.choose(&question, &buttons, 0) != Some(0) {
+    let answer = screen.choose(&question, &buttons, 0);
+    screen.print([]);
+    if answer != Some(0) {
         screen.print([dim("Kept. Nothing changes.")]);
         return Ok(());
     }

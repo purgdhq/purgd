@@ -12,10 +12,10 @@ use serde_json::json;
 use crate::Outcome;
 use crate::keys::Key;
 use crate::rules::mistake;
-use crate::scan::{all_tidy, go_on, look, of, took, unchecked};
+use crate::scan::{all_tidy, go_on, look, of, unchecked};
 use crate::screen::{
-    Line, NAME, Pick, Screen, Style, bold, count, dim, green, label, next, plain, quote, size,
-    turn, yellow,
+    FEW, Line, Pick, Screen, Style, bold, count, dim, green, label, next, plain, quote, size, turn,
+    yellow,
 };
 
 #[derive(Args)]
@@ -96,22 +96,13 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         }
         if screen.options.json || !screen.can_ask {
             if !screen.options.json {
-                screen.print_all(view.plan(&pick, screen));
+                screen.print_all(view.plan(&pick, screen, Vec::new()));
             }
             let next = "Add --yes to clean Safe items without asking.";
             return Err(Failure::new("Nothing was moved.", next));
         }
-        screen.print([]);
-        screen.done(format!("Scanned {}", took(&report)));
-        screen.done("Checked what each item is and who uses it");
         let picture = |pick: &Pick, screen: &Screen| view.picture(pick, screen);
-        let answer = screen.ask(&mut pick, &picture, &press);
-        screen.draw(&[]);
-        // What was chosen stays, without the question.
-        pick.at = None;
-        screen.print_all(view.plan(&pick, screen));
-        screen.print([]);
-        if answer != Some(true) {
+        if screen.ask(&mut pick, &picture, &press) != Some(true) {
             screen.print([dim("Nothing was moved.")]);
             return Ok(true);
         }
@@ -120,7 +111,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
     let picked = pick.ticked(&view.ready).map(|(item, _)| *item).collect();
     let plan = found.plan(&picked, &confirmed);
     let results = move_all(&plan, engine, screen)?;
-    view.finish(&plan, &results, screen, args.yes)
+    view.finish(&plan, &results, screen)
 }
 
 fn press(pick: &mut Pick, key: Key) -> Option<bool> {
@@ -135,13 +126,13 @@ fn press(pick: &mut Pick, key: Key) -> Option<bool> {
 fn move_all(plan: &Plan, engine: &Engine, screen: &mut Screen) -> Result<Vec<Action>, Failure> {
     let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
     let (all, done) = (ready.count(), AtomicUsize::new(0));
-    let picture = |spinner: &str| {
+    let picture = |spinner: &str, _: &Screen| {
         let done = done.load(Ordering::Relaxed);
         // One mark for each, as long as that fits.
         let cells = all.min(20);
         let full = done * cells / all.max(1);
         let text = format!("  {done} of {all}, each checked again first");
-        let start = [green(spinner), plain(" Moving to the Trash  ")];
+        let start = [green(spinner), plain("  Moving to the Trash  ")];
         let marks = [green("▪".repeat(full)), dim("▫".repeat(cells - full))];
         vec![[&start[..], &marks[..], &[dim(text)]].concat()]
     };
@@ -190,8 +181,8 @@ impl View<'_> {
         self.found.bytes(&items).saturating_sub(less.sum())
     }
 
-    /// While somebody picks, only as many rows as fit.
-    fn plan(&self, pick: &Pick, screen: &Screen) -> Vec<Line> {
+    /// While somebody picks, only as many rows as fit, with the `question` below.
+    fn plan(&self, pick: &Pick, screen: &Screen, question: Vec<Line>) -> Vec<Line> {
         let hint = match (pick.at, self.is_all) {
             (None, _) => "",
             (_, true) if screen.is_wide() => {
@@ -206,7 +197,7 @@ impl View<'_> {
                 false => dim("[ ]"),
             };
             let finding = self.report.items[*item].finding;
-            let name = plain(&finding.entry.name).tab(NAME);
+            let name = plain(&finding.entry.name).tab(screen.name(18));
             let line = vec![
                 pick.here(i),
                 mark,
@@ -216,32 +207,31 @@ impl View<'_> {
             ];
             rows.extend(screen.beside(line, 16, dim(screen.short(&finding.path))));
         }
-        // Rows are left out after the layout, so that nothing jumps while scrolling.
-        let (tall, end) = (rows.len() / self.ready.len(), 3 + rows.len());
         let head = vec![vec![label("Plan"), dim(hint)]];
-        let mut lines = screen.lay_out(&[head, rows, self.left_out(screen)]);
-        let rest = lines.split_off(end);
-        let window = screen.window(pick, rest.len() + 6, tall);
-        lines.truncate(3 + window.end * tall);
-        lines.drain(3..3 + window.start * tall);
-        if window.len() < self.ready.len() {
-            let text = format!("{} of {}, ↑↓ for more", window.len(), self.ready.len());
-            lines.push(vec![plain(" ".repeat(18)), dim(text)]);
+        let start = screen.lay_out(std::slice::from_ref(&head)).len() + 1;
+        let list = start..start + rows.len();
+        let left_out = match pick.at.is_none() || screen.is_tall() {
+            true => self.left_out(screen),
+            false => Vec::new(),
+        };
+        let mut lines = screen.lay_out(&[head, rows, left_out]);
+        lines.extend(question);
+        match pick.at {
+            Some(at) => screen.scroll(lines, list, self.ready.len(), at),
+            None => lines,
         }
-        lines.extend(rest);
-        lines
     }
 
     fn left_out(&self, screen: &Screen) -> Vec<Line> {
         let mut lines = vec![vec![dim("Not included")]];
-        for (item, reason) in self.left.iter().take(3) {
+        for (item, reason) in self.left.iter().take(FEW) {
             let bytes = dim(size(self.report.items[*item].finding.freed));
-            let path = plain(self.path(*item, screen)).tab(NAME);
+            let path = plain(self.path(*item, screen)).tab(screen.name(18));
             let line = vec![yellow("  !  "), bytes.right(9), plain("  "), path];
             lines.extend(screen.beside(line, 16, dim(reason)));
         }
-        if self.left.len() > 3 {
-            let more = self.left.len() - 3;
+        if self.left.len() > FEW {
+            let more = self.left.len() - FEW;
             let more = format!("{more} more. To see them all: purgd scan --all");
             lines.push(vec![plain(" ".repeat(16)), dim(more)]);
         }
@@ -256,12 +246,17 @@ impl View<'_> {
         let on: Vec<_> = pick.ticked(&self.ready).collect();
         let bytes = size(self.bytes(&on));
         let what = bold(format!("{}, {bytes}", count(on.len(), "item")));
-        let question = [plain("Move "), what, plain(", to the Trash?")];
-        let buttons = [(Style::Danger, "Move to Trash"), (Style::Button, "Cancel")];
-        let mut lines = self.plan(pick, screen);
-        lines.push(Vec::new());
+        let (question, style) = match on.is_empty() {
+            true => (vec![plain("Tick something first.")], Style::Dim),
+            false => {
+                let question = vec![plain("Move "), what, plain(", to the Trash?")];
+                (question, Style::Danger)
+            }
+        };
+        let buttons = [(style, "Move to Trash"), (Style::Button, "Cancel")];
+        let mut lines = vec![Vec::new()];
         lines.extend(screen.with_buttons(&question, &buttons, pick.button));
-        lines
+        self.plan(pick, screen, lines)
     }
 
     fn nothing(&self, screen: &mut Screen) -> Outcome {
@@ -275,7 +270,7 @@ impl View<'_> {
             return Ok(true);
         }
         let mut parts = Vec::new();
-        for (item, reason) in &self.left {
+        for (item, reason) in self.left.iter().take(FEW) {
             let used = reason.strip_prefix("In use by ");
             let (title, next) = match used.and_then(|text| text.split_once(". ")) {
                 Some((names, next)) => {
@@ -297,6 +292,10 @@ impl View<'_> {
                 vec![plain("   "), plain(next)],
             ]);
         }
+        if self.left.len() > FEW {
+            let more = self.left.len() - FEW;
+            parts.push(vec![vec![dim(format!("{more} more were not moved."))]]);
+        }
         screen.show(&parts);
         screen.suggest_scan("Want to clean something else?");
         Ok(false)
@@ -311,13 +310,7 @@ impl View<'_> {
         screen.json(&json!({ "moved_bytes": bytes, "moved": moved, "left": left }));
     }
 
-    fn finish(
-        &self,
-        plan: &Plan,
-        results: &[Action],
-        screen: &mut Screen,
-        is_quick: bool,
-    ) -> Outcome {
+    fn finish(&self, plan: &Plan, results: &[Action], screen: &mut Screen) -> Outcome {
         let items = self.report.items.iter();
         let at = |path: &Path| items.clone().position(|item| item.finding.path == path);
         let (done, failed): (Vec<_>, Vec<_>) = results.iter().partition(|a| a.result == "done");
@@ -335,38 +328,23 @@ impl View<'_> {
             self.json(bytes, &done, &left, screen);
             return Ok(!moved.is_empty());
         }
-        let is_quiet = screen.options.quiet;
-        if is_quick && !is_quiet {
-            screen.print([]);
-            let picked = count(self.ready.len() + self.left.len(), "item");
-            let picked = picked + ". Needs a look is never included";
-            let checked = format!("{} ready, {} left out", moved.len(), left.len());
-            for (name, rest) in [
-                ("Scanned", took(self.report)),
-                ("Picked Safe items only", picked),
-                ("Checked each one again", checked),
-                ("Moved to the Trash", count(moved.len(), "item")),
-            ] {
-                screen.print([green("✓  "), plain(name).left(30), dim(rest)]);
-            }
-            screen.print([]);
-        }
         if moved.is_empty() {
             screen.print([bold("Nothing was moved.")]);
         } else {
-            let text = format!("Moved {} to the Trash", size(bytes));
-            screen.print([green("✓ "), bold(text)]);
+            let items = count(moved.len(), "item");
+            let text = format!("Moved {}, {items}, to the Trash", size(bytes));
+            screen.print([green("✓  "), bold(text)]);
         }
         let notes = left.iter();
         let notes = notes.map(|(i, why)| format!("{} left as is. {why}", self.path(*i, screen)));
-        let mut notes: Vec<_> = notes.collect();
+        let notes = notes.collect();
+        screen.few(&yellow("!  "), notes, "left as is.");
         let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
         if ready.count() > results.len() {
-            notes.push("Stopped. The rest stays where it was.".to_owned());
+            screen.warn("Stopped. The rest stays where it was.");
         }
-        notes.into_iter().for_each(|note| screen.warn(note));
         screen.warn_unlogged(results);
-        if plan.may_free_more && !is_quiet {
+        if plan.may_free_more && !screen.options.quiet {
             let text = "Some of this shares space with other files; more may be freed.";
             screen.print([dim(text)]);
         }
@@ -405,14 +383,14 @@ mod tests {
         screen.print_all(shown);
         let plan = found.plan(&items.into(), &HashSet::new());
         let results = demo.engine.clean(&plan, &mut |_| {}).unwrap();
-        view.finish(&plan, &results, &mut screen, false).unwrap();
+        view.finish(&plan, &results, &mut screen).unwrap();
         // 3 MB and 2 MB, less the million that is shared.
         let text = without_codes(&String::from_utf8(output.0.take()).unwrap());
         assert!(text.contains("Move 2 items, 4 MB, to the Trash?"), "{text}");
-        assert!(text.contains("Moved 4 MB to the Trash"), "{text}");
+        assert!(text.contains("Moved 4 MB, 2 items, to the Trash"), "{text}");
 
         screen.options.json = true;
-        view.finish(&plan, &results, &mut screen, false).unwrap();
+        view.finish(&plan, &results, &mut screen).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&output.0.take()).unwrap();
         assert_eq!(json["moved_bytes"], npm.1 + pip.1 - 1_000_000);
     }

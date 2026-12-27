@@ -4,6 +4,8 @@ mod clean;
 mod explain;
 mod history;
 mod keys;
+#[cfg(test)]
+mod pty_tests;
 mod rules;
 mod scan;
 mod screen;
@@ -102,12 +104,20 @@ fn main() -> ExitCode {
         Err(error) => error.exit(),
         Ok(cli) => run(cli, &mut screen),
     };
+    ExitCode::from(finish(result, &mut screen))
+}
+
+/// Ctrl+C has the code that shells give it, so that `purgd clean && …` ends there.
+fn finish(result: Outcome, screen: &mut Screen) -> u8 {
     let is_done = result.unwrap_or_else(|failure| {
-        fail(&failure, &mut screen);
+        fail(&failure, screen);
         false
     });
-    // What was written is not complete, for example because the disk is full.
-    ExitCode::from(u8::from(!is_done || screen.is_broken))
+    match screen.is_stopped {
+        true => 130,
+        // What was written is not complete, for example because the disk is full.
+        false => u8::from(!is_done || screen.is_broken),
+    }
 }
 
 fn run(cli: Cli, screen: &mut Screen) -> Outcome {

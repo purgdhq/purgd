@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,26 +23,75 @@ pub fn user_homes(mounts: &[Mount]) -> Vec<PathBuf> {
     homes
 }
 
-/// The sensitive folders in these homes. By identity, not by path: a folder can
-/// be a symlink to another place, or be reached through a bind mount.
-pub(super) fn sensitive_folders(homes: &[PathBuf], mounts: &[Mount]) -> HashSet<FileId> {
-    let mut found = HashSet::new();
-    for base in homes.iter().flat_map(|home| settings_folders(home, mounts)) {
-        // Firefox's new folder has a common name, so it counts only among settings.
-        let is_config = base.ends_with(".config") || base.ends_with("config");
-        let extra = is_config.then_some("mozilla");
-        for name in SENSITIVE.split_whitespace().chain(extra) {
-            let folder = resolve(&base.join(name), mounts);
-            let meta = folder.and_then(|folder| fs::metadata(folder).ok());
-            found.extend(meta.map(|meta| id_of(&meta)));
+/// Finds sensitive folders.
+pub(super) struct Sensitive {
+    homes: Vec<PathBuf>,
+    /// Those there were at the start. By identity, not by path: a folder can be a
+    /// symlink to another place, or be reached through a bind mount.
+    pub(super) folders: HashSet<FileId>,
+    /// The folders that they can be in, and whether each is for settings.
+    bases: HashMap<FileId, bool>,
+}
+
+impl Sensitive {
+    pub(super) fn new(homes: &[PathBuf], mounts: &[Mount]) -> Self {
+        let id = |path: &Path| fs::metadata(resolve(path, mounts)?).ok().map(|m| id_of(&m));
+        let resolved = homes.iter().filter_map(|home| resolve(home, mounts));
+        let mut found = Self {
+            homes: resolved.collect(),
+            folders: HashSet::new(),
+            bases: HashMap::new(),
+        };
+        for base in homes.iter().flat_map(|home| base_folders(home, mounts)) {
+            let is_config = base.ends_with(".config") || base.ends_with("config");
+            found.bases.extend(id(&base).map(|id| (id, is_config)));
+            let extra = is_config.then_some("mozilla");
+            for name in SENSITIVE.split_whitespace().chain(extra) {
+                found.folders.extend(id(&base.join(name)));
+            }
         }
+        found
     }
-    found
+
+    /// Also checks name and place, for a folder that was created after the start.
+    pub(super) fn matches(&self, path: &Path, id: FileId, parent: FileId) -> bool {
+        let (Some(name), Some(base)) = (path.file_name(), path.parent()) else {
+            return false;
+        };
+        let is_listed = SENSITIVE.split_whitespace().any(|listed| name == listed);
+        // Firefox's new folder has a common name, so it counts only among settings.
+        let counts = |is_config: bool| is_listed || is_config && name == "mozilla";
+        let in_home = |home: &PathBuf| base_kind(base.strip_prefix(home).ok()?);
+        self.folders.contains(&id)
+            || self
+                .bases
+                .get(&parent)
+                .is_some_and(|&is_config| counts(is_config))
+            || (is_listed || name == "mozilla") && self.homes.iter().filter_map(in_home).any(counts)
+    }
+}
+
+/// Whether a folder, given by its path inside a home, is one of [`base_folders`],
+/// and then whether it is for settings.
+fn base_kind(folder: &Path) -> Option<bool> {
+    let parts = folder.iter().map(|part| part.to_str().unwrap_or("?"));
+    let parts: Vec<_> = parts.collect();
+    let inside = match &parts[..] {
+        [".var", "app", _, "config"] => return Some(true),
+        [".var", "app", _, "data"] => return Some(false),
+        ["snap", _, _, inside @ ..] | [".var", "app", _, inside @ ..] => inside,
+        inside => inside,
+    };
+    match inside {
+        [".config"] => Some(true),
+        [] | [".local", "share"] => Some(false),
+        _ => None,
+    }
 }
 
 /// Where programs keep their settings and data: in the home folder itself, and in
 /// the ones that Snap (per revision) and Flatpak give each app.
-fn settings_folders(home: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
+fn base_folders(home: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
     let snaps = children(&home.join("snap"), mounts);
     let revisions = snaps.iter().flat_map(|snap| children(snap, mounts));
     let flatpaks = children(&home.join(".var/app"), mounts);

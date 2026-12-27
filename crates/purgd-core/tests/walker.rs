@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use purgd_core::platform::{Mount, parse_mounts};
 use purgd_core::walker::{Folder, LARGE_FILE, Scan, Walk};
@@ -117,6 +117,45 @@ fn hardlinks_count_once_in_the_smallest_path() {
         let large: Vec<_> = scan.large_files.iter().map(|f| &f.path).collect();
         assert_eq!(large, [&roots[0].join("large1")]);
     }
+}
+
+/// Snapshots, ostree and package stores can have this many.
+#[test]
+#[ignore = "makes a million files: use --release, and TMPDIR on a disk with room"]
+fn a_million_hardlinked_files_fit_in_150_mb() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let create = |range: std::ops::Range<u32>| {
+        for folder in range {
+            let [a, b] = ["a", "b"].map(|side| root.join(side).join(folder.to_string()));
+            fs::create_dir_all(&a).unwrap();
+            fs::create_dir_all(&b).unwrap();
+            for file in 0..1000 {
+                let name = file.to_string();
+                fs::File::create(a.join(&name)).unwrap();
+                fs::hard_link(a.join(&name), b.join(&name)).unwrap();
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for part in 0..10 {
+            let create = &create;
+            scope.spawn(move || create(part * 100..(part + 1) * 100));
+        }
+    });
+    let start = Instant::now();
+    let scan = walk_root(&fixture);
+    let time = start.elapsed();
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let peak = status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmHWM:"))
+        .unwrap();
+    eprintln!("{time:.2?}, peak memory {}", peak.trim());
+    assert_eq!(folder(&scan, &root.join("a")).totals.files, 1_000_000);
+    assert_eq!(folder(&scan, &root.join("b")).totals.files, 0);
+    let peak: u32 = peak.trim().trim_end_matches(" kB").parse().unwrap();
+    assert!(peak < 150_000, "{peak} kB");
 }
 
 #[test]

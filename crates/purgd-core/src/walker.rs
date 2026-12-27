@@ -16,6 +16,7 @@ use std::sync::{Condvar, Mutex};
 use std::thread;
 
 use crate::platform::Mount;
+use sensitive::Sensitive;
 pub use sensitive::user_homes;
 
 /// Files that take up at least this much are listed.
@@ -117,23 +118,18 @@ struct State {
     /// Last in, first out, which keeps it short.
     queue: Vec<Job>,
     busy: usize,
-    links: HashMap<FileId, Link>,
+    /// The folder that each file with several names counts in, by device and
+    /// inode. Some systems have millions of these, so nothing else is kept.
+    links: HashMap<u64, HashMap<u64, u32>>,
+    large_links: HashMap<FileId, LargeFile>,
     totals: Totals,
     done: usize,
-}
-
-/// A file with several names. It counts once, in the folder with the smallest
-/// path, so that every run gives the same sizes.
-struct Link {
-    folder: u32,
-    totals: Totals,
-    large: Option<LargeFile>,
 }
 
 struct Walker<'a> {
     walk: &'a Walk<'a>,
     boundaries: HashSet<&'a Path>,
-    sensitive: HashSet<FileId>,
+    sensitive: Sensitive,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -143,7 +139,8 @@ struct Walker<'a> {
 struct Found {
     totals: Totals,
     folders: Vec<Job>,
-    links: Vec<(FileId, Totals, Option<LargeFile>)>,
+    links: Vec<(FileId, Totals)>,
+    large_links: Vec<(FileId, LargeFile)>,
     large_files: Vec<LargeFile>,
     markers: Vec<&'static str>,
     boundaries: Vec<PathBuf>,
@@ -159,13 +156,9 @@ impl Scan {
         }
     }
 
-    /// Adds the files with several names, then every folder's totals to its
-    /// parent's. Going backwards, a folder is complete before it is added.
-    fn add_up(&mut self, links: HashMap<FileId, Link>) {
-        for link in links.into_values() {
-            self.folders[link.folder as usize].totals.add(link.totals);
-            self.large_files.extend(link.large);
-        }
+    /// Adds every folder's totals to its parent's. Going backwards, a folder is
+    /// complete before it is added.
+    fn add_up(&mut self) {
         for i in (0..self.folders.len()).rev() {
             let Folder { parent, totals, .. } = self.folders[i];
             if let Some(parent) = parent {
@@ -191,6 +184,13 @@ impl Totals {
         self.files += other.files;
         self.newest = self.newest.max(other.newest);
     }
+
+    /// Keeps `newest`. A file can grow between being added and removed.
+    fn remove(&mut self, other: Self) {
+        self.disk = self.disk.saturating_sub(other.disk);
+        self.apparent = self.apparent.saturating_sub(other.apparent);
+        self.files = self.files.saturating_sub(other.files);
+    }
 }
 
 impl Walk<'_> {
@@ -204,7 +204,9 @@ impl Walk<'_> {
         });
         let mut state = walker.state.into_inner().unwrap();
         state.scan.stopped = self.stop.load(Ordering::Relaxed);
-        state.scan.add_up(state.links);
+        let large_links = state.large_links.into_values();
+        state.scan.large_files.extend(large_links);
+        state.scan.add_up();
         state.scan
     }
 }
@@ -217,7 +219,7 @@ impl<'a> Walker<'a> {
         Self {
             walk,
             boundaries: boundaries.map(PathBuf::as_path).collect(),
-            sensitive: sensitive::sensitive_folders(walk.homes, walk.mounts),
+            sensitive: Sensitive::new(walk.homes, walk.mounts),
             state: Mutex::default(),
             changed: Condvar::new(),
         }
@@ -225,7 +227,7 @@ impl<'a> Walker<'a> {
 
     fn add_roots(&self) {
         let is_sensitive =
-            |path| fs::metadata(path).is_ok_and(|m| self.sensitive.contains(&id_of(&m)));
+            |path| fs::metadata(path).is_ok_and(|m| self.sensitive.folders.contains(&id_of(&m)));
         let mut state = self.state.lock().unwrap();
         for root in self.walk.roots {
             match fs::symlink_metadata(root) {
@@ -301,7 +303,7 @@ impl<'a> Walker<'a> {
             if meta.dev() != job.id.0 || self.boundaries.contains(&*path) {
                 found.boundaries.push(path);
             } else {
-                let sensitive = job.sensitive || self.sensitive.contains(&id);
+                let sensitive = job.sensitive || self.sensitive.matches(&path, id, job.id);
                 found.folders.push(Job::new(path, meta, sensitive));
             }
             return;
@@ -313,7 +315,8 @@ impl<'a> Walker<'a> {
             modified: totals.newest,
         });
         if meta.nlink() > 1 {
-            found.links.push((id, totals, large));
+            found.links.push((id, totals));
+            found.large_links.extend(large.map(|large| (id, large)));
         } else {
             found.totals.add(totals);
             found.large_files.extend(large);
@@ -346,8 +349,13 @@ impl State {
                 self.add_folder(child, Some(job.folder));
             }
         }
-        for (id, totals, large) in found.links {
-            self.add_link(id, job.folder, totals, large);
+        for (id, totals) in found.links {
+            self.add_link(id, job.folder, totals);
+        }
+        for (id, large) in found.large_links {
+            let other = self.large_links.remove(&id);
+            let smallest = other.into_iter().chain([large]).min();
+            self.large_links.extend(smallest.map(|large| (id, large)));
         }
         if job.sensitive {
             self.scan.unreadable_sensitive += usize::from(found.unreadable);
@@ -380,20 +388,23 @@ impl State {
         self.queue.push(job);
     }
 
-    fn add_link(&mut self, id: FileId, folder: u32, totals: Totals, large: Option<LargeFile>) {
-        let link = self.links.entry(id).or_insert_with(|| {
+    /// A file with several names counts once, in the folder with the smallest path,
+    /// so that every run gives the same sizes. If a smaller one turns up, it moves.
+    fn add_link(&mut self, (device, inode): FileId, folder: u32, totals: Totals) {
+        let holders = self.links.entry(device).or_default();
+        let holder = holders.entry(inode).or_insert_with(|| {
             self.totals.add(totals);
-            Link {
-                folder,
-                totals,
-                large: None,
-            }
+            self.scan.folders[folder as usize].totals.add(totals);
+            folder
         });
+        let newest = &mut self.scan.folders[folder as usize].totals.newest;
+        *newest = totals.newest.max(*newest);
         let path = |folder| self.scan.path(folder);
-        if folder != link.folder && path(folder) < path(link.folder) {
-            link.folder = folder;
+        if folder != *holder && path(folder) < path(*holder) {
+            self.scan.folders[folder as usize].totals.add(totals);
+            self.scan.folders[*holder as usize].totals.remove(totals);
+            *holder = folder;
         }
-        link.large = link.large.take().into_iter().chain(large).min();
     }
 
     fn add_totals(&mut self, folder: u32, totals: Totals) {
@@ -424,5 +435,45 @@ mod tests {
         let result = Walker::new(&walk).read_folder(&job, &mut found);
         assert!(result.is_err());
         assert_eq!(found.totals, Totals::default());
+    }
+
+    #[test]
+    fn profile_created_after_the_start_is_sensitive() {
+        let fixture = Fixture::new()
+            .dir("home/snap")
+            .dir("disk/settings")
+            .symlink("home/.config", "../disk/settings");
+        let root = fixture.root();
+        let walk = Walk {
+            roots: std::slice::from_ref(&root),
+            mounts: &[],
+            homes: &[root.join("home")],
+            stop: &AtomicBool::new(false),
+            progress: &|_| {},
+        };
+        let walker = Walker::new(&walk);
+        let created = [
+            "disk/settings/chromium",
+            "disk/settings/mozilla",
+            "home/.local/share/keyrings",
+            "home/.ssh",
+            "home/.var/app/x/config/mozilla",
+            "home/.var/app/x/data/zen",
+            "home/snap/x/3/.config/opera",
+            "home/snap/x/common/chromium",
+        ];
+        let ordinary = ["home/.cache/chromium", "home/mozilla", "home/a/.ssh"];
+        for folder in created.iter().chain(&ordinary) {
+            fs::create_dir_all(root.join(folder).join("inside")).unwrap();
+        }
+        walker.add_roots();
+        walker.work();
+
+        let scan = walker.state.into_inner().unwrap().scan;
+        let folders = (0..).zip(&scan.folders);
+        let sensitive = folders.filter(|(_, folder)| folder.sensitive);
+        let mut sensitive: Vec<_> = sensitive.map(|(i, _)| scan.path(i)).collect();
+        sensitive.sort();
+        assert_eq!(sensitive, created.map(|path| root.join(path)));
     }
 }

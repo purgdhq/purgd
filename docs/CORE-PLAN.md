@@ -51,6 +51,8 @@
 - "In use" must also check each program's executable and mapped files (`/proc/PID/exe`, `maps`), not only open files. Programs of other users can't be read without the helper, so say "not checked" rather than "not in use".
 - Cache folders can sit outside the home (`XDG_CACHE_HOME=/data/cache`): allow that folder as a cleanup root, or refuse with a clear reason.
 - Refuse to clean while the user's rules file is broken.
+- A finding with nested findings of another verdict: exclude the inner ones from the move, or ask (`outer` shows the nesting).
+- Findings outside the home without a tool command: a normal user can't move them; refuse with a plain reason (the privileged helper comes in step 10).
 - **Done when:** symlink-swap, `..`, other-filesystem, open-file and protected-path tests all refuse.
 
 ## 7. Engine API: "one door in"

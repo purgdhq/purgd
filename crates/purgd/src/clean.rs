@@ -16,7 +16,8 @@ use crate::keys::Key;
 use crate::rules::mistake;
 use crate::scan::{all_tidy, go_on, look, of, took, unchecked};
 use crate::screen::{
-    Line, Pick, Screen, Style, bold, count, dim, green, label, plain, quote, size, turn, yellow,
+    Line, Pick, Screen, Style, bold, count, dim, green, label, next, plain, quote, size, turn,
+    yellow,
 };
 
 #[derive(Args)]
@@ -366,7 +367,8 @@ impl View<'_> {
             screen.print([dim(text)]);
         }
         if !is_quick && !moved.is_empty() {
-            screen.advise("Changed your mind?", "purgd trash", "Bring anything back.");
+            let title = next("Changed your mind?");
+            screen.advise(title, "purgd trash", "Bring anything back.");
         }
         Ok(!moved.is_empty())
     }

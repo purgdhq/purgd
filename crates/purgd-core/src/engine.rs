@@ -331,7 +331,7 @@ impl Engine {
         Ok(all)
     }
 
-    /// What is in the Trash, newest first.
+    /// What is in the Trash, newest day first, and the largest of each day first.
     pub fn trash(&self) -> Result<Vec<Trashed>> {
         let store = self.store()?;
         let mut cleaned = HashMap::new();
@@ -361,7 +361,9 @@ impl Engine {
                 }
             });
         let mut list: Vec<_> = list.collect();
-        list.sort_by_key(|item| std::cmp::Reverse(item.moved));
+        let now = now();
+        let day = |time| (time - now) / (24 * 60 * 60);
+        list.sort_by_key(|item| std::cmp::Reverse((item.moved.map(day), item.bytes)));
         Ok(list)
     }
 

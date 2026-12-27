@@ -7,7 +7,8 @@ use serde_json::json;
 use crate::Outcome;
 use crate::scan::{listed, look};
 use crate::screen::{
-    Line, Screen, Span, Style, ago, bold, count, dim, green, label, plain, quote, size, yellow,
+    Line, Screen, Span, Style, ago, bold, count, dim, green, label, look_first, next, plain, quote,
+    size, yellow,
 };
 
 pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
@@ -73,11 +74,12 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
     match (group, finding.clean) {
         (Group::Safe, Some(_)) => {
             let text = "It goes to the Trash, so you can undo it.";
-            screen.advise("Want it gone?", &format!("purgd clean {short}"), text);
+            let title = next("Want it gone?");
+            screen.advise(title, &format!("purgd clean {short}"), text);
         }
         (Group::Review, Some(Clean::Trash)) if item.reviewed => {
             let text = "It's in the plan, unticked until you tick it.";
-            screen.advise("You looked at it.", "purgd clean", text);
+            screen.advise(next("You looked at it."), "purgd clean", text);
         }
         (Group::Review, Some(Clean::Trash)) => ask(&found, item, &short, screen)?,
         (Group::Review, Some(Clean::NeverWhole)) => {
@@ -93,7 +95,8 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
 fn ask(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(), Failure> {
     if !screen.can_ask {
         let clean = format!("purgd clean --review {short}");
-        screen.advise("Want it gone?", &clean, "It asks before it moves anything.");
+        let text = "It asks before it moves anything.";
+        screen.advise(look_first("Want it gone?"), &clean, text);
         return Ok(());
     }
     let question = [plain("Add it to your next clean?")];

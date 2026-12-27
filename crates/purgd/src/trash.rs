@@ -10,7 +10,7 @@ use serde_json::json;
 use crate::Outcome;
 use crate::keys::Key;
 use crate::screen::{
-    Line, Pick, Screen, Span, Style, ago, bold, count, dim, green, label, plain, red, size,
+    Line, Pick, Screen, Span, Style, ago, alarm, bold, count, dim, green, label, plain, red, size,
 };
 
 #[derive(Subcommand)]
@@ -122,7 +122,7 @@ fn hint(all: &[Trashed], screen: &Screen) -> Vec<Line> {
         return Vec::new();
     }
     let title = format!("Free {} for good?", size(bytes.iter().sum()));
-    screen.hint(&title, "purgd trash delete", "This can't be undone.")
+    screen.hint(alarm(title), "purgd trash delete", "This can't be undone.")
 }
 
 fn table(all: &[Trashed], pick: &Pick, screen: &Screen) -> Vec<Vec<Line>> {

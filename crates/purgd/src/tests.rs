@@ -502,6 +502,53 @@ fn text_on_the_screen() {
 }
 
 #[test]
+fn hints_have_the_colour_of_what_they_say() {
+    let demo = Demo::with_rules("broken");
+    let codes = |demo: &Demo, words: &str| {
+        let output = Output::default();
+        let mut screen = Screen::new(Box::new(output.clone()), 100, true);
+        let cli = Cli::try_parse_from(["purgd"].into_iter().chain(words.split(' '))).unwrap();
+        obey(&cli.command.unwrap(), &demo.engine, &mut screen).unwrap();
+        let text = String::from_utf8(output.0.take()).unwrap();
+        let bars = text.lines().filter(|line| line.contains('┃'));
+        let codes: Vec<_> = bars.map(|line| line[..7].to_owned()).collect();
+        assert_eq!(codes.len(), 2, "{text}");
+        assert_eq!(codes[0], codes[1]);
+        codes[0].clone()
+    };
+    assert_eq!(codes(&demo, "scan"), "\x1b[1;31m");
+    let demo = Demo::new();
+    assert_eq!(codes(&demo, "scan"), "\x1b[1;32m");
+    demo.plain("clean --yes");
+    assert_eq!(codes(&demo, "scan"), "\x1b[1;33m");
+    assert_eq!(codes(&demo, "trash"), "\x1b[1;31m");
+    // The largest first, as all were moved today.
+    let sizes = demo.json("trash").0;
+    let sizes = sizes.as_array().unwrap().iter();
+    let sizes: Vec<_> = sizes.map(|item| item["bytes"].as_u64().unwrap()).collect();
+    assert!(
+        sizes.len() == 4 && sizes.is_sorted_by(|a, b| a >= b),
+        "{sizes:?}"
+    );
+}
+
+#[test]
+fn long_paths_are_shortened_in_the_scan_as_in_the_plan() {
+    let demo = Demo::with_rules(
+        "[[entry]]\nname = 'Long'\nverdict = 'safe'\n
+        path = '~/dev/a-folder-with-a-long-name/and-another-one-inside-it/logs'\n",
+    );
+    let path = "dev/a-folder-with-a-long-name/and-another-one-inside-it/logs";
+    fs::create_dir_all(demo.path(path)).unwrap();
+    fs::write(demo.path(path).join("a"), vec![1; 5_000_000]).unwrap();
+    let short = shorten(&format!("~/{path}"), 47);
+    let shown = demo.show("scan", Some(100), &[]);
+    shown.has(&[&format!("  {short}\n")]);
+    demo.show("clean", Some(100), &[Key::Escape]).has(&[&short]);
+    demo.plain("scan").has(&[path]);
+}
+
+#[test]
 fn history_never_says_not_moved_when_it_is_not_known() {
     let demo = Demo::new();
     demo.plain("clean pip --yes");

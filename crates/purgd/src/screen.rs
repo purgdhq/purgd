@@ -68,11 +68,12 @@ macro_rules! styles {
     };
 }
 
-// Labels are headings. The last three are for the button that Enter presses, in the
+// Labels are headings. Hints are green for a next step, yellow for what needs a look
+// first, and red for mistakes and what can't be undone. The last three are for the button that Enter presses, in the
 // colour of what it does.
 styles! {
     Plain "" plain, Bold "1" bold, Dim "2" dim, Green "32" green, Yellow "33" yellow,
-    Red "31" red, Hint "1;32" hint, Label "1;7" label, Button "1;7", Caution "1;7;33", Danger "1;7;31",
+    Red "31" red, Next "1;32" next, Look "1;33" look_first, Alarm "1;31" alarm, Label "1;7" label, Button "1;7", Caution "1;7;33", Danger "1;7;31",
 }
 
 /// A list where the user ticks entries, with buttons.
@@ -236,8 +237,9 @@ impl Screen {
         iter::once(line).chain(more).collect()
     }
 
-    /// The end of a screen: what to do next, with one command.
-    pub fn hint(&self, title: &str, command: &str, text: &str) -> Vec<Line> {
+    /// The end of a screen: what to do next, with one command. The bar has the colour of
+    /// the title.
+    pub fn hint(&self, title: Span, command: &str, text: &str) -> Vec<Line> {
         if self.options.quiet {
             return Vec::new();
         }
@@ -246,11 +248,12 @@ impl Screen {
             Some((first, _)) if !self.is_wide() => format!("   {first}."),
             _ => format!("   {text}"),
         };
-        let title = vec![hint(format!("{bar}{title}"))];
-        vec![Vec::new(), title, vec![hint(bar), bold(command), dim(text)]]
+        let bar = Span(title.0, bar.to_owned());
+        let command = vec![bar.clone(), bold(command), dim(text)];
+        vec![Vec::new(), vec![bar, title], command]
     }
 
-    pub fn advise(&mut self, title: &str, command: &str, text: &str) {
+    pub fn advise(&mut self, title: Span, command: &str, text: &str) {
         let lines = self.hint(title, command, text);
         lines.into_iter().for_each(|line| self.print(line));
     }

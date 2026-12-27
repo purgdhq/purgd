@@ -9,7 +9,8 @@ use serde_json::json;
 
 use crate::Outcome;
 use crate::screen::{
-    Line, Screen, Span, bar, bold, count, dim, green, label, plain, size, width_of, yellow,
+    Line, Screen, Span, alarm, bar, bold, count, dim, green, label, look_first, next, plain,
+    shorten, size, width_of, yellow,
 };
 
 /// Items below this are only counted.
@@ -169,15 +170,19 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
 
     if engine.rules_error().is_some() {
         let text = "Nothing can be cleaned until it's fixed.";
-        screen.advise("Your rules file has a mistake.", "purgd rules check", text);
+        screen.advise(
+            alarm("Your rules file has a mistake."),
+            "purgd rules check",
+            text,
+        );
     } else if !safe.is_empty() {
         let title = format!("Ready to free {}?", size(report.safe.bytes));
         let text = "See the plan first. Nothing moves until you say yes.";
-        screen.advise(&title, "purgd clean", text);
+        screen.advise(next(title), "purgd clean", text);
     } else if !review.is_empty() {
         let title = format!("{} needs a look first.", size(report.review.bytes));
         screen.advise(
-            &title,
+            look_first(title),
             "purgd explain <item>",
             "See what it is, then decide.",
         );
@@ -188,7 +193,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
 }
 
 pub fn all_tidy(screen: &mut Screen) {
-    screen.advise("All tidy.", "purgd scan", "Check again any time.");
+    screen.advise(next("All tidy."), "purgd scan", "Check again any time.");
 }
 
 /// One line for each group, and one for the Trash.
@@ -245,7 +250,11 @@ fn list(title: Line, report: &Report, items: &[usize], all: bool, screen: &Scree
     for finding in shown {
         let entry = &finding.entry;
         let place = entry.tool_command.clone();
-        let place = place.unwrap_or_else(|| screen.tidy(&finding.path));
+        let place = place.unwrap_or_else(|| match screen.tidy(&finding.path) {
+            // As short as in the plan. Without a window, paths are more useful whole.
+            path if screen.is_fancy && screen.is_wide() => shorten(&path, screen.inner() - 49),
+            path => path,
+        });
         let size = plain(size(finding.freed)).right(8);
         let line = vec![size, plain("  "), plain(&entry.name).left(longest)];
         lines.extend(screen.beside(line, 10, dim(place)));

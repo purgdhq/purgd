@@ -6,12 +6,12 @@ use std::cmp::Reverse;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
-use std::{env, fmt, fs};
+use std::{fmt, fs};
 
 use serde::Deserialize;
 use toml::Spanned;
 
-use crate::platform::Family;
+use crate::platform::{Family, Home};
 pub(crate) use pattern::Part;
 pub use pattern::Pattern;
 
@@ -120,16 +120,6 @@ pub struct Match<'a> {
 #[derive(Debug)]
 pub struct RulesError(String);
 
-/// Whether `path` is itself a sensitive folder of this home.
-pub(crate) fn is_sensitive(path: &Path, home: &Path) -> bool {
-    let is_at = |inside: &Path| {
-        let inside = Pattern::exactly(inside);
-        let mut places = SENSITIVE.iter().map(|sensitive| sensitive.covers(&inside));
-        places.any(|up| up == Some(0))
-    };
-    path.strip_prefix(home).is_ok_and(is_at)
-}
-
 impl Entry {
     pub fn verdict(&self) -> Verdict {
         let verdict = if self.protect { None } else { self.verdict };
@@ -139,11 +129,12 @@ impl Entry {
 }
 
 impl Catalog {
-    /// The built-in catalog for one home folder on this kind of distro. `config` is
-    /// that home's [`config_folder`].
-    pub fn new(home: &Path, family: Family, config: &Path) -> Self {
-        let user_dirs = fs::read(config.join("user-dirs.dirs")).ok();
-        let user_dirs = user_dirs.map(|text| String::from_utf8_lossy(&text).into_owned());
+    /// The built-in catalog for one home folder on this kind of distro.
+    pub fn new(home: &Home, family: Family) -> Self {
+        let user_dirs = fs::read(home.config().join("user-dirs.dirs")).ok();
+        let user_dirs = user_dirs.as_deref().map(String::from_utf8_lossy);
+        // With settings right in the home, `~/.config/*/logs` would be `~/*/logs`.
+        let narrow = home.without_wide();
         let applies = |e: &&Entry| e.families.as_ref().is_none_or(|f| f.contains(&family));
         let entries = BUILT_IN.entry.iter().filter(applies).cloned();
         let sensitive = SENSITIVE.iter().map(|path| Entry {
@@ -154,19 +145,23 @@ impl Catalog {
             if_removed: "You may lose passwords, keys or access for good".into(),
             ..Entry::default()
         });
-        let built_in = entries.chain(sensitive).filter_map(|mut entry| {
-            entry.path = match (&entry.user_dir, &user_dirs) {
+        let built_in = entries.chain(sensitive).flat_map(|entry| {
+            let paths = match (&entry.user_dir, &user_dirs) {
                 (Some(key), Some(text)) => {
-                    // The home itself is how a user says that they don't want this folder.
-                    let folder = user_dir(text, key, home).filter(|f| !home.starts_with(f))?;
-                    Pattern::exactly(&folder)
+                    let folder = user_dir(text, key, &home.path);
+                    folder.iter().map(Pattern::exactly).collect()
                 }
-                _ => entry.path.resolve(home),
+                _ if entry.verdict() == Verdict::Protected => entry.path.places(home),
+                _ => entry.path.places(&narrow),
             };
-            Some(entry)
+            let entry = move |path| Entry {
+                path,
+                ..entry.clone()
+            };
+            paths.into_iter().map(entry)
         });
         Self {
-            home: home.to_owned(),
+            home: home.path.clone(),
             built_in: built_in.collect(),
             rules: Vec::new(),
             rules_error: None,
@@ -273,14 +268,6 @@ impl Catalog {
     }
 }
 
-/// Where the programs of the user running purgd keep their settings.
-pub fn config_folder(home: &Path) -> PathBuf {
-    let folder = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
-    // The spec says to ignore relative paths.
-    let folder = folder.filter(|folder| folder.is_absolute());
-    folder.unwrap_or_else(|| home.join(".config"))
-}
-
 /// Finds a line like `XDG_MUSIC_DIR="$HOME/Musik"`.
 fn user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
     let mut lines = text.lines().rev();
@@ -290,7 +277,8 @@ fn user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
         .strip_prefix("$HOME")
         .map(|inside| inside.trim_matches('/'));
     let folder = inside.map_or(PathBuf::from(&value), |inside| home.join(inside));
-    folder.is_absolute().then_some(folder)
+    // The home itself is how a user says that they don't want this folder.
+    (folder.is_absolute() && !home.starts_with(&folder)).then_some(folder)
 }
 
 fn protected<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> impl Iterator<Item = &'a Entry> {

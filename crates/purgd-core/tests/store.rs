@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
-use purgd_core::platform::parse_mounts;
+use purgd_core::platform::{Home, parse_mounts};
 use purgd_core::store::{Store, StoreError};
 use purgd_core::walker::{LARGE_FILE, LargeFile, Scan, Walk};
 use purgd_fixtures::Fixture;
@@ -16,7 +16,7 @@ fn scan(roots: &[PathBuf]) -> Scan {
     Walk {
         roots,
         mounts: &[],
-        homes: &roots[..1],
+        homes: &[Home::new(roots[0].clone())],
         stop: &AtomicBool::new(false),
         progress: &|_| {},
     }

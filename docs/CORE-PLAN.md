@@ -35,6 +35,7 @@
 ## 5. Assessment: "is it safe?"
 - Turns matches into findings: verdict, risk, reasons, "comes back?", exclusive size.
 - Extras: projects and build output, app leftovers, duplicates, old kernels, hidden-space breakdown.
+- A folder the walker marked sensitive counts as Protected whatever the catalog says (the catalog compares path text; the walker knows identity).
 - **Done when:** findings on fixture trees match the prototype's, item by item.
 
 ## 6. Cleanup: "remove it safely"
@@ -42,6 +43,8 @@
 - Own Trash implementation: directory handles, no-follow, atomic rename, per-drive Trash folders. Trash list, restore, delete, empty.
 - Every action written to the log; space counted as freed only after the Trash is emptied.
 - "In use" must also check each program's executable and mapped files (`/proc/PID/exe`, `maps`), not only open files. Programs of other users can't be read without the helper, so say "not checked" rather than "not in use".
+- Cache folders can sit outside the home (`XDG_CACHE_HOME=/data/cache`): allow that folder as a cleanup root, or refuse with a clear reason.
+- Refuse to clean while the user's rules file is broken.
 - **Done when:** symlink-swap, `..`, other-filesystem, open-file and protected-path tests all refuse.
 
 ## 7. Engine API: "one door in"

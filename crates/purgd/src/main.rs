@@ -1,15 +1,15 @@
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::error::Error;
+use std::fs;
 use std::path::{self, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
-use std::{env, fs};
 
 use clap::{Parser, Subcommand};
-use purgd_core::catalog::{Catalog, Verdict, config_folder};
-use purgd_core::platform::{Distro, MountKind, OpenFiles, PlatformError, current_mounts};
+use purgd_core::catalog::{Catalog, Verdict};
+use purgd_core::platform::{Distro, Home, MountKind, OpenFiles, PlatformError, current_mounts};
 use purgd_core::store::Store;
 use purgd_core::walker::{Scan, Walk, user_homes};
 
@@ -96,10 +96,9 @@ fn debug_platform() -> Result<(), Box<dyn Error>> {
 }
 
 fn debug_rules(rules: Option<PathBuf>, paths: &[PathBuf]) -> Result<(), Box<dyn Error>> {
-    let home = env::home_dir().ok_or("Can't find your home folder. Set HOME and try again.")?;
-    let config = config_folder(&home);
-    let rules = rules.unwrap_or_else(|| config.join("purgd/rules.toml"));
-    let mut catalog = Catalog::new(&home, Distro::current()?.family, &config);
+    let home = Home::current().ok_or("Can't find your home folder. Set HOME and try again.")?;
+    let rules = rules.unwrap_or_else(|| home.config().join("purgd/rules.toml"));
+    let mut catalog = Catalog::new(&home, Distro::current()?.family);
     catalog.load_rules(&rules);
     match catalog.rules_error() {
         Some(error) => println!("Rules: {error}"),

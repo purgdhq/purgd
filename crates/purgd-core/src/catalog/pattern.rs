@@ -3,9 +3,12 @@
 
 use std::cmp::Reverse;
 use std::ffi::OsString;
+use std::iter;
 use std::path::Path;
 
 use serde::Deserialize;
+
+use crate::platform::Home;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
@@ -77,27 +80,34 @@ impl Pattern {
 
     /// The same pattern with the home folder filled in.
     pub(super) fn resolve(&self, home: &Path) -> Self {
-        let mut resolved = if self.in_home {
-            Self::exactly(home)
-        } else {
-            Self::default()
-        };
+        let mut resolved = Self::exactly(if self.in_home { home } else { Path::new("/") });
         resolved.parts.extend_from_slice(&self.parts);
         resolved
     }
 
+    /// This pattern in a home, and also where the user moved the folder that it is in.
+    pub(crate) fn places(&self, home: &Home) -> Vec<Self> {
+        let moved = home.moved.iter().filter(|_| self.in_home);
+        let moved = moved.filter_map(|(usual, folder)| {
+            let inside = self.parts.strip_prefix(&*Self::exactly(usual).parts)?;
+            let mut place = Self::exactly(folder);
+            place.parts.extend_from_slice(inside);
+            Some(place)
+        });
+        iter::once(self.resolve(&home.path)).chain(moved).collect()
+    }
+
     /// Only this path.
-    pub(super) fn exactly(path: &Path) -> Self {
+    pub(crate) fn exactly(path: impl AsRef<Path>) -> Self {
+        let path = path.as_ref();
         let names = path.strip_prefix("/").unwrap_or(path).iter();
         let parts = names.map(|name| Part::Names(vec![name.into()])).collect();
-        Self {
-            in_home: false,
-            parts,
-        }
+        let in_home = false;
+        Self { in_home, parts }
     }
 
     /// If `path` or a folder around it matches: how far up the outermost one is.
-    pub(super) fn covers(&self, path: &Self) -> Option<usize> {
+    pub(crate) fn covers(&self, path: &Self) -> Option<usize> {
         Some(path.parts.len() - covered(&self.parts, &path.parts)?)
     }
 

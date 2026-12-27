@@ -6,11 +6,16 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use purgd_core::platform::{Mount, current_mounts, parse_mounts};
+use purgd_core::platform::{Home, Mount, current_mounts, parse_mounts};
 use purgd_core::walker::{Folder, LARGE_FILE, Scan, Walk};
 use purgd_fixtures::Fixture;
 
 fn walk(roots: &[PathBuf], homes: &[PathBuf], mounts: &[Mount]) -> Scan {
+    let homes: Vec<_> = homes.iter().cloned().map(Home::new).collect();
+    walk_homes(roots, &homes, mounts)
+}
+
+fn walk_homes(roots: &[PathBuf], homes: &[Home], mounts: &[Mount]) -> Scan {
     let scan = Walk {
         roots,
         mounts,
@@ -277,6 +282,29 @@ fn sensitive_folders_are_sized_and_nothing_inside_is_listed() {
     let scan = walk(&roots, &[root.join("home/me")], &mounts);
     assert!(!folder(&scan, &root.join("disk/profiles/thunderbird")).sensitive);
     assert!(folder(&scan, &ssh).sensitive);
+
+    // Settings that were moved with a variable, out of the home or inside it.
+    for (name, folder) in [
+        ("XDG_CONFIG_HOME", "disk/settings"),
+        ("XDG_DATA_HOME", "home/me/dev/node_modules/lib"),
+    ] {
+        let home = |value: PathBuf| {
+            Home::with_variables(root.join("home/you"), |n| {
+                (n == name).then(|| value.clone().into())
+            })
+        };
+        let is_found = |home: Home| {
+            let scan = walk_homes(std::slice::from_ref(&root), &[home], &[]);
+            scan.folders
+                .iter()
+                .filter(|folder| folder.sensitive)
+                .count()
+                == 1
+        };
+        assert!(is_found(home(root.join(folder))), "{name}");
+        assert!(!is_found(home(folder.into())), "{name} is relative");
+        assert!(!is_found(Home::new(root.join("home/you"))));
+    }
 
     // Nor when the walk starts inside one.
     let scan = walk(&[ssh.join("repo")], &[root.join("home/me")], &[]);

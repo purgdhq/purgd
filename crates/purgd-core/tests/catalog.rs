@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use purgd_core::catalog::{Catalog, Clean, Match, Size, Verdict};
-use purgd_core::platform::Family;
+use purgd_core::platform::{Family, Home};
 use purgd_fixtures::Fixture;
 
 const FAMILIES: [Family; 4] = [Family::Apt, Family::Dnf, Family::Pacman, Family::Unknown];
@@ -14,7 +14,12 @@ fn home() -> PathBuf {
 
 /// Without a user-dirs file.
 fn built_in(family: Family) -> Catalog {
-    Catalog::new(&home(), family, Path::new("/none"))
+    Catalog::new(&Home::new(home()), family)
+}
+
+fn moved(variable: &str, folder: &Path) -> Home {
+    let folder = |name: &str| (name == variable).then(|| folder.into());
+    Home::with_variables(home(), folder)
 }
 
 /// The built-in catalog with these rules, or the reason why they are refused.
@@ -317,7 +322,8 @@ XDG_PUBLICSHARE_DIR="/"
 "#;
     let config = Fixture::new();
     fs::write(config.root().join("user-dirs.dirs"), text).unwrap();
-    let catalog = Catalog::new(&home(), Family::Apt, &config.root());
+    let home_of_me = moved("XDG_CONFIG_HOME", &config.root());
+    let catalog = Catalog::new(&home_of_me, Family::Apt);
     for (path, name) in [
         ("~/Schreibtisch/x", "Desktop"),
         ("~/Dokumente", "Documents"),
@@ -332,5 +338,32 @@ XDG_PUBLICSHARE_DIR="/"
     // Moved elsewhere, turned off, not in the file, and never known.
     for name in ["Documents", "Templates", "Public", "Music", "dev/x", ""] {
         assert!(catalog.find(&home().join(name)).is_none(), "{name}");
+    }
+}
+
+#[test]
+fn moved_folders_are_known_as_well() {
+    let usual = built_in(Family::Apt);
+    for line in [
+        "XDG_CONFIG_HOME /data/c ~/.config /chromium/x",
+        "XDG_CONFIG_HOME /data/c ~/.config /slack/Cache",
+        "XDG_DATA_HOME /home/me/d ~/.local/share /keyrings",
+        "XDG_CACHE_HOME /data/cache ~/.cache /pip",
+        // Settings right in the home: only what is protected counts.
+        "XDG_CONFIG_HOME /home/me ~/.config /chromium",
+    ] {
+        let [variable, folder, usual_folder, inside] = Vec::from_iter(line.split(' '))[..] else {
+            panic!("{line}");
+        };
+        let catalog = Catalog::new(&moved(variable, Path::new(folder)), Family::Apt);
+        let expected = verdict(&usual, &format!("{usual_folder}{inside}"));
+        for folder in [folder, usual_folder] {
+            assert_eq!(
+                verdict(&catalog, &format!("{folder}{inside}")),
+                expected,
+                "{line}"
+            );
+        }
+        assert!(catalog.find(&home().join("work/logs")).is_none(), "{line}");
     }
 }

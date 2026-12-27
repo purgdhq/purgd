@@ -4,6 +4,7 @@
 //! folder, so tests can use samples; the `current` functions use this machine.
 
 mod distro;
+mod home;
 mod mounts;
 mod open_files;
 
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
 pub use distro::{Distro, Family};
+pub use home::Home;
 pub use mounts::{Mount, MountKind, current_mounts, parse_mounts};
 pub(crate) use mounts::{mount_holding, other_places};
 pub(crate) use open_files::id_of;

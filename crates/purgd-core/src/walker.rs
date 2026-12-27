@@ -16,7 +16,7 @@ use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::SystemTime;
 
-use crate::platform::{FileId, Mount, id_of, other_places};
+use crate::platform::{FileId, Home, Mount, id_of, other_places};
 use sensitive::Sensitive;
 pub use sensitive::user_homes;
 
@@ -33,7 +33,7 @@ pub struct Walk<'a> {
     /// All mounts. A mount point is only entered if it is one of the roots.
     pub mounts: &'a [Mount],
     /// Home folders. Sensitive folders inside them are only sized.
-    pub homes: &'a [PathBuf],
+    pub homes: &'a [Home],
     /// Set this to stop early.
     pub stop: &'a AtomicBool,
     /// Called now and then, from any thread.
@@ -452,17 +452,23 @@ mod tests {
         let fixture = Fixture::new()
             .dir("home/snap")
             .dir("disk/settings")
-            .symlink("home/.config", "../disk/settings");
+            .symlink("home/.config", "../disk/settings")
+            .symlink("home/moved", "../disk");
         let root = fixture.root();
+        let data = root.join("home/moved/data");
+        let home = Home::with_variables(root.join("home"), |name| {
+            (name == "XDG_DATA_HOME").then(|| data.clone().into())
+        });
         let walk = Walk {
             roots: std::slice::from_ref(&root),
             mounts: &[],
-            homes: &[root.join("home")],
+            homes: &[home],
             stop: &AtomicBool::new(false),
             progress: &|_| {},
         };
         let walker = Walker::new(&walk);
         let created = [
+            "disk/data/keyrings",
             "disk/settings/chromium",
             "disk/settings/mozilla",
             "home/.local/share/keyrings",

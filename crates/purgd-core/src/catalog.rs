@@ -93,6 +93,7 @@ pub(crate) struct BuiltIn {
 pub(crate) struct Leftovers {
     pub snap: Entry,
     pub flatpak: Entry,
+    pub kernel: Entry,
 }
 
 #[derive(Deserialize)]

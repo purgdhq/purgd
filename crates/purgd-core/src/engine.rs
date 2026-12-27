@@ -296,9 +296,9 @@ impl Engine {
         };
         let snaps = leftovers::old_snaps(&places, &scan, &self.catalog, &open);
         let runtimes = leftovers::unused_runtimes(&places, &scan, &self.catalog);
-        assessment
-            .findings
-            .extend(snaps.into_iter().chain(runtimes));
+        let kernels = leftovers::old_kernels(&places, &scan, &self.catalog);
+        let all = [snaps, runtimes, kernels].into_iter().flatten();
+        assessment.findings.extend(all);
         Ok(Found {
             engine: self,
             scan,

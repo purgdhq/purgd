@@ -1307,3 +1307,13 @@ if-removed = "Flatpak downloads them again if a new app needs them"
 comes-back = false
 clean = "tool"
 tool-command = "flatpak uninstall --unused <installation>"
+
+[leftover.kernel]
+name = "Old kernel"
+verdict = "review"
+condition = "Only you know whether you still start this one"
+what = "Linux <version>. Your computer runs <running> now"
+if-removed = "You can't start the computer with it. The running kernel and a fallback stay"
+comes-back = false
+clean = "tool"
+tool-command = "sudo apt-get purge 'linux-*-<version>'"

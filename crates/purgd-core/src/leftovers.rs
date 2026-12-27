@@ -13,7 +13,9 @@ use crate::platform::{FileId, Home, Mount, OpenFiles, device_number, id_of};
 use crate::walker::Scan;
 
 mod flatpak;
+mod kernels;
 pub use flatpak::unused_runtimes;
+pub use kernels::old_kernels;
 
 pub struct Places<'a> {
     pub root: &'a Path,

@@ -589,6 +589,37 @@ fn what_other_programs_keep_comes_with_its_command() {
         &["Run this yourself", command],
     );
     assert!(runtime.exists());
+
+    let mut status = String::new();
+    for version in ["7.0.0-1-generic", "7.0.0-2-generic", "7.0.0-3-generic"] {
+        let modules = format!("usr/lib/modules/{version}");
+        demo.fixture = demo
+            .fixture
+            .file(
+                &format!("boot/vmlinuz-{version}"),
+                2_000_000,
+                SystemTime::now(),
+            )
+            .file(&format!("{modules}/modules.dep"), 1, SystemTime::now());
+        status += &format!("Package: linux-image-{version}\nStatus: install ok installed\n\n");
+    }
+    for (path, text) in [
+        ("var/lib/dpkg/status", &*status),
+        ("proc/sys/kernel/osrelease", "7.0.0-3-generic"),
+    ] {
+        let path = demo.fixture.root().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let command = "sudo apt-get purge 'linux-*-7.0.0-1-generic'";
+    let row = format!("    2 MB  Old kernel, needs a look   {command}\n");
+    demo.plain("scan").has(&[&row]);
+    demo.plain("explain old-kernel").has(&[
+        "Linux 7.0.0-1-generic. Your computer runs 7.0.0-3-generic now.",
+        "Why ask        Only you know whether you still start this one.",
+        &format!("\nWant it gone?\n{command}   Run it yourself.\n"),
+    ]);
+    demo.refuses("clean --review old-kernel", &["Run this yourself", command]);
 }
 
 #[test]

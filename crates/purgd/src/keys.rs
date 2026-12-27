@@ -139,13 +139,20 @@ impl Taken {
 fn watch_signals() -> Option<PipeReader> {
     let all = [SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGTSTP, SIGCONT, SIGWINCH];
     let (mut signals, (reader, writer)) = (Signals::new(all).ok()?, pipe().ok()?);
-    thread::spawn(move || signals.forever().for_each(|signal| obey(signal, &writer)));
+    let mut is_back = false;
+    thread::spawn(move || {
+        let signals = signals.forever();
+        signals.for_each(|signal| is_back = obey(signal, is_back, &writer));
+    });
     Some(reader)
 }
 
-fn obey(signal: i32, mut wake: &PipeWriter) {
+/// `is_back`: the terminal was already taken again after Ctrl+Z. Returns the same for the next one.
+fn obey(signal: i32, mut is_back: bool, mut wake: &PipeWriter) -> bool {
     match signal {
         SIGWINCH => {}
+        // Comes after every Ctrl+Z, but a new picture may have been drawn before it.
+        SIGCONT if is_back => is_back = false,
         SIGCONT => {
             if let Some(taken) = &mut *taken() {
                 // The shell wrote something in between.
@@ -167,9 +174,15 @@ fn obey(signal: i32, mut wake: &PipeWriter) {
                 taken.give_back();
             }
             let _ = emulate_default_handler(signal);
+            // Going on after Ctrl+Z.
+            if let Some(taken) = &mut *taken {
+                taken.take();
+            }
+            is_back = true;
         }
     }
     let _ = wake.write(&[0]);
+    is_back
 }
 
 fn write(text: &str) {

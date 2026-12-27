@@ -265,11 +265,13 @@ impl View<'_> {
     }
 
     fn nothing(&self, screen: &mut Screen) -> Outcome {
-        if self.is_all && self.left.is_empty() {
-            match screen.options.json {
-                true => screen.json(&json!({ "moved_bytes": 0, "moved": [], "left": [] })),
-                false => all_tidy(screen),
-            }
+        let is_tidy = self.is_all && self.left.is_empty();
+        if screen.options.json {
+            self.json(0, &[], &self.left, screen);
+            return Ok(is_tidy);
+        }
+        if is_tidy {
+            all_tidy(screen);
             return Ok(true);
         }
         let mut parts = Vec::new();
@@ -286,9 +288,6 @@ impl View<'_> {
                     reason.clone(),
                 ),
             };
-            if screen.options.json {
-                return Err(Failure::new(title, next));
-            }
             let bytes = size(self.report.items[*item].finding.freed);
             let place = format!("   {}, {bytes}", self.path(*item, screen));
             let title = vec![yellow("!  "), bold(title)];
@@ -301,6 +300,15 @@ impl View<'_> {
         screen.show(&parts);
         screen.suggest_scan("Want to clean something else?");
         Ok(false)
+    }
+
+    fn json(&self, bytes: u64, moved: &[&Action], left: &[(usize, String)], screen: &mut Screen) {
+        let left = left.iter().map(|(item, reason)| {
+            let path = self.report.items[*item].finding.path.to_string_lossy();
+            json!({ "path": path, "reason": reason })
+        });
+        let left: Vec<_> = left.collect();
+        screen.json(&json!({ "moved_bytes": bytes, "moved": moved, "left": left }));
     }
 
     fn finish(
@@ -324,12 +332,7 @@ impl View<'_> {
         let ready: Vec<_> = ready.filter(|(item, _)| moved.contains(item)).collect();
         let bytes = self.bytes(&ready);
         if screen.options.json {
-            let left = left.iter().map(|(item, reason)| {
-                let path = self.report.items[*item].finding.path.to_string_lossy();
-                json!({ "path": path, "reason": reason })
-            });
-            let left: Vec<_> = left.collect();
-            screen.json(&json!({ "moved_bytes": bytes, "moved": done, "left": left }));
+            self.json(bytes, &done, &left, screen);
             return Ok(!moved.is_empty());
         }
         let is_quiet = screen.options.quiet;

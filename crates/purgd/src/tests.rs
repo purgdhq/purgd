@@ -275,6 +275,13 @@ fn json_has_exact_bytes() {
         "Add --yes to clean Safe items without asking."
     );
     assert!(!is_done && demo.path(".cache/pip/a").exists());
+    // Every item that stays, not only the first.
+    let (stays, is_done) = demo.json("clean old-app downloads --yes");
+    assert!(!is_done && stays["moved_bytes"] == 0);
+    let left = stays["left"].as_array().unwrap().iter();
+    let left: Vec<_> = left.map(|item| item["path"].as_str().unwrap()).collect();
+    let expected = ["dev/old-app/target", "Downloads"].map(|path| demo.path(path));
+    assert_eq!(left, expected.each_ref().map(|path| path.to_str().unwrap()));
     let (cleaned, is_done) = demo.json("clean pip --yes");
     assert!(is_done && !demo.path(".cache/pip/a").exists());
     assert_eq!(cleaned["moved_bytes"], explained["bytes"]);

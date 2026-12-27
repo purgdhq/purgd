@@ -93,7 +93,25 @@ How each rule is enforced and tested is in [docs/ARCHITECTURE.md](docs/ARCHITECT
 
 ## Install
 
-There is no release yet. To build it yourself, you need Linux and [Rust](https://rustup.rs) stable:
+From the first release on, one command installs purgd for your user, with no sudo:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/purgdhq/purgd/main/install.sh | sh
+```
+
+It downloads the build for your machine from GitHub, checks it against its checksum and puts it in `~/.local/bin`. To read the script first:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/purgdhq/purgd/main/install.sh
+less install.sh
+sh install.sh
+```
+
+To uninstall, delete `~/.local/bin/purgd`.
+
+### From source
+
+You need Linux and [Rust](https://rustup.rs) stable:
 
 ```sh
 git clone https://github.com/purgdhq/purgd

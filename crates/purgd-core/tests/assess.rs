@@ -51,8 +51,9 @@ fn list<'f>(scan: &Scan, findings: &'f [Finding]) -> Vec<(&'f str, Verdict, Sour
     let home = scan.path(0).join("me");
     let outermost = findings.iter().filter(|f| f.outer.is_none());
     let whole = outermost.map(|finding| match finding.about {
-        About::Folder(folder) => scan.folders[folder as usize].totals.disk,
-        About::File(file) => scan.large_files[file].disk,
+        Some(About::Folder(folder)) => scan.folders[folder as usize].totals.disk,
+        Some(About::File(file)) => scan.large_files[file].disk,
+        None => 0,
     });
     let each: u64 = findings.iter().map(|finding| finding.freed).sum();
     assert_eq!(each, whole.sum::<u64>());

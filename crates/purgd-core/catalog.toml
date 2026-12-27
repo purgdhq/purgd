@@ -1285,3 +1285,16 @@ verdict = "protected"
 what = "Docker settings and sign-ins"
 if-removed = "You may lose access for good"
 comes-back = false
+
+# ---- Older versions that other programs keep ----
+#
+# Found by src/leftovers.rs, which fills in <App>, <name> and <revision>.
+
+[leftover.snap]
+name = "Older <App> snap"
+verdict = "safe"
+what = "An older version of <App>. Each update keeps one, so that you can go back"
+if-removed = "You can't go back to it, or to the app data saved with it. snapd may keep a copy for up to 30 days"
+comes-back = false
+clean = "tool"
+tool-command = "sudo snap remove <name> --revision <revision>"

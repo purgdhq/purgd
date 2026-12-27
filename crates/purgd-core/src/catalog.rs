@@ -91,6 +91,14 @@ pub(crate) struct BuiltIn {
     sensitive: Vec<Sensitive>,
     pub entry: Vec<Entry>,
     pub build: Vec<Build>,
+    pub leftover: Leftovers,
+}
+
+/// What is said about older versions that other programs keep.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Leftovers {
+    pub snap: Entry,
 }
 
 #[derive(Deserialize)]
@@ -185,9 +193,7 @@ impl Entry {
             return Cow::Borrowed(self);
         };
         let app = app.to_string_lossy();
-        let mut letters = app.chars();
-        let first = letters.next().into_iter().flat_map(char::to_uppercase);
-        let app: String = first.chain(letters).collect();
+        let app = capital(&app);
         let condition = self.condition.as_ref();
         Cow::Owned(Self {
             name: format!("{app} {kind}"),
@@ -338,6 +344,15 @@ impl Catalog {
         &self.rules
     }
 
+    /// Whether the user's rules say that this folder, or something in it, stays.
+    pub(crate) fn user_keeps(&self, folder: &Path) -> bool {
+        let at = Pattern::exactly(folder);
+        self.rules.iter().any(|rule| {
+            matches!(rule.verdict(), Verdict::Protected | Verdict::Keep)
+                && (at.is_inside(&rule.path) || at.can_hold(&rule.path))
+        })
+    }
+
     /// The entry for a path. `None` if it is unknown, and then it must never be
     /// offered for cleaning. In this order: what the user protects, what is built in
     /// as protected, with its built-in exceptions, the user's rules, the built-in
@@ -412,6 +427,13 @@ impl Catalog {
         let mut last = entries.filter_map(|entry| entry.path.parts.last());
         last.any(|part| part.meets(&name))
     }
+}
+
+/// `slack` as `Slack`.
+pub(crate) fn capital(name: &str) -> String {
+    let mut letters = name.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
 }
 
 /// Finds a line like `XDG_MUSIC_DIR="$HOME/Musik"`.

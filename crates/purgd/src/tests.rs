@@ -73,7 +73,10 @@ impl Demo {
     }
 
     fn engine(fixture: &Fixture) -> Engine {
-        Engine::new(Home::new(fixture.root().join("me")), Vec::new()).unwrap()
+        let home = Home::new(fixture.root().join("me"));
+        let mut engine = Engine::new(home, Vec::new()).unwrap();
+        engine.root = fixture.root();
+        engine
     }
 
     fn path(&self, inside: &str) -> PathBuf {
@@ -530,6 +533,31 @@ fn hints_have_the_colour_of_what_they_say() {
         sizes.len() == 4 && sizes.is_sorted_by(|a, b| a >= b),
         "{sizes:?}"
     );
+}
+
+#[test]
+fn what_other_programs_keep_comes_with_its_command() {
+    let mut demo = Demo::new();
+    let snap = "var/lib/snapd/snaps/firefox_12.snap";
+    demo.fixture = demo
+        .fixture
+        .file(snap, 2_000_000, SystemTime::now())
+        .symlink("snap/firefox/current", "15");
+    let command = "sudo snap remove firefox --revision 12";
+    demo.plain("scan").has(&[
+        "System  purgd can't clean these itself. Run the command shown.\n",
+        &format!("    2 MB  Older Firefox snap   {command}\n"),
+    ]);
+    demo.plain("explain older-firefox-snap").has(&[
+        "What it is     An older version of Firefox. Each update keeps one,",
+        "snapd may keep a copy for up to 30 days.",
+        &format!("\nWant it gone?\n{command}   Run it yourself.\n"),
+    ]);
+    demo.refuses(
+        "clean older-firefox-snap --yes",
+        &["Run this yourself", command],
+    );
+    assert!(demo.fixture.root().join(snap).exists());
 }
 
 #[test]

@@ -14,6 +14,7 @@ use serde::Serialize;
 use crate::assess::{About, Assessment, Finding, Source, assess};
 use crate::catalog::{BUILT_IN, Catalog, Entry, RulesError, Size, Verdict};
 use crate::clean::{self, Plan, PlanItem, Step};
+use crate::leftovers::{self, Places};
 use crate::platform::{Distro, Home, Mount, MountKind, OpenFiles, id_of, mount_holding};
 use crate::store::{Action, Store, StoreError};
 use crate::trash::{Trash, TrashItem};
@@ -21,6 +22,8 @@ use crate::walker::{Scan, Walk, now, user_homes};
 
 pub struct Engine {
     pub home: Home,
+    /// Where the system is: `/`, except in tests.
+    pub root: PathBuf,
     mounts: Vec<Mount>,
     catalog: Catalog,
     /// Set this to stop early. What was started is finished first.
@@ -196,6 +199,7 @@ impl Engine {
         let stop = AtomicBool::new(false);
         Ok(Self {
             home,
+            root: "/".into(),
             mounts,
             catalog,
             stop,
@@ -285,7 +289,14 @@ impl Engine {
         let seconds = start.elapsed().as_secs_f64();
         progress(Progress::Explaining);
 
-        let assessment = assess(&scan, &self.catalog, &open);
+        let mut assessment = assess(&scan, &self.catalog, &open);
+        let places = Places {
+            root: &self.root,
+            homes: &homes,
+            mounts: &self.mounts,
+        };
+        let snaps = leftovers::old_snaps(&places, &scan, &self.catalog, &open);
+        assessment.findings.extend(snaps);
         Ok(Found {
             engine: self,
             scan,
@@ -530,7 +541,7 @@ impl Found<'_> {
     }
 
     fn inside(&self, finding: &Finding) -> Vec<Inside> {
-        let About::Folder(folder) = finding.about else {
+        let Some(About::Folder(folder)) = finding.about else {
             return Vec::new();
         };
         let folders = self.scan.folders.iter();

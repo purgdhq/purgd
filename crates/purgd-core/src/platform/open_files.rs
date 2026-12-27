@@ -240,7 +240,7 @@ pub(crate) fn id_of(meta: &Metadata) -> FileId {
 }
 
 /// Joins major and minor the way `stat` does on Linux.
-fn device_number((major, minor): (u32, u32)) -> u64 {
+pub(crate) fn device_number((major, minor): (u32, u32)) -> u64 {
     let (major, minor) = (u64::from(major), u64::from(minor));
     (major & !0xfff) << 32 | (major & 0xfff) << 8 | (minor & !0xff) << 12 | minor & 0xff
 }

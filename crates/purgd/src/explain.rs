@@ -1,6 +1,6 @@
 //! `purgd explain`: what an item is, and what happens if it goes.
 
-use purgd_core::catalog::Clean;
+use purgd_core::catalog::{Clean, Verdict};
 use purgd_core::engine::{Details, Engine, Failure, Found, Group, Item};
 use serde_json::json;
 
@@ -39,7 +39,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
         fact("Where", screen.tidy(&finding.path)),
         fact("What it is", sentence(&entry.what)),
     ];
-    if group == Group::Review {
+    if finding.verdict == Verdict::Review {
         let why = finding.reason.as_deref().or(entry.condition.as_deref());
         let why = why.unwrap_or("Only you know whether you still need it.");
         about.push(fact("Why ask", sentence(why)));
@@ -59,7 +59,12 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
         };
         about.push(vec![dim("").left(15), state]);
     }
-    if let Some(command) = &entry.tool_command {
+    // Outside the home, that is the hint.
+    if let Some(command) = entry
+        .tool_command
+        .as_ref()
+        .filter(|_| group != Group::System)
+    {
         about.push(fact("Clean it with", command.clone()));
     }
     about.push(fact("Last changed", ago(finding.newest)));
@@ -85,6 +90,14 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
         (Group::Review, Some(Clean::NeverWhole)) => {
             let text = "purgd never cleans all of it. Remove what you don't need yourself.";
             screen.show(&[vec![vec![dim(text)]]]);
+        }
+        (Group::System, Some(_)) => {
+            let title = match finding.verdict {
+                Verdict::Review => look_first("Want it gone?"),
+                _ => next("Want it gone?"),
+            };
+            let command = entry.tool_command.as_deref().unwrap_or_default();
+            screen.advise(title, command, "Run it yourself.");
         }
         _ => {}
     }

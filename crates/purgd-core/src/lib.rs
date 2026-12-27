@@ -1,4 +1,4 @@
-//! The purgd engine: platform, walker, store, catalog, assessment and cleanup.
+//! The purgd engine: platform, walker, store, catalog, assessment, leftovers and cleanup.
 //!
 //! All safety checks live here, once. The CLI and the app only call into it.
 #![deny(unsafe_code)]
@@ -7,6 +7,7 @@ pub mod assess;
 pub mod catalog;
 pub mod clean;
 pub mod engine;
+pub mod leftovers;
 pub mod platform;
 pub mod store;
 pub mod trash;

@@ -158,7 +158,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     if all {
         parts.push(list(vec![dim("Needs a look")], &review));
     }
-    let about = "  These need administrator rights. Run the command shown to clean one.";
+    let about = "  purgd can't clean these itself. Run the command shown.";
     parts.push(list(vec![label("System"), dim(about)], &system));
     if screen.options.verbose {
         let folders = count(report.unreadable, "folder");

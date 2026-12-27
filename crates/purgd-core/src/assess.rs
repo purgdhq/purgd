@@ -38,13 +38,16 @@ pub enum Source {
     BuiltIn,
     UserRule,
     Build,
+    /// Kept by another program, see [`leftovers`](crate::leftovers).
+    Leftover,
 }
 
 /// In JSON only what helps a person decide.
 #[derive(Debug, Serialize)]
 pub struct Finding<'a> {
     #[serde(skip)]
-    pub about: About,
+    /// `None` for leftovers.
+    pub about: Option<About>,
     #[serde(serialize_with = "crate::lossy")]
     pub path: PathBuf,
     #[serde(skip)]
@@ -190,7 +193,7 @@ impl<'a> Assessor<'a, '_> {
             outer.files = outer.files.saturating_sub(totals.files);
         }
         self.findings.push(Finding {
-            about,
+            about: Some(about),
             path,
             id: match about {
                 About::Folder(i) => self.scan.folders[i as usize].id,
@@ -335,8 +338,8 @@ impl<'a> Assessor<'a, '_> {
     fn share(&mut self, around: &[Option<usize>]) -> Shared {
         let files = self.findings.iter().enumerate();
         let files = files.filter_map(|(i, found)| match found.about {
-            About::File(file) => Some((self.scan.large_files[file].id, i)),
-            About::Folder(_) => None,
+            Some(About::File(file)) => Some((self.scan.large_files[file].id, i)),
+            _ => None,
         });
         let files: HashMap<_, _> = files.collect();
         let mut shared = Shared::new();

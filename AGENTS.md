@@ -1,0 +1,59 @@
+# AGENTS.md
+
+Rules for anyone working on purgd — people and AI coding agents alike. Read this before changing code.
+
+## What purgd is
+
+A Linux disk cleaner that explains before it cleans. One Rust engine, used by a CLI and a Tauri desktop app. Free and open source. See [README.md](README.md) and [docs/PLAN.md](docs/PLAN.md).
+
+## Safety rules (non-negotiable)
+
+These protect users' data. A change that weakens any of them needs an explicit decision from the maintainer first.
+
+1. **Scanning never changes anything.** No writes, moves, renames, permission changes or deletes during a scan. The only write is purgd's own database.
+2. **Cleaning moves to the Trash**, implemented by purgd itself per the freedesktop Trash spec (no `gio`). Permanent deletion exists only for items already in the Trash, and always asks first.
+3. **Keep and Protected items are never cleaned.** Review items need the user to open and confirm them; `--yes` applies to Safe items only.
+4. **Re-check at the moment of cleaning:** the path still matches the scan, is inside the allowed root, has no symlink anywhere in it, is on the same filesystem, is not a protected location, and no running program has files open in it. Any failed check aborts that item with a plain-language reason.
+5. **Never follow symlinks; count hardlinks once; walk each filesystem separately.** Internal system filesystems (`/`, a separate `/home`, btrfs subvolumes) are each scanned as their own root and never double-counted. External, network and container mounts, and virtual filesystems (`/proc`, `/sys`, `/dev`, `/run`), are skipped unless the user opts in per mount.
+6. **Never list the contents of sensitive locations** (`~/.ssh`, `~/.gnupg`, keyrings, browser profiles, password stores). Size only.
+7. **Never execute anything found on disk.** Files are data. No shell interpolation; subprocesses get a fixed argv.
+8. **Root only through polkit**, via fixed, named actions. No free-form commands, no `sudo` from the app, no root GUI. The privileged scanner is read-only.
+9. **Local only.** No telemetry, no network calls, no account. Crash reports, if ever added, are opt-in.
+10. **Every clean, restore and Trash deletion is logged** with what, when, and how many bytes.
+11. **User rules never outrank these rules.** They live in `~/.config/purgd/rules.toml`, can only reach inside the user's own home folder, cannot make sensitive or Protected locations cleanable, and cannot run commands. If any rule protects a path, nothing cleans it.
+
+## Architecture
+
+- `purgd-core` — walker, catalog, assessment, store, cleanup. All safety checks live here, once.
+- `purgd` — the CLI. Thin: parses arguments, calls core, prints.
+- `purgd-app` — Tauri. Typed commands into core; minimal capability allowlist; no shell plugin; no file paths accepted from the UI without core validation.
+- `purgd-helper` — privileged, read-only scanner reached over D-Bus, authorized by polkit.
+
+The CLI and the app must never implement their own cleanup logic; both call core.
+
+## Code
+
+- Rust stable, edition 2024. `cargo fmt` and `cargo clippy -- -D warnings` must pass.
+- Small, deep modules; no speculative abstraction or config for fixed values.
+- Errors are values with user-facing messages that say what to do next.
+- The catalog is data (one entry per known location), not code paths.
+- Comments explain why, not what.
+
+## Tests
+
+- Every catalog rule has a test.
+- Every safety rule above has a test that tries to break it (symlink escapes, `..`, other filesystems, open files, protected paths, Keep items).
+- Fixture filesystems are generated in temp dirs; tests never touch the real home folder.
+- Run `cargo test` before every commit.
+
+## UI and copy
+
+- Simple, calm, minimal: only the information needed to decide. Details behind a disclosure.
+- Plain words: "build output", "moved to Trash". Never "junk", "boost", "optimize".
+- Destructive buttons are red and always confirm with the exact size and path.
+- Back/forward and reload restore the exact view.
+
+## Git
+
+- Small commits with clear messages. Never commit secrets or user data.
+- Don't push or open PRs unless asked.

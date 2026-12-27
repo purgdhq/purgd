@@ -1,0 +1,10 @@
+[package]
+name = "purgd-fixtures"
+description = "Fake folder trees for purgd's tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tempfile = "3"

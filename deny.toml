@@ -1,0 +1,12 @@
+# Known-vulnerable crates are denied by default.
+[advisories]
+version = 2
+
+# Only licenses compatible with GPL-3.0-or-later. Check compatibility before adding one.
+[licenses]
+version = 2
+allow = ["GPL-3.0-or-later", "MIT", "Apache-2.0", "Unicode-3.0"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

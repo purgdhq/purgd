@@ -1,0 +1,62 @@
+# purgd core engine: implementation plan
+
+**Principle:** the engine is the product. CLI and app are two thin faces over one engine API, so anything the app can do, `purgd … --json` can do too. No UI work until step 11.
+**Decided:** rules files are TOML; user rules can only reach inside the user's home folder.
+
+## 0. Ground floor
+- Cargo workspace: `purgd-core`, `purgd` (CLI), `purgd-helper` (later). CI runs fmt, clippy, tests and cargo-deny.
+- Fixture builder: generates fake homes in temp dirs (caches, projects, symlinks, hardlinks, unreadable folders, nested mounts).
+- **Done when:** an empty workspace passes CI and tests can build any fixture tree.
+
+## 1. Platform layer: "where am I?"
+- Distro family from `/etc/os-release` (apt, dnf, pacman, unknown).
+- Filesystem roots from `/proc/self/mountinfo`: `/`, a separate `/home`, btrfs subvolumes; USB, network, container and virtual mounts skipped.
+- Running programs' open files and working folders from `/proc`.
+- **Done when:** it correctly describes your laptop and a fixture with a separate `/home`.
+
+## 2. Walker: "what is on the disk?"
+- Parallel walk per root, never follows symlinks, counts hardlinks once, sizes sensitive folders without listing them.
+- Streams results out as it goes (folder sizes, large files, project markers) and reports progress events.
+- **Done when:** totals match the prototype on fixtures and on your disk, in under 10 s and 150 MB.
+
+## 3. Store: "remember it"
+- SQLite: scans, folders, large files, findings, actions log. Streaming inserts, schema migrations.
+- Pruning keeps 10 scans and can never fail a saved scan.
+- **Done when:** a full scan of your disk stores in under 50 MB and survives a killed process.
+
+## 4. Catalog and rules: "what is each thing?"
+- TOML format for built-in entries (ported from the prototype, grouped by distro family) and for user rules in `~/.config/purgd/rules.toml`.
+- Order of precedence: safety rules, then Protect (from any source), then user rules, then built-in rules. User rules are limited to the home folder.
+- Validation with clear errors; `rules test` shows what a rule would match.
+- **Done when:** every built-in entry has a test, and a bad or unsafe user rule is rejected with a reason.
+
+## 5. Assessment: "is it safe?"
+- Turns matches into findings: verdict, risk, reasons, "comes back?", exclusive size.
+- Extras: projects and build output, app leftovers, duplicates, old kernels, hidden-space breakdown.
+- **Done when:** findings on fixture trees match the prototype's, item by item.
+
+## 6. Cleanup: "remove it safely"
+- A **plan** object listing exact items, sizes and conditions. `apply` re-checks each item, then moves it.
+- Own Trash implementation: directory handles, no-follow, atomic rename, per-drive Trash folders. Trash list, restore, delete, empty.
+- Every action written to the log; space counted as freed only after the Trash is emptied.
+- **Done when:** symlink-swap, `..`, other-filesystem, open-file and protected-path tests all refuse.
+
+## 7. Engine API: "one door in"
+- A single public interface (scan, findings, explain, plan, apply, trash, rules, history) with typed results, progress events and errors that say what to do next.
+- **Done when:** every operation is reachable as a function and as JSON.
+
+## 8. CLI
+- `scan`, `explain`, `clean` (preview, then confirm; `--yes` covers Safe items only), `trash`, `rules`, `history`; `--json` everywhere.
+- **Done when:** you can do a full clean from the terminal with no prototype.
+
+## 9. Schedules
+- `purgd schedule weekly` installs a systemd user timer that runs the same plan-and-apply flow, then sends a notification.
+- **Done when:** a scheduled run cleans only rule-selected Safe items and logs it.
+
+## 10. Privileged helper
+- Read-only scanner reached over D-Bus and authorized by polkit. Other users' homes get sizes only. Root cleanups are fixed polkit actions.
+- **Done when:** a full-disk scan works with no root UI and no free-form commands.
+
+## 11. Hardening, then UI
+- Fuzz path checks, race tests, resource budgets enforced in CI, Fedora and Arch containers.
+- Only then: UI design, then the Tauri shell calling the same engine API.

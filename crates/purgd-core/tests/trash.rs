@@ -25,7 +25,7 @@ fn home(fixture: &Fixture) -> Home {
 }
 
 fn store(fixture: &Fixture) -> Store {
-    Store::open(&fixture.root().join("log/purgd.db"), &[]).unwrap()
+    Store::open(&fixture.root().join("log/purgd.db")).unwrap()
 }
 
 fn disk(path: &Path) -> u64 {
@@ -320,7 +320,7 @@ fn what_could_not_be_logged_still_counts_as_done() {
     let fixture = Fixture::new().file("me/x", 1, DATE);
     let home = home(&fixture);
     let path = home.data().join("purgd/purgd.db");
-    let store = Store::open(&path, &[]).unwrap();
+    let store = Store::open(&path).unwrap();
     let trash = Trash::new(&home, &[]);
     let db = Connection::open(path).unwrap();
     let fail = "CREATE TRIGGER broken BEFORE INSERT ON actions WHEN NEW.result = 'done'

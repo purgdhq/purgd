@@ -72,7 +72,7 @@ impl Setup {
     }
 
     fn apply(&self, plan: &Plan) -> Vec<Result<Action, String>> {
-        let store = Store::open(&self.path("log/purgd.db"), &[]).unwrap();
+        let store = Store::open(&self.path("log/purgd.db")).unwrap();
         let mut seen = Vec::new();
         let trash = Trash::new(&self.home, &[]);
         let results = apply(
@@ -245,7 +245,7 @@ fn everything_is_checked_again_before_it_moves() {
         let path = setup.path("me/.cache/pip");
         let plan = setup.plan("me/.cache/pip");
         change(&setup, &path);
-        let store = Store::open(&setup.path("log/purgd.db"), &[]).unwrap();
+        let store = Store::open(&setup.path("log/purgd.db")).unwrap();
         let trash = Trash::new(&setup.home, &[]);
         let results = apply(&plan, &setup.catalog, &trash, &store, &RUN, &mut |_, _| {});
         let error = results[0].as_ref().unwrap_err();
@@ -284,7 +284,7 @@ fn what_is_in_use_stays_and_the_rest_moves() {
     let item = plan.items.iter().find(|item| item.path == moved[0].path);
     assert_eq!(moved[0].bytes, item.unwrap().bytes);
     let trash = Trash::new(&setup.home, &[]);
-    let store = Store::open(&setup.path("log/purgd.db"), &[]).unwrap();
+    let store = Store::open(&setup.path("log/purgd.db")).unwrap();
     trash.restore(&store, &trash.list().unwrap()[0]).unwrap();
     assert!(setup.path("me/.npm/_cacache/a").exists());
 }

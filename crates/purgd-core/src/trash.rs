@@ -297,7 +297,7 @@ fn logged(
     let row = match store.log(None, &action) {
         Ok(row) => Some(row),
         // Deleting makes room for the log.
-        Err(error) if what == "delete" && error.is_disk_full() => None,
+        Err(StoreError::Full) if what == "delete" => None,
         Err(error) => return Err(TrashError::Log(error)),
     };
     let result = act(&mut action);

@@ -208,7 +208,16 @@ impl Engine {
     }
 
     fn store(&self) -> Result<Store, StoreError> {
-        Store::open(&self.home.data().join("purgd/purgd.db"), &self.mounts)
+        Store::open(&self.home.data().join("purgd/purgd.db"))
+    }
+
+    /// The Trash also has to work on a full disk, as deleting makes room. Then this can be one that
+    /// is only in memory, and the second value is `false`.
+    fn store_or_memory(&self) -> Result<(Store, bool), StoreError> {
+        match self.store() {
+            Err(StoreError::Full) => Ok((Store::in_memory()?, false)),
+            store => Ok((store?, true)),
+        }
     }
 
     fn roots(&self) -> Vec<&Mount> {
@@ -346,7 +355,7 @@ impl Engine {
 
     /// What is in the Trash, newest day first, and the largest of each day first.
     pub fn trash(&self) -> Result<Vec<Trashed>> {
-        let store = self.store()?;
+        let (store, _) = self.store_or_memory()?;
         let mut cleaned = HashMap::new();
         for action in store.actions()? {
             // If it is in the Trash, one that only started was moved too.
@@ -391,7 +400,11 @@ impl Engine {
     }
 
     fn each(&self, what: &str, items: &[&Trashed]) -> Result<Vec<Action>> {
-        let (store, trash) = (self.store()?, Trash::new(&self.home, &self.mounts));
+        let (mut store, mut is_real) = match what {
+            "delete" => self.store_or_memory()?,
+            _ => (self.store()?, true),
+        };
+        let trash = Trash::new(&self.home, &self.mounts);
         let mut all = Vec::new();
         for item in items {
             if self.stop.load(Ordering::Relaxed) {
@@ -403,6 +416,22 @@ impl Engine {
             };
             let result = result.map_err(|error| error.to_string());
             all.push(done(what, &item.path, item.bytes, &result));
+            if is_real {
+                continue;
+            }
+            // There may be room for the log now.
+            let real = self.store();
+            match real.and_then(|real| real.log_all(&store).map(|()| real)) {
+                Ok(real) => {
+                    (store, is_real) = (real, true);
+                    all.iter_mut().for_each(|action| action.unlogged = None);
+                }
+                Err(error) => {
+                    let last = all.last_mut();
+                    last.into_iter()
+                        .for_each(|last| last.unlogged = Some(error.to_string()));
+                }
+            }
         }
         Ok(all)
     }

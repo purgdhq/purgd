@@ -2,8 +2,8 @@
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{DirBuilder, OpenOptions};
-use std::io::{self, ErrorKind};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use rusqlite::{Connection, ErrorCode, Row, params};
 use serde::Serialize;
 
 use crate::assess::Finding;
-use crate::platform::{FileId, Mount, MountKind, mount_holding};
+use crate::platform::FileId;
 use crate::walker::now;
 
 /// Add new steps at the end and never change one that was released.
@@ -29,6 +29,7 @@ type Result<T, E = StoreError> = std::result::Result<T, E>;
 
 pub struct Store {
     db: Connection,
+    path: PathBuf,
     run: i64,
 }
 
@@ -75,31 +76,40 @@ impl Action {
 #[derive(Debug)]
 pub enum StoreError {
     Create { path: PathBuf, source: io::Error },
+    Full,
     Newer,
     Database(rusqlite::Error),
 }
 
 impl Store {
-    pub fn open(path: &Path, mounts: &[Mount]) -> Result<Self> {
-        let folder = create_private(path).map_err(|source| StoreError::Create {
-            path: path.to_owned(),
-            source,
+    pub fn open(path: &Path) -> Result<Self> {
+        create_private(path).map_err(|source| match is_full(&source) {
+            true => StoreError::Full,
+            false => StoreError::Create {
+                path: path.to_owned(),
+                source,
+            },
         })?;
-        // A write-ahead log needs memory that all users of the database share, which
-        // computers on a network don't have.
-        let on_network =
-            mount_holding(mounts, &folder).is_some_and(|m| m.kind == MountKind::Network);
-        let journal = if on_network { "DELETE" } else { "WAL" };
-        let mut db = Connection::open(path)?;
+        let db = Connection::open(path).map_err(StoreError::from);
+        db.and_then(|db| Self::with(db, path))
+            .map_err(|error| error.or_full(path))
+    }
+
+    /// For when there is no room for a real one. Nothing in it is kept.
+    pub(crate) fn in_memory() -> Result<Self> {
+        Self::with(Connection::open_in_memory()?, Path::new(""))
+    }
+
+    fn with(mut db: Connection, path: &Path) -> Result<Self> {
         db.busy_timeout(Duration::from_secs(5))?;
-        db.execute_batch(&format!(
-            "PRAGMA journal_mode = {journal};
-             PRAGMA temp_store = MEMORY;"
-        ))?;
+        // A write-ahead log would need room on the disk just to look something up, and doesn't
+        // work on a network drive.
+        db.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA temp_store = MEMORY;")?;
         migrate(&mut db)?;
         let run = SystemTime::UNIX_EPOCH.elapsed();
         let run = run.map_or(0, |time| time.as_nanos() as i64);
-        Ok(Self { db, run })
+        let path = path.to_owned();
+        Ok(Self { db, path, run })
     }
 
     /// What a scan added up to. Not what it found: that would be a list of the user's folders.
@@ -115,7 +125,7 @@ impl Store {
 
     /// Replaces the action in this row, if there is one. Returns the row.
     pub(crate) fn log(&self, row: Option<i64>, action: &Action) -> Result<i64> {
-        self.db.execute(
+        let done = self.db.execute(
             "INSERT OR REPLACE INTO actions (id, time, what, path, name, bytes, result, item, run)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
@@ -129,8 +139,18 @@ impl Store {
                 action.item,
                 self.run,
             ],
-        )?;
+        );
+        done.map_err(|error| StoreError::from(error).or_full(&self.path))?;
         Ok(self.db.last_insert_rowid())
+    }
+
+    /// Logs all or nothing of what the other one has.
+    pub(crate) fn log_all(&self, other: &Self) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        for action in other.actions()? {
+            self.log(None, &action)?;
+        }
+        Ok(tx.commit()?)
     }
 
     /// Oldest first.
@@ -193,18 +213,17 @@ impl Store {
 }
 
 /// Only this user can read it: it lists what is on their disk. SQLite gives its extra files the
-/// same permissions. Returns the real path of the folder.
-fn create_private(path: &Path) -> io::Result<PathBuf> {
+/// same permissions.
+fn create_private(path: &Path) -> io::Result<()> {
     let (mut folder, mut file) = (DirBuilder::new(), OpenOptions::new());
     folder.recursive(true).mode(0o700);
-    let parent = path.parent().unwrap_or(path);
-    folder.create(parent)?;
+    folder.create(path.parent().unwrap_or(path))?;
     // Never opens one that exists: closing it again would drop the locks that
     // SQLite holds on it elsewhere in this program.
     let result = file.write(true).create_new(true).mode(0o600).open(path);
     match result {
         Err(e) if e.kind() != ErrorKind::AlreadyExists => Err(e),
-        _ => parent.canonicalize(),
+        _ => Ok(()),
     }
 }
 
@@ -239,20 +258,54 @@ fn signed((device, inode): FileId) -> (i64, i64) {
 }
 
 impl StoreError {
-    pub(crate) fn is_disk_full(&self) -> bool {
-        matches!(self, Self::Database(error) if error.sqlite_error_code() == Some(ErrorCode::DiskFull))
+    /// SQLite doesn't always say that the disk is full, such as when it can't create a file or the
+    /// user has a quota.
+    fn or_full(self, path: &Path) -> Self {
+        let is_unclear = matches!(&self, Self::Database(error) if matches!(
+            error.sqlite_error_code(),
+            Some(ErrorCode::CannotOpen | ErrorCode::SystemIoFailure)
+        ));
+        match is_unclear && !has_room(&path.with_extension("test")) {
+            true => Self::Full,
+            false => self,
+        }
     }
+}
+
+fn is_full(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded
+    )
+}
+
+/// Tries it with more than what SQLite writes at once.
+fn has_room(path: &Path) -> bool {
+    let _ = fs::remove_file(path);
+    let file = File::create_new(path);
+    let written = file.and_then(|mut file| {
+        file.write_all(&[1; 1 << 16])?;
+        file.sync_all()
+    });
+    let _ = fs::remove_file(path);
+    !written.is_err_and(|error| is_full(&error))
 }
 
 impl From<rusqlite::Error> for StoreError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Database(error)
+        match error.sqlite_error_code() {
+            Some(ErrorCode::DiskFull) => Self::Full,
+            _ => Self::Database(error),
+        }
     }
 }
 
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
+            Self::Full => {
+                "The disk is full, so the scan history can't be saved. Free some space first."
+            }
             Self::Newer => "The scan history is from a newer purgd. Update purgd to use it.",
             Self::Create { path, source } => {
                 let path = path.display();
@@ -262,9 +315,6 @@ impl fmt::Display for StoreError {
                 );
             }
             Self::Database(error) => match error.sqlite_error_code() {
-                Some(ErrorCode::DiskFull) => {
-                    "The disk is full, so the scan history can't be saved. Free some space first."
-                }
                 Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
                     "The scan history is in use by another purgd. Try again when it is done."
                 }

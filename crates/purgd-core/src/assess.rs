@@ -3,8 +3,9 @@
 //!
 //! Nothing is read from the disk here.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -13,7 +14,8 @@ use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, Verdict};
 use crate::platform::OpenFiles;
 use crate::walker::{Scan, Totals};
 
-/// Folders that a tool makes right inside a project that has the file `marker`.
+/// Folders that a tool makes right inside a project that has the file `marker`. `.`
+/// is the folder that has it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Build {
@@ -52,6 +54,10 @@ pub struct Finding<'a> {
     /// Without the findings inside it, so that nothing counts twice. Only `newest`
     /// is about everything.
     pub totals: Totals,
+    /// How much of `totals.disk` is in files that may have names elsewhere.
+    pub shared: u64,
+    /// Something inside could not be read, so the size is too low.
+    pub size_incomplete: bool,
     /// The finding around this one, as an index.
     pub outer: Option<usize>,
     pub user_override: bool,
@@ -86,7 +92,8 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Vec<Fi
         let outer = folder.parent.and_then(|parent| around[parent as usize]);
         let found = assessor.look_at(About::Folder(i), folder.totals, outer);
         around.push(found);
-        assessor.add_programs(found, open.in_use.get(&folder.id));
+        let is_incomplete = scan.incomplete.contains(&i);
+        assessor.add_use(found, open.in_use.get(&folder.id), is_incomplete);
     }
     for (i, file) in scan.large_files.iter().enumerate() {
         let totals = Totals {
@@ -97,10 +104,19 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Vec<Fi
         };
         let outer = around[file.folder as usize];
         let found = assessor.look_at(About::File(i), totals, outer);
-        assessor.add_programs(found, open.in_use.get(&file.id));
+        assessor.add_use(found, open.in_use.get(&file.id), false);
     }
+    assessor.add_shared(&around);
     assessor.keep_what_is_inside();
     assessor.findings
+}
+
+impl Finding<'_> {
+    /// The space that is free again without it, at least and at most. A file with
+    /// names elsewhere stays until those are gone too.
+    pub fn freed(&self) -> RangeInclusive<u64> {
+        self.totals.disk.saturating_sub(self.shared)..=self.totals.disk
+    }
 }
 
 /// What all findings with this verdict take up together.
@@ -116,7 +132,7 @@ impl<'a> Assessor<'a, '_> {
     /// Adds a finding if there is one about exactly this. Returns the innermost
     /// finding that it is in.
     fn look_at(&mut self, about: About, totals: Totals, outer: Option<usize>) -> Option<usize> {
-        let Some((path, source, entry, user_override)) = self.identify(about, totals) else {
+        let Some((path, source, entry, user_override)) = self.identify(about, totals, outer) else {
             return outer;
         };
         if let Some(outer) = outer {
@@ -131,6 +147,8 @@ impl<'a> Assessor<'a, '_> {
             reason: None,
             clean: None,
             totals,
+            shared: 0,
+            size_incomplete: false,
             outer,
             user_override,
             holds_protected: false,
@@ -139,7 +157,12 @@ impl<'a> Assessor<'a, '_> {
         Some(self.findings.len() - 1)
     }
 
-    fn identify(&self, about: About, totals: Totals) -> Option<(PathBuf, Source, &'a Entry, bool)> {
+    fn identify(
+        &self,
+        about: About,
+        totals: Totals,
+        outer: Option<usize>,
+    ) -> Option<(PathBuf, Source, &'a Entry, bool)> {
         let scan = self.scan;
         let (name, parent, is_sensitive) = match about {
             About::Folder(i) => {
@@ -152,8 +175,12 @@ impl<'a> Assessor<'a, '_> {
             }
         };
         let name = name.file_name()?;
-        let build = parent.filter(|_| matches!(about, About::Folder(_)));
-        let build = build.and_then(|project| self.build_output(project, name));
+        // What a build tool put into its own output isn't a project.
+        let is_built = outer.is_some_and(|outer| self.findings[outer].source == Source::Build);
+        let build = match about {
+            About::Folder(i) if !is_built => self.build_output(i, parent, name),
+            _ => None,
+        };
         if !is_sensitive && build.is_none() && !self.catalog.has_name(name) {
             return None;
         }
@@ -208,28 +235,71 @@ impl<'a> Assessor<'a, '_> {
         }
     }
 
-    /// Whether a folder with this name in this project is build output. Programs that
-    /// are installed in the home look like projects too, but break without it. They
+    /// Whether a folder is build output of the project around it, or by itself. Programs
+    /// that are installed in the home look like projects too, but break without it. They
     /// are in hidden folders or in the `node_modules` of a package manager.
-    fn build_output(&self, project: u32, name: &OsStr) -> Option<&'static Entry> {
-        let markers = self.projects.get(&project)?;
-        let mut builds = BUILT_IN.build.iter();
-        let build = builds.find(|build| {
-            markers.contains(&&*build.marker)
-                && build.folders.iter().any(|folder| name == &**folder)
-        })?;
-        let path = self.scan.path(project);
-        let mut inside = path.strip_prefix(&self.catalog.home).ok()?.iter();
+    fn build_output(&self, i: u32, parent: Option<u32>, name: &OsStr) -> Option<&'static Entry> {
+        let find = |folder: u32, name: &OsStr| {
+            let markers = self.projects.get(&folder)?;
+            let mut builds = BUILT_IN.build.iter();
+            let build = builds.find(|build| {
+                markers.contains(&&*build.marker) && build.folders.iter().any(|n| name == &**n)
+            })?;
+            Some(&build.entry)
+        };
+        let inside = |folder| {
+            let path = self.scan.path(folder);
+            path.strip_prefix(&self.catalog.home)
+                .map(PathBuf::from)
+                .ok()
+        };
         let is_installed =
             |name: &OsStr| name == "node_modules" || name.as_encoded_bytes().starts_with(b".");
-        (!inside.any(is_installed)).then_some(&build.entry)
+        let own = find(i, OsStr::new(".")).filter(|_| inside(i).is_some());
+        own.or_else(|| {
+            let entry = find(parent?, name)?;
+            (!inside(parent?)?.iter().any(is_installed)).then_some(entry)
+        })
     }
 
-    /// Adds programs to a finding and to those around it.
-    fn add_programs(&mut self, mut finding: Option<usize>, programs: Option<&BTreeSet<String>>) {
-        while let (Some(i), Some(programs)) = (finding, programs) {
-            self.findings[i].in_use.extend(programs.iter().cloned());
-            finding = self.findings[i].outer;
+    /// Adds what is known about a folder to its finding and to those around it.
+    fn add_use(
+        &mut self,
+        mut finding: Option<usize>,
+        programs: Option<&BTreeSet<String>>,
+        is_incomplete: bool,
+    ) {
+        while let Some(i) = finding {
+            let found = &mut self.findings[i];
+            found.in_use.extend(programs.into_iter().flatten().cloned());
+            found.size_incomplete |= is_incomplete;
+            finding = found.outer;
+        }
+    }
+
+    /// Finds files that may have a name outside the finding that they count in.
+    fn add_shared(&mut self, around: &[Option<usize>]) {
+        // Folders that hold a finding: a name in there may not be in the outer one.
+        let mut mixed = HashSet::new();
+        for finding in &mut self.findings {
+            let mut above = match finding.about {
+                About::Folder(i) => self.scan.folders[i as usize].parent,
+                About::File(i) => {
+                    let file = &self.scan.large_files[i];
+                    finding.shared = if file.has_other_names { file.disk } else { 0 };
+                    Some(file.folder)
+                }
+            };
+            while let Some(folder) = above.filter(|folder| mixed.insert(*folder)) {
+                above = self.scan.folders[folder as usize].parent;
+            }
+        }
+        for (&(holder, all), bytes) in &self.scan.linked {
+            let finding = around[holder as usize];
+            let is_whole = |all: u32| around[all as usize] == finding && !mixed.contains(&all);
+            if let Some(finding) = finding.filter(|_| !all.is_some_and(is_whole)) {
+                self.findings[finding].shared += bytes;
+            }
         }
     }
 

@@ -59,6 +59,8 @@
 - A single public interface (scan, findings, explain, plan, apply, trash, rules, history) with typed results, progress events and errors that say what to do next.
 - **Done when:** every operation is reachable as a function and as JSON.
 
+- Decide: findings from a fresh scan (2 s) or from a stored one; the latter needs the store to keep shared bytes and incomplete folders.
+
 ## 8. CLI
 - `scan`, `explain`, `clean` (always a preview plan first, then confirm; `--yes` is the one-step "tidy up" and covers Safe items only), `trash`, `rules`, `history`; `--json` everywhere.
 - **Done when:** you can do a full clean from the terminal with no prototype.

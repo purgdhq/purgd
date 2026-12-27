@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
-use purgd_core::assess::{assess, total};
+use purgd_core::assess::{Finding, assess, total};
 use purgd_core::catalog::{Catalog, Verdict};
 use purgd_core::platform::{Distro, Home, MountKind, OpenFiles, PlatformError, current_mounts};
 use purgd_core::store::Store;
@@ -175,10 +175,22 @@ fn debug_assess() -> Result<(), Box<dyn Error>> {
         let group: Vec<_> = findings.iter().filter(|f| f.verdict == verdict).collect();
         let bytes = total(&findings, verdict).disk;
         println!("\n{verdict:?}: {} findings, {bytes} bytes", group.len());
-        for finding in group.iter().take(15) {
+        // An unknown size can be a large one.
+        let shown = |(i, finding): &(usize, &&Finding)| *i < 15 || finding.size_incomplete;
+        for (_, finding) in group.iter().enumerate().filter(shown) {
             let idle = (scan.finished - finding.totals.newest) / (24 * 60 * 60);
             let (path, name) = (finding.path.display(), &finding.entry.name);
             println!("  {:>15}  {path}", finding.totals.disk);
+            if finding.shared > 0 {
+                let (least, _) = finding.freed().into_inner();
+                println!(
+                    "{:19}At least {least} bytes are freed: some files have names elsewhere",
+                    ""
+                );
+            }
+            if finding.size_incomplete {
+                println!("{:19}size unknown (needs root)", "");
+            }
             println!(
                 "{:19}{name} ({:?}), idle for {idle} days",
                 "", finding.source

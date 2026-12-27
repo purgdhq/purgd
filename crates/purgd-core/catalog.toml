@@ -37,8 +37,9 @@ names = ["mozilla"]
 
 # ---- Build output in projects ----
 #
-# In a folder that has the file `marker`, these folders right inside it. Only in the
-# home, and not for installed programs: see src/assess.rs.
+# In a folder that has the file `marker`, these folders right inside it, or `.` for
+# that folder itself. Only in the home, and not for installed programs: see
+# src/assess.rs.
 
 [[build]]
 marker = "Cargo.toml"
@@ -81,6 +82,16 @@ name = "Python environment"
 verdict = "review"
 what = "Python packages installed for this project"
 if-removed = "The project does not run until you make it again. Packages you added by hand are not listed anywhere"
+comes-back = true
+
+[[build]]
+marker = "pyvenv.cfg"
+folders = ["."]
+[build.entry]
+name = "Python environment"
+verdict = "review"
+what = "Python packages in an environment of their own"
+if-removed = "What uses it does not run until you make it again. Packages you added by hand are not listed anywhere"
 comes-back = true
 
 [[build]]
@@ -541,6 +552,24 @@ comes-back = true
 condition = "Only when conda isn't running, and no environment uses links to it"
 
 [[entry]]
+name = "Miniforge packages"
+path = "~/miniforge3/pkgs"
+verdict = "safe-if"
+what = "Packages that conda downloaded"
+if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only when conda isn't running, and no environment uses links to it"
+
+[[entry]]
+name = "Mambaforge packages"
+path = "~/mambaforge/pkgs"
+verdict = "safe-if"
+what = "Packages that conda downloaded"
+if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only when conda isn't running, and no environment uses links to it"
+
+[[entry]]
 name = "conda packages"
 path = "~/.conda/pkgs"
 verdict = "safe-if"
@@ -576,6 +605,22 @@ if-removed = "Those commands stop working"
 comes-back = true
 
 [[entry]]
+name = "Tools from pipx"
+path = "~/.local/share/pipx"
+verdict = "keep"
+what = "Programs you installed with pipx tool install"
+if-removed = "Those commands stop working"
+comes-back = true
+
+[[entry]]
+name = "Tools from pipx"
+path = "~/.local/pipx"
+verdict = "keep"
+what = "Programs you installed with pipx tool install"
+if-removed = "Those commands stop working"
+comes-back = true
+
+[[entry]]
 name = "Node.js versions from fnm"
 path = "~/.local/share/fnm"
 verdict = "keep"
@@ -594,6 +639,22 @@ comes-back = false
 [[entry]]
 name = "Anaconda environments"
 path = "~/anaconda3/envs"
+verdict = "review"
+what = "Python environments that you made with conda"
+if-removed = "What you run in them stops working until you make them again"
+comes-back = false
+
+[[entry]]
+name = "Miniforge environments"
+path = "~/miniforge3/envs"
+verdict = "review"
+what = "Python environments that you made with conda"
+if-removed = "What you run in them stops working until you make them again"
+comes-back = false
+
+[[entry]]
+name = "Mambaforge environments"
+path = "~/mambaforge/envs"
 verdict = "review"
 what = "Python environments that you made with conda"
 if-removed = "What you run in them stops working until you make them again"
@@ -1033,6 +1094,16 @@ verdict = "review"
 what = "AI models that you downloaded"
 if-removed = "The programs that use a model have to download it again, which can take hours"
 comes-back = true
+
+[[entry]]
+name = "Ollama models of the system"
+path = "/usr/share/ollama/.ollama/models"
+verdict = "review"
+what = "AI models that you downloaded"
+if-removed = "The programs that use a model have to download it again, which can take hours"
+comes-back = true
+clean = "tool"
+tool-command = "ollama rm <model>"
 
 [[entry]]
 name = "Hugging Face models"

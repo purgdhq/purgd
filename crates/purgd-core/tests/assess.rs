@@ -158,7 +158,7 @@ fn build_output_belongs_to_the_innermost_project() {
         "rust/Cargo.toml rust/target/debug/a rust/src/target/a rust/src/node_modules/a \
          web/package.json web/node_modules/dep/package.json web/node_modules/dep/node_modules/a \
          web/packages/ui/package.json web/packages/ui/node_modules/a web/packages/ui/.next/a \
-         web/packages/target/a py/pyproject.toml py/.venv/a py/__pycache__/a py/build/a \
+         web/packages/target/a py/pyproject.toml py/.venv/pyvenv.cfg py/.tox/py3/pyvenv.cfg py/__pycache__/a py/build/a \
          go/go.mod go/target/a \
          .nvm/node/lib/node_modules/npm/package.json .nvm/node/lib/node_modules/npm/node_modules/a \
          node/lib/node_modules/npm/package.json node/lib/node_modules/npm/node_modules/a \
@@ -178,6 +178,7 @@ fn build_output_belongs_to_the_innermost_project() {
     let builds: Vec<_> = builds.map(|(path, verdict, _)| (path, verdict)).collect();
     use Verdict::{Review, SafeIf};
     let expected = [
+        ("py/.tox", Review),
         ("py/.venv", Review),
         ("py/__pycache__", SafeIf),
         ("rust/target", SafeIf),
@@ -201,7 +202,7 @@ fn every_build_folder_in_the_catalog_is_found() {
         let marker = build["marker"].as_str().unwrap();
         for folder in build["folders"].as_array().unwrap() {
             let folder = folder.as_str().unwrap();
-            let fixture = home_with(&format!("p/{marker} p/{folder}/a"));
+            let fixture = home_with(&format!("p/{marker} p/{folder}/a").replace("/./", "/"));
             let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
             let findings = assess(&scan, &catalog, &OpenFiles::default());
             assert_eq!(findings.len(), 1, "{marker} {folder}");
@@ -211,7 +212,7 @@ fn every_build_folder_in_the_catalog_is_found() {
                 entry["name"].as_str().unwrap(),
                 "{i}"
             );
-            let is_environment = matches!(folder, ".venv" | ".tox");
+            let is_environment = matches!(folder, "." | ".venv" | ".tox");
             let expected = if is_environment {
                 Verdict::Review
             } else {
@@ -321,4 +322,88 @@ fn a_program_working_inside_uses_all_findings_around_it() {
     assert_eq!(find(&findings, home.join("go/pkg/mod/a")).in_use, programs);
     assert_eq!(find(&findings, home.join("go/pkg/mod")).in_use, programs);
     assert!(find(&findings, home.join(".cache/pip")).in_use.is_empty());
+}
+
+#[test]
+fn environments_are_found_anywhere_in_the_home() {
+    let fixture = home_with(
+        ".virtualenvs/x/pyvenv.cfg code/env/pyvenv.cfg code/env/lib/venv/pyvenv.cfg \
+         rust/Cargo.toml rust/target/env/pyvenv.cfg rust/target/package/Cargo.toml \
+         rust/target/package/target/a .local/share/pipx/venvs/tool/pyvenv.cfg \
+         .ssh/env/pyvenv.cfg Documents/env/pyvenv.cfg",
+    )
+    .file("srv/env/pyvenv.cfg", 1, days_ago(1));
+    let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
+    let findings = assess(&scan, &catalog, &OpenFiles::default());
+    use {Source::*, Verdict::*};
+    let expected = [
+        (".local/share/pipx", Keep, BuiltIn),
+        (".ssh", Protected, BuiltIn),
+        (".virtualenvs/x", Review, Build),
+        ("Documents", Protected, BuiltIn),
+        ("code/env", Review, Build),
+        ("rust/target", SafeIf, Build),
+    ];
+    let expected = expected.map(|(path, verdict, source)| (path.to_owned(), verdict, source));
+    assert_eq!(list(&scan, &findings), expected);
+}
+
+#[test]
+fn files_with_names_elsewhere_may_not_free_space() {
+    let fixture = home_with(
+        ".cache/uv/shared .cache/uv/alone .cache/uv/twice \
+         rust/Cargo.toml rust/target/deps/app .cache/pip/a .npm/_npx/mine/a .npm/_npx/b",
+    )
+    .hardlink("me/.local/share/uv/tools/x/shared", "me/.cache/uv/shared")
+    .hardlink("me/.cache/uv/again/twice", "me/.cache/uv/twice")
+    .hardlink("me/rust/target/app", "me/rust/target/deps/app")
+    // A name that is not in the scan.
+    .hardlink("me/.cache/pip/b", "me/.cache/pip/a");
+    let home = fixture.root().join("me");
+    fs::hard_link(home.join(".cache/pip/a"), fixture.outside().join("a")).unwrap();
+    // One name in a finding inside, which may stay when the outer one goes.
+    fs::hard_link(home.join(".npm/_npx/b"), home.join(".npm/_npx/mine/b")).unwrap();
+    let fixture = fixture
+        .file("me/Downloads/big.iso", LARGE_FILE, days_ago(1))
+        .hardlink("me/work/big.iso", "me/Downloads/big.iso");
+    let rules = rule("~/.npm/_npx/mine", "verdict = 'review'")
+        + &rule("~/Downloads/*.iso", "verdict = 'safe'");
+    let (scan, catalog) = (scan(&fixture), catalog(&fixture, &rules));
+    let findings = assess(&scan, &catalog, &OpenFiles::default());
+    list(&scan, &findings);
+    let file = disk(&home.join(".cache/uv/alone"));
+    for (path, shared) in [
+        (".cache/uv", file),
+        // It counts in the cache.
+        (".local/share/uv/tools", 0),
+        ("rust/target", 0),
+        (".cache/pip", file),
+        (".npm/_npx", file),
+        (".npm/_npx/mine", 0),
+        ("Downloads/big.iso", disk(&home.join("Downloads/big.iso"))),
+    ] {
+        let finding = find(&findings, home.join(path));
+        let most = finding.totals.disk;
+        assert_eq!(finding.freed(), most - shared..=most, "{path}");
+    }
+}
+
+#[test]
+fn a_size_is_incomplete_if_something_inside_could_not_be_read() {
+    let fixture = home_with(".cache/pip/a .cargo/registry/kept/a .claude/projects/x/a .ssh/a")
+        .unreadable_dir("me/.claude/projects/locked")
+        .unreadable_dir("me/.ssh/locked")
+        .unreadable_dir("me/work");
+    let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
+    let findings = assess(&scan, &catalog, &OpenFiles::default());
+    for (path, is_incomplete) in [
+        (".claude/projects", true),
+        (".claude", true),
+        (".ssh", true),
+        (".cache/pip", false),
+        (".cargo/registry", false),
+    ] {
+        let finding = find(&findings, fixture.root().join("me").join(path));
+        assert_eq!(finding.size_incomplete, is_incomplete, "{path}");
+    }
 }

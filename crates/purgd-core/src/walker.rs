@@ -23,9 +23,9 @@ pub use sensitive::user_homes;
 /// Files that take up at least this much are listed.
 pub const LARGE_FILE: u64 = 100_000_000;
 
-/// A folder with one of these is a project.
+/// A folder with one of these is a project, or a Python environment.
 const PROJECT_MARKERS: &str =
-    ".git Cargo.toml package.json pyproject.toml go.mod pom.xml build.gradle";
+    ".git Cargo.toml package.json pyproject.toml go.mod pom.xml build.gradle pyvenv.cfg";
 
 /// What to walk.
 pub struct Walk<'a> {
@@ -71,6 +71,7 @@ pub struct LargeFile {
     pub id: FileId,
     pub disk: u64,
     pub apparent: u64,
+    pub has_other_names: bool,
     pub modified: i64,
 }
 
@@ -103,6 +104,13 @@ pub struct Scan {
     pub unreadable: Vec<PathBuf>,
     /// The same inside sensitive folders, where paths are not listed.
     pub unreadable_sensitive: usize,
+    /// Folders where something could not be read, so that the size is too low. For a
+    /// sensitive folder this is about everything inside.
+    pub incomplete: HashSet<u32>,
+    /// Space taken up by files with several names, which is only free again once all
+    /// are gone. By the folder where they count, and the innermost folder that has all
+    /// their names. `None` if some were not found.
+    pub linked: HashMap<(u32, Option<u32>), u64>,
     /// The walk was stopped early, so sizes are too low.
     pub stopped: bool,
 }
@@ -125,11 +133,20 @@ struct State {
     /// Last in, first out, which keeps it short.
     queue: Vec<Job>,
     busy: usize,
-    /// The folder that each file with several names counts in, by device and
-    /// inode. Some systems have millions of these, so nothing else is kept.
-    links: HashMap<u64, HashMap<u64, u32>>,
+    /// Each file with several names, by device and inode. Some systems have millions
+    /// of these, so little is kept.
+    links: HashMap<u64, HashMap<u64, Link>>,
     totals: Totals,
     done: usize,
+}
+
+struct Link {
+    /// The folder that it counts in.
+    holder: u32,
+    /// The innermost folder that has all names so far.
+    around: Option<u32>,
+    /// Names that were not found yet.
+    missing: u32,
 }
 
 struct Walker<'a> {
@@ -145,7 +162,8 @@ struct Walker<'a> {
 struct Found {
     totals: Totals,
     folders: Vec<Job>,
-    links: Vec<(FileId, Totals)>,
+    /// With the number of names.
+    links: Vec<(FileId, Totals, u64)>,
     large_files: Vec<LargeFile>,
     markers: Vec<&'static str>,
     boundaries: Vec<PathBuf>,
@@ -160,6 +178,15 @@ impl Scan {
             Some(parent) => self.path(parent).join(&*folder.name),
             None => PathBuf::from(&folder.name),
         }
+    }
+
+    /// The innermost folder that both are in. Parents have the smaller index.
+    fn common(&self, mut a: Option<u32>, mut b: Option<u32>) -> Option<u32> {
+        while a != b {
+            let larger = if a > b { &mut a } else { &mut b };
+            *larger = self.folders[(*larger)? as usize].parent;
+        }
+        a
     }
 
     /// Adds every folder's totals to its parent's. Going backwards, a folder is
@@ -333,11 +360,12 @@ impl<'a> Walker<'a> {
                 id,
                 disk: totals.disk,
                 apparent: totals.apparent,
+                has_other_names: meta.nlink() > 1,
                 modified: totals.newest,
             });
         }
         if meta.nlink() > 1 {
-            found.links.push((id, totals));
+            found.links.push((id, totals, meta.nlink()));
         } else {
             found.totals.add(totals);
         }
@@ -356,6 +384,12 @@ impl Job {
     }
 }
 
+impl Link {
+    fn place(&self) -> (u32, Option<u32>) {
+        (self.holder, self.around.filter(|_| self.missing == 0))
+    }
+}
+
 impl State {
     fn merge(&mut self, job: Job, found: Found) {
         self.done += 1;
@@ -369,8 +403,11 @@ impl State {
                 self.add_folder(child, Some(job.folder));
             }
         }
-        for (id, totals) in found.links {
-            self.add_link(id, job.folder, totals);
+        for (id, totals, names) in found.links {
+            self.add_link(id, job.folder, totals, names);
+        }
+        if found.unreadable {
+            self.scan.incomplete.insert(job.folder);
         }
         if job.sensitive {
             self.scan.unreadable_sensitive += usize::from(found.unreadable);
@@ -407,21 +444,34 @@ impl State {
 
     /// A file with several names counts once, in the folder with the smallest path,
     /// so that every run gives the same sizes. If a smaller one turns up, it moves.
-    fn add_link(&mut self, (device, inode): FileId, folder: u32, totals: Totals) {
-        let holders = self.links.entry(device).or_default();
-        let holder = holders.entry(inode).or_insert_with(|| {
+    fn add_link(&mut self, (device, inode): FileId, folder: u32, totals: Totals, names: u64) {
+        let links = self.links.entry(device).or_default();
+        let is_new = !links.contains_key(&inode);
+        let link = links.entry(inode).or_insert(Link {
+            holder: folder,
+            around: Some(folder),
+            missing: names.try_into().unwrap_or(u32::MAX),
+        });
+        if is_new {
             self.totals.add(totals);
             self.scan.folders[folder as usize].totals.add(totals);
-            folder
-        });
+        } else {
+            let linked = self.scan.linked.entry(link.place()).or_default();
+            *linked = linked.saturating_sub(totals.disk);
+        }
         let newest = &mut self.scan.folders[folder as usize].totals.newest;
         *newest = totals.newest.max(*newest);
+        link.missing = link.missing.saturating_sub(1);
+        link.around = self.scan.common(link.around, Some(folder));
         let path = |folder| self.scan.path(folder);
-        if folder != *holder && path(folder) < path(*holder) {
+        if folder != link.holder && path(folder) < path(link.holder) {
             self.scan.folders[folder as usize].totals.add(totals);
-            self.scan.folders[*holder as usize].totals.remove(totals);
-            *holder = folder;
+            self.scan.folders[link.holder as usize]
+                .totals
+                .remove(totals);
+            link.holder = folder;
         }
+        *self.scan.linked.entry(link.place()).or_default() += totals.disk;
     }
 
     fn add_totals(&mut self, folder: u32, totals: Totals) {

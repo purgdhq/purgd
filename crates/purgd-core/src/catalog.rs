@@ -244,8 +244,9 @@ impl Catalog {
     }
 
     /// The entry for a path. `None` if it is unknown, and then it must never be
-    /// offered for cleaning. In this order: anything that protects it, the user's
-    /// rules, the built-in catalog. Of several, the one with the most names in its
+    /// offered for cleaning. In this order: what the user protects, what is built in
+    /// as protected, with its built-in exceptions, the user's rules, the built-in
+    /// catalog. Of several, the one with the most names in its
     /// path wins, then the most parts of names, the fewest `**`, and the first in the
     /// file.
     pub fn find(&self, path: &Path) -> Option<Match<'_>> {
@@ -270,10 +271,16 @@ impl Catalog {
             // Of equals, `min` picks the first.
             covering.min_by_key(|(entry, _)| Reverse(entry.path.precision()))
         };
-        let all = || self.rules.iter().chain(&self.built_in);
-        let built_in = best(&mut self.built_in.iter());
-        let found = best(&mut protected(all())).or_else(|| best(&mut self.rules.iter()));
-        let (entry, up) = found.or(built_in)?;
+        // Only an entry that is wholly inside a protected one can be an exception.
+        let guards: Vec<_> = protected(&self.built_in)
+            .filter(|e| e.path.covers(&at).is_some())
+            .collect();
+        let is_allowed = |e: &&Entry| guards.iter().all(|guard| e.path.is_inside(&guard.path));
+        let built_in = best(&mut self.built_in.iter().filter(is_allowed));
+        let built_in = built_in.or_else(|| best(&mut guards.iter().copied()));
+        let rule = best(&mut protected(&self.rules));
+        let rule = rule.or_else(|| best(&mut self.rules.iter().filter(|_| guards.is_empty())));
+        let (entry, up) = rule.or(built_in)?;
         let folder = path.ancestors().nth(up)?.to_owned();
 
         let at = Pattern::exactly(&folder);

@@ -155,6 +155,7 @@ fn prune_keeps_ten_finished_scans_and_gives_back_space() {
         id,
         disk: 1,
         apparent: 1,
+        has_other_names: false,
         modified: 1,
     });
     let large = size(&path);

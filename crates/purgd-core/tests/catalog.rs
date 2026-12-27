@@ -367,3 +367,45 @@ fn moved_folders_are_known_as_well() {
         assert!(catalog.find(&home().join("work/logs")).is_none(), "{line}");
     }
 }
+
+#[test]
+fn only_known_entries_are_exceptions_inside_protected_folders() {
+    const OLLAMA: &str = "/usr/share/ollama/.ollama/models";
+    let catalog = built_in(Family::Unknown);
+    for entry in tables("entry") {
+        let path = entry["path"].as_str().unwrap().replace('*', "x");
+        let is_kept = matches!(entry["verdict"].as_str(), Some("keep" | "protected"));
+        if is_kept || entry.contains_key("families") {
+            continue;
+        }
+        let around = Path::new(&path).parent().unwrap().to_str().unwrap();
+        let around = catalog.find(Path::new(&around.replace('~', "/home/me")));
+        let is_inside = around.is_some_and(|m| m.entry.verdict() == Verdict::Protected);
+        assert_eq!(is_inside, path == OLLAMA, "{path}");
+    }
+    assert_eq!(verdict(&catalog, &format!("{OLLAMA}/x")), Verdict::Review);
+    for path in [
+        "/usr/share/ollama/.ollama",
+        "/usr/share/ollama/.ollama/models2",
+        "/usr/bin",
+    ] {
+        assert_eq!(verdict(&catalog, path), Verdict::Protected, "{path}");
+    }
+    // Patterns that only happen to fit are not exceptions.
+    for path in [
+        "chromium/Cache",
+        "chromium/Service Worker/CacheStorage",
+        "opera/logs",
+    ] {
+        let path = format!("~/.config/{path}");
+        assert_eq!(verdict(&catalog, &path), Verdict::Protected, "{path}");
+    }
+    // What the user protects has no exceptions.
+    let home = Home::new("/usr/share/ollama".into());
+    let mut catalog = Catalog::new(&home, Family::Unknown);
+    let fixture = Fixture::new();
+    let rules = fixture.root().join("rules.toml");
+    fs::write(&rules, rule("~/.ollama", "protect = true")).unwrap();
+    catalog.load_rules(&rules);
+    assert_eq!(verdict(&catalog, OLLAMA), Verdict::Protected);
+}

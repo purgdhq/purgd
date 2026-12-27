@@ -32,7 +32,7 @@ jobs:
       matrix:
         include:
           - image: fedora:latest
-            setup: dnf install -y gcc git
+            setup: dnf install -y gcc git util-linux shadow-utils
           - image: archlinux:latest
             setup: pacman -Syu --noconfirm gcc git
           - image: debian:stable

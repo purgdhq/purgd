@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
 pub use distro::{Distro, Family};
-pub(crate) use mounts::mount_holding;
 pub use mounts::{Mount, MountKind, current_mounts, parse_mounts};
+pub(crate) use mounts::{mount_holding, other_places};
+pub(crate) use open_files::id_of;
 pub use open_files::{DeletedFile, FileId, OpenFiles};
 
 #[derive(Debug)]

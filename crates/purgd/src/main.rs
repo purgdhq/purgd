@@ -1,4 +1,5 @@
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -74,8 +75,8 @@ fn debug_platform() -> Result<(), PlatformError> {
         open.deleted.len() - sizes.len()
     );
     println!(
-        "  {} programs read, {} not readable, {} in another mount namespace not identified",
-        open.read, open.unreadable, open.other_namespace
+        "  {} programs read in full, {} not",
+        open.read, open.incomplete
     );
     Ok(())
 }
@@ -84,11 +85,15 @@ fn debug_walk(path: Option<PathBuf>) -> Result<(), PlatformError> {
     let mounts = current_mounts()?;
     let roots = match path {
         Some(path) => vec![path.canonicalize().unwrap_or(path)],
-        None => mounts
-            .iter()
-            .filter(|m| m.kind == MountKind::Root && m.duplicate_of.is_none())
-            .map(|m| m.mount_point.clone())
-            .collect(),
+        // A set, as mounts can be stacked on one mount point.
+        None => BTreeSet::from_iter(
+            mounts
+                .iter()
+                .filter(|m| m.kind == MountKind::Root && m.duplicate_of.is_none())
+                .map(|m| m.mount_point.clone()),
+        )
+        .into_iter()
+        .collect(),
     };
     let start = Instant::now();
     let scan = Walk {
@@ -134,6 +139,10 @@ fn debug_walk(path: Option<PathBuf>) -> Result<(), PlatformError> {
     println!("\nNot entered:");
     for boundary in &scan.boundaries {
         println!("  {}", boundary.display());
+    }
+    println!("\nBtrfs subvolumes that are not mounted, so not counted:");
+    for subvolume in &scan.subvolumes {
+        println!("  {}", subvolume.display());
     }
     Ok(())
 }

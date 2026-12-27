@@ -24,10 +24,8 @@ pub struct OpenFiles {
     /// Programs that were read in full.
     pub read: usize,
     /// Programs that were not read in full, usually because they belong to
-    /// another user.
-    pub unreadable: usize,
-    /// The same, for programs that see other mounts, as in a container.
-    pub other_namespace: usize,
+    /// another user or run in a container.
+    pub incomplete: usize,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -64,7 +62,7 @@ impl OpenFiles {
             source,
         };
         let own_namespace = fs::read_link(proc.join("self/ns/mnt")).map_err(error)?;
-        let own_mounts = parse_mounts(&read_file(&proc.join("self/mountinfo"))?, b"")?;
+        let own_mounts = parse_mounts(&read_file(&proc.join("self/mountinfo"))?)?;
         let mut found = Self::default();
         for entry in fs::read_dir(proc).map_err(error)? {
             let entry = entry.map_err(error)?;
@@ -72,16 +70,13 @@ impl OpenFiles {
                 continue;
             }
             let dir = entry.path();
-            let mut same = true;
             let result = fs::read_link(dir.join("ns/mnt")).and_then(|namespace| {
-                same = namespace == own_namespace;
-                found.read_program(&dir, same, &own_mounts)
+                found.read_program(&dir, namespace == own_namespace, &own_mounts)
             });
             match result {
                 Ok(()) => found.read += 1,
                 Err(e) if is_gone(&e) || !dir.exists() => {}
-                Err(_) if same => found.unreadable += 1,
-                Err(_) => found.other_namespace += 1,
+                Err(_) => found.incomplete += 1,
             }
         }
         Ok(found)
@@ -195,7 +190,7 @@ impl Program<'_> {
 fn mounts_of(dir: &Path) -> Vec<Mount> {
     let sees_all = fs::read_link(dir.join("root")).is_ok_and(|root| root == Path::new("/"));
     let text = fs::read(dir.join("mountinfo")).ok().filter(|_| sees_all);
-    text.and_then(|text| parse_mounts(&text, b"").ok())
+    text.and_then(|text| parse_mounts(&text).ok())
         .unwrap_or_default()
 }
 
@@ -219,7 +214,7 @@ fn parse_map_line(line: &[u8]) -> Option<MappedFile> {
     Some(((number(major)?, number(minor)?), inode, path.into()))
 }
 
-fn id_of(meta: &Metadata) -> FileId {
+pub(crate) fn id_of(meta: &Metadata) -> FileId {
     (meta.dev(), meta.ino())
 }
 

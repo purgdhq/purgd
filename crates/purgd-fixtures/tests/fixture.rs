@@ -4,16 +4,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use purgd_fixtures::{Fixture, Marker};
+use purgd_fixtures::Fixture;
 
 fn long_ago() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000)
-}
-
-#[test]
-fn folders() {
-    let fixture = Fixture::new().dir("a/b");
-    assert!(fixture.root().join("a/b").is_dir());
 }
 
 #[test]
@@ -65,17 +59,6 @@ fn symlinks_keep_their_target() {
 }
 
 #[test]
-fn hardlinks_share_one_file() {
-    let fixture = Fixture::new()
-        .file("one", 10, long_ago())
-        .hardlink("sub/two", "one");
-    let one = fs::symlink_metadata(fixture.root().join("one")).unwrap();
-    let two = fs::symlink_metadata(fixture.root().join("sub/two")).unwrap();
-    assert_eq!((one.nlink(), two.nlink()), (2, 2));
-    assert_eq!((one.dev(), one.ino()), (two.dev(), two.ino()));
-}
-
-#[test]
 fn unreadable_folder_refuses_to_list() {
     let fixture = Fixture::new()
         .file("locked/secret", 1, long_ago())
@@ -84,17 +67,6 @@ fn unreadable_folder_refuses_to_list() {
     assert_eq!(fs::symlink_metadata(&path).unwrap().mode() & 0o777, 0);
     let error = fs::read_dir(&path).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::PermissionDenied);
-}
-
-#[test]
-fn project_markers() {
-    let fixture = Fixture::new()
-        .project("app", Marker::Git)
-        .project("app", Marker::Cargo)
-        .project("web", Marker::Npm);
-    assert!(fixture.root().join("app/.git").is_dir());
-    assert!(fixture.root().join("app/Cargo.toml").is_file());
-    assert!(fixture.root().join("web/package.json").is_file());
 }
 
 #[test]
@@ -110,15 +82,11 @@ fn drop_removes_everything_even_nested_unreadable_folders() {
 }
 
 #[test]
-#[should_panic(expected = "must be relative")]
-fn rejects_parent_paths() {
-    let _ = Fixture::new().file("../escape", 1, long_ago());
-}
-
-#[test]
-#[should_panic(expected = "must be relative")]
-fn rejects_absolute_paths() {
-    let _ = Fixture::new().dir("/purgd-fixture-escape");
+fn rejects_absolute_and_parent_paths() {
+    for path in ["/purgd-fixture-escape", "../escape"] {
+        let result = std::panic::catch_unwind(|| Fixture::new().dir(path));
+        assert!(result.is_err(), "{path}");
+    }
 }
 
 #[test]

@@ -1,5 +1,0 @@
-NAME="Pop!_OS"
-ID=pop
-ID_LIKE="ubuntu debian"
-PRETTY_NAME="Pop!_OS 22.04 LTS"
-VERSION_ID="22.04"

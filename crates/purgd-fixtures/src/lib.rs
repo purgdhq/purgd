@@ -1,15 +1,15 @@
 //! Fake folder trees for tests, built in a temp dir and removed on drop.
 //!
 //! ```
-//! use purgd_fixtures::{Fixture, Marker};
+//! use purgd_fixtures::Fixture;
 //! use std::time::{Duration, SystemTime};
 //!
 //! let last_month = SystemTime::now() - Duration::from_secs(30 * 24 * 60 * 60);
 //! let fixture = Fixture::new()
-//!     .project("app", Marker::Cargo)
+//!     .dir("app/.git")
 //!     .file("app/target/debug/app", 4096, last_month)
 //!     .symlink("latest", "app/target/debug/app");
-//! assert!(fixture.root().join("app/Cargo.toml").is_file());
+//! assert!(fixture.root().join("app/.git").is_dir());
 //! ```
 //!
 //! Paths are relative to [`Fixture::root`] and missing parent folders are
@@ -17,23 +17,12 @@
 //! that go through a symlink, so a fixture can never write outside its temp dir.
 
 use std::fs::{self, File, Permissions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use tempfile::TempDir;
-
-/// What makes a folder look like a project.
-#[derive(Clone, Copy, Debug)]
-pub enum Marker {
-    /// An empty `.git/` folder.
-    Git,
-    /// A `Cargo.toml` file.
-    Cargo,
-    /// A `package.json` file.
-    Npm,
-}
 
 pub struct Fixture {
     temp: TempDir,
@@ -122,20 +111,6 @@ impl Fixture {
             fs::read_dir(&full).is_err(),
             "{path} is still readable: run the tests as a normal user, not as root"
         );
-        self
-    }
-
-    /// Makes `path` look like a project folder.
-    pub fn project(self, path: &str, marker: Marker) -> Self {
-        let (name, content) = match marker {
-            Marker::Git => return self.dir(&format!("{path}/.git")),
-            Marker::Cargo => ("Cargo.toml", "[package]\nname = \"fixture\"\n"),
-            Marker::Npm => ("package.json", "{\"name\": \"fixture\"}\n"),
-        };
-        let path = format!("{path}/{name}");
-        self.create(&path)
-            .write_all(content.as_bytes())
-            .unwrap_or_else(|e| panic!("write {path}: {e}"));
         self
     }
 

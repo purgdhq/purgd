@@ -3,13 +3,14 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{FileId, id_of};
-use crate::platform::{Mount, MountKind, mount_holding};
+use crate::platform::{FileId, Mount, MountKind, id_of, mount_holding};
 
 /// Names of folders with keys, passwords and browser profiles.
 const SENSITIVE: &str = ".ssh .gnupg .password-store keyrings kwalletd .mozilla .thunderbird \
-    .zen zen .librewolf librewolf google-chrome chromium BraveSoftware microsoft-edge vivaldi \
-    opera net.imput.helium";
+    .zen zen .librewolf librewolf .waterfox .floorp epiphany google-chrome google-chrome-beta \
+    google-chrome-unstable chromium BraveSoftware microsoft-edge microsoft-edge-beta \
+    microsoft-edge-dev vivaldi vivaldi-snapshot opera opera-beta opera-developer \
+    net.imput.helium";
 
 /// The home folders on this machine: those in `/etc/passwd`, every folder in
 /// `/home`, which can have users that passwd doesn't list, and `/root`.

@@ -14,11 +14,7 @@ pub enum Family {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Distro {
-    pub id: String,
-    pub id_like: Vec<String>,
     pub pretty_name: String,
-    /// Rolling distros often have none.
-    pub version_id: Option<String>,
     pub family: Family,
 }
 
@@ -38,22 +34,19 @@ impl Distro {
 
     /// Lines that don't follow the os-release format are ignored.
     pub fn parse(text: &str) -> Self {
-        let values: BTreeMap<&str, String> = text
+        let values: BTreeMap<&str, &str> = text
             .lines()
             .filter_map(|line| line.trim().split_once('='))
-            .filter_map(|(key, value)| Some((key, unquote(value)?)))
+            .map(|(key, value)| (key, value.trim_matches(['"', '\''])))
             .collect();
-        let get = |key| values.get(key).filter(|value| !value.is_empty()).cloned();
-        // Defaults from the os-release spec.
-        let id = get("ID").unwrap_or_else(|| "linux".to_owned());
-        let id_like = get("ID_LIKE").unwrap_or_default();
-        let mut ids = std::iter::once(&*id).chain(id_like.split_whitespace());
+        let get = |key| values.get(key).copied().filter(|value| !value.is_empty());
+        let mut ids = get("ID")
+            .into_iter()
+            .chain(get("ID_LIKE").unwrap_or_default().split_whitespace());
         Self {
             family: ids.find_map(family_of).unwrap_or(Family::Unknown),
-            id_like: id_like.split_whitespace().map(str::to_owned).collect(),
-            pretty_name: get("PRETTY_NAME").unwrap_or_else(|| "Linux".to_owned()),
-            version_id: get("VERSION_ID"),
-            id,
+            // The default from the os-release spec.
+            pretty_name: get("PRETTY_NAME").unwrap_or("Linux").to_owned(),
         }
     }
 }
@@ -65,29 +58,4 @@ fn family_of(id: &str) -> Option<Family> {
         "arch" => Some(Family::Pacman),
         _ => None,
     }
-}
-
-/// Reads a value the way a shell would, without expanding variables.
-/// `None` if a quote is never closed.
-fn unquote(value: &str) -> Option<String> {
-    let mut result = String::new();
-    let mut quote = None;
-    let mut chars = value.chars();
-    while let Some(c) = chars.next() {
-        match (quote, c) {
-            (None, '"' | '\'') => quote = Some(c),
-            (Some(open), _) if c == open => quote = None,
-            (None, _) if c.is_whitespace() => break,
-            (None, '\\') => result.push(chars.next()?),
-            (Some('"'), '\\') => {
-                let next = chars.next()?;
-                if !matches!(next, '"' | '\\' | '$' | '`') {
-                    result.push('\\');
-                }
-                result.push(next);
-            }
-            _ => result.push(c),
-        }
-    }
-    quote.is_none().then_some(result)
 }

@@ -10,12 +10,12 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::thread;
 
-use crate::platform::Mount;
+use crate::platform::{FileId, Mount, id_of, other_places};
 use sensitive::Sensitive;
 pub use sensitive::user_homes;
 
@@ -26,18 +26,10 @@ pub const LARGE_FILE: u64 = 100_000_000;
 const PROJECT_MARKERS: &str =
     ".git Cargo.toml package.json pyproject.toml go.mod pom.xml build.gradle";
 
-/// Device and inode.
-type FileId = (u64, u64);
-
-fn id_of(meta: &Metadata) -> FileId {
-    (meta.dev(), meta.ino())
-}
-
 /// What to walk.
 pub struct Walk<'a> {
     pub roots: &'a [PathBuf],
-    /// All mounts. Duplicates, such as bind mounts, are not entered even when they
-    /// are on the same device; other devices are noticed during the walk.
+    /// All mounts. A mount point is only entered if it is one of the roots.
     pub mounts: &'a [Mount],
     /// Home folders. Sensitive folders inside them are only sized.
     pub homes: &'a [PathBuf],
@@ -72,6 +64,7 @@ pub struct Folder {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LargeFile {
     pub path: PathBuf,
+    pub id: FileId,
     pub disk: u64,
     pub modified: i64,
 }
@@ -88,10 +81,15 @@ pub struct Scan {
     /// Every folder, parents before what is inside them. Nothing inside a
     /// sensitive folder is listed, here or below.
     pub folders: Vec<Folder>,
+    /// By path. A file with several names is listed once.
     pub large_files: Vec<LargeFile>,
     pub projects: Vec<Project>,
-    /// Mount points that were not entered.
+    /// Mount points that were not entered, and other places with the same files as
+    /// a root.
     pub boundaries: Vec<PathBuf>,
+    /// Btrfs subvolumes that are not mounted. Not entered either, so their files
+    /// are not in any size here.
+    pub subvolumes: Vec<PathBuf>,
     /// Folders that could not be read, or only in part.
     pub unreadable: Vec<PathBuf>,
     /// The same inside sensitive folders, where paths are not listed.
@@ -121,14 +119,13 @@ struct State {
     /// The folder that each file with several names counts in, by device and
     /// inode. Some systems have millions of these, so nothing else is kept.
     links: HashMap<u64, HashMap<u64, u32>>,
-    large_links: HashMap<FileId, LargeFile>,
     totals: Totals,
     done: usize,
 }
 
 struct Walker<'a> {
     walk: &'a Walk<'a>,
-    boundaries: HashSet<&'a Path>,
+    boundaries: HashSet<PathBuf>,
     sensitive: Sensitive,
     state: Mutex<State>,
     changed: Condvar,
@@ -140,10 +137,10 @@ struct Found {
     totals: Totals,
     folders: Vec<Job>,
     links: Vec<(FileId, Totals)>,
-    large_links: Vec<(FileId, LargeFile)>,
     large_files: Vec<LargeFile>,
     markers: Vec<&'static str>,
     boundaries: Vec<PathBuf>,
+    subvolumes: Vec<PathBuf>,
     unreadable: bool,
 }
 
@@ -204,8 +201,9 @@ impl Walk<'_> {
         });
         let mut state = walker.state.into_inner().unwrap();
         state.scan.stopped = self.stop.load(Ordering::Relaxed);
-        let large_links = state.large_links.into_values();
-        state.scan.large_files.extend(large_links);
+        let mut seen = HashSet::new();
+        state.scan.large_files.sort();
+        state.scan.large_files.retain(|file| seen.insert(file.id));
         state.scan.add_up();
         state.scan
     }
@@ -213,12 +211,13 @@ impl Walk<'_> {
 
 impl<'a> Walker<'a> {
     fn new(walk: &'a Walk) -> Self {
-        let duplicates = walk.mounts.iter().filter(|m| m.duplicate_of.is_some());
+        let mounted = walk.mounts.iter().map(|mount| &mount.mount_point);
+        let mut boundaries = HashSet::from_iter(other_places(walk.mounts, walk.roots));
         // A root inside another root is walked on its own.
-        let boundaries = walk.roots.iter().chain(duplicates.map(|m| &m.mount_point));
+        boundaries.extend(walk.roots.iter().chain(mounted).cloned());
         Self {
             walk,
-            boundaries: boundaries.map(PathBuf::as_path).collect(),
+            boundaries,
             sensitive: Sensitive::new(walk.homes, walk.mounts),
             state: Mutex::default(),
             changed: Condvar::new(),
@@ -300,26 +299,28 @@ impl<'a> Walker<'a> {
         }
         if meta.is_dir() {
             let path = job.path.join(name);
-            if meta.dev() != job.id.0 || self.boundaries.contains(&*path) {
+            if self.boundaries.contains(&path) {
                 found.boundaries.push(path);
+            } else if meta.dev() != job.id.0 {
+                found.subvolumes.push(path);
             } else {
                 let sensitive = job.sensitive || self.sensitive.matches(&path, id, job.id);
                 found.folders.push(Job::new(path, meta, sensitive));
             }
             return;
         }
-        let is_large = totals.disk >= LARGE_FILE && !job.sensitive;
-        let large = is_large.then(|| LargeFile {
-            path: job.path.join(name),
-            disk: totals.disk,
-            modified: totals.newest,
-        });
+        if totals.disk >= LARGE_FILE && !job.sensitive {
+            found.large_files.push(LargeFile {
+                path: job.path.join(name),
+                id,
+                disk: totals.disk,
+                modified: totals.newest,
+            });
+        }
         if meta.nlink() > 1 {
             found.links.push((id, totals));
-            found.large_links.extend(large.map(|large| (id, large)));
         } else {
             found.totals.add(totals);
-            found.large_files.extend(large);
         }
     }
 }
@@ -352,17 +353,13 @@ impl State {
         for (id, totals) in found.links {
             self.add_link(id, job.folder, totals);
         }
-        for (id, large) in found.large_links {
-            let other = self.large_links.remove(&id);
-            let smallest = other.into_iter().chain([large]).min();
-            self.large_links.extend(smallest.map(|large| (id, large)));
-        }
         if job.sensitive {
             self.scan.unreadable_sensitive += usize::from(found.unreadable);
             return;
         }
         self.scan.large_files.extend(found.large_files);
         self.scan.boundaries.extend(found.boundaries);
+        self.scan.subvolumes.extend(found.subvolumes);
         if !found.markers.is_empty() {
             self.scan.projects.push(Project {
                 folder: job.folder,

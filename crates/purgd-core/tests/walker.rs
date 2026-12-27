@@ -6,9 +6,9 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use purgd_core::platform::{Mount, parse_mounts};
+use purgd_core::platform::{Mount, current_mounts, parse_mounts};
 use purgd_core::walker::{Folder, LARGE_FILE, Scan, Walk};
-use purgd_fixtures::{Fixture, Marker};
+use purgd_fixtures::Fixture;
 
 fn walk(roots: &[PathBuf], homes: &[PathBuf], mounts: &[Mount]) -> Scan {
     let scan = Walk {
@@ -125,24 +125,16 @@ fn hardlinks_count_once_in_the_smallest_path() {
 fn a_million_hardlinked_files_fit_in_150_mb() {
     let fixture = Fixture::new();
     let root = fixture.root();
-    let create = |range: std::ops::Range<u32>| {
-        for folder in range {
-            let [a, b] = ["a", "b"].map(|side| root.join(side).join(folder.to_string()));
-            fs::create_dir_all(&a).unwrap();
-            fs::create_dir_all(&b).unwrap();
-            for file in 0..1000 {
-                let name = file.to_string();
-                fs::File::create(a.join(&name)).unwrap();
-                fs::hard_link(a.join(&name), b.join(&name)).unwrap();
-            }
+    for folder in 0..1000 {
+        let [a, b] = ["a", "b"].map(|side| root.join(side).join(folder.to_string()));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        for file in 0..1000 {
+            let name = file.to_string();
+            fs::File::create(a.join(&name)).unwrap();
+            fs::hard_link(a.join(&name), b.join(&name)).unwrap();
         }
-    };
-    std::thread::scope(|scope| {
-        for part in 0..10 {
-            let create = &create;
-            scope.spawn(move || create(part * 100..(part + 1) * 100));
-        }
-    });
+    }
     let start = Instant::now();
     let scan = walk_root(&fixture);
     let time = start.elapsed();
@@ -206,7 +198,7 @@ fn sensitive_folders_are_sized_and_nothing_inside_is_listed() {
     let fixture = Fixture::new()
         .file("home/me/.ssh/keys/id", 5000, at(1))
         .file("home/me/.ssh/large", LARGE_FILE, at(1))
-        .project("home/me/.ssh/repo", Marker::Git)
+        .dir("home/me/.ssh/repo/.git")
         .dir("home/me/.ssh/locked")
         .unreadable_dir("home/me/.ssh/locked")
         // Settings that are a symlink count under their own name.
@@ -280,12 +272,9 @@ fn sensitive_folders_are_sized_and_nothing_inside_is_listed() {
         "1 0 0:50 / {} rw - nfs4 nas:/ rw\n",
         root.join("disk").display()
     );
-    let mounts = parse_mounts(mounts.as_bytes(), b"").unwrap();
-    let scan = walk(
-        std::slice::from_ref(&root),
-        &[root.join("home/me")],
-        &mounts,
-    );
+    let mounts = parse_mounts(mounts.as_bytes()).unwrap();
+    let roots = [root.clone(), root.join("disk")];
+    let scan = walk(&roots, &[root.join("home/me")], &mounts);
     assert!(!folder(&scan, &root.join("disk/profiles/thunderbird")).sensitive);
     assert!(folder(&scan, &ssh).sensitive);
 
@@ -300,9 +289,9 @@ fn large_files_and_projects() {
     let fixture = Fixture::new()
         .file("app/large", LARGE_FILE, at(1_000))
         .sparse_file("app/sparse", LARGE_FILE, at(1))
-        .project("app", Marker::Git)
-        .project("app", Marker::Cargo)
-        .project("app/web", Marker::Npm);
+        .dir("app/.git")
+        .file("app/Cargo.toml", 1, at(1))
+        .file("app/web/package.json", 1, at(1));
     let root = fixture.root();
     let scan = walk_root(&fixture);
     let [large] = &scan.large_files[..] else {
@@ -333,13 +322,47 @@ fn bind_mounts_and_nested_roots_are_not_entered() {
         "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 1 8:1 /x {} rw - ext4 /dev/sda1 rw\n",
         bound.display()
     );
-    let scan = walk(&roots, &[], &parse_mounts(mounts.as_bytes(), b"").unwrap());
+    let scan = walk(&roots, &[], &parse_mounts(mounts.as_bytes()).unwrap());
     assert_eq!(scan.folders.len(), 2);
     assert_eq!(folder(&scan, &home).totals.files, 1);
     assert_eq!(scan.folders[0].totals.disk, disk(&root));
     let mut boundaries = scan.boundaries;
     boundaries.sort();
     assert_eq!(boundaries, [bound, home]);
+}
+
+/// As on ostree, where `/var` is a folder of the disk at `/sysroot`.
+#[test]
+fn files_visible_at_two_roots_count_once() {
+    let fixture = Fixture::new()
+        .file("sysroot/ostree/var/file", 5000, at(1))
+        .file("var/file", 5000, at(1))
+        .file("sysroot/covered/data/file", 5000, at(1));
+    let root = fixture.root();
+    let path = |name: &str| root.join(name);
+    let mounts = format!(
+        "1 0 8:1 / {} rw - ext4 /dev/sda1 rw\n\
+         2 0 8:1 /ostree/var {} rw - ext4 /dev/sda1 rw\n\
+         3 0 8:1 /covered/data {} rw - ext4 /dev/sda1 rw\n\
+         4 1 8:2 / {} rw - ext4 /dev/sda2 rw\n",
+        path("sysroot").display(),
+        path("var").display(),
+        path("data").display(),
+        path("sysroot/covered").display()
+    );
+    let mounts = parse_mounts(mounts.as_bytes()).unwrap();
+    // Another disk covers `/sysroot/covered`, so its `data` is not the one at `/data`.
+    let roots = ["sysroot", "var", "data", "sysroot/covered"].map(path);
+    let scan = walk(&roots[..], &[], &mounts);
+    let mut boundaries = scan.boundaries.clone();
+    boundaries.sort();
+    assert_eq!(
+        boundaries,
+        [path("sysroot/covered"), path("sysroot/ostree/var")]
+    );
+    assert_eq!(folder(&scan, &path("sysroot")).totals.files, 0);
+    assert_eq!(folder(&scan, &path("var")).totals.files, 1);
+    assert_eq!(folder(&scan, &path("sysroot/covered/data")).totals.files, 1);
 }
 
 #[test]
@@ -368,9 +391,12 @@ fn stop_flag_ends_the_walk() {
 /// Every Linux system has other filesystems mounted inside `/dev`.
 #[test]
 fn mounts_in_dev_are_boundaries() {
-    let scan = walk(&["/dev".into()], &[], &[]);
+    let scan = walk(&["/dev".into()], &[], &current_mounts().unwrap());
+    // A btrfs subvolume is also another device, but not a mount point.
+    let unknown = walk(&["/dev".into()], &[], &[]);
     for mount in ["/dev/pts", "/dev/shm"].map(Path::new) {
         assert!(scan.boundaries.iter().any(|b| b == mount), "{mount:?}");
+        assert!(unknown.subvolumes.iter().any(|s| s == mount), "{mount:?}");
         assert!(paths(&scan).iter().all(|path| !path.starts_with(mount)));
     }
 }
@@ -395,7 +421,8 @@ fn nested_mounts_are_boundaries() {
         assert!(command.status().unwrap().success());
         fs::write(mount.join("inside"), [0; 5000]).unwrap();
     }
-    let scan = walk(std::slice::from_ref(&root), &[root.join("home")], &[]);
+    let all = current_mounts().unwrap();
+    let scan = walk(std::slice::from_ref(&root), &[root.join("home")], &all);
     // The one inside a sensitive folder is not entered either, and not listed.
     assert_eq!(scan.boundaries, [root.join("a/mount")]);
     let listed = ["", "a", "home", "home/.ssh"].map(|path| root.join(path));

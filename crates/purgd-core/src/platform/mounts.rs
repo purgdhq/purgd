@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,7 @@ pub struct Mount {
     pub id: u64,
     pub mount_point: PathBuf,
     pub fs_type: String,
+    /// The disk, or for zfs its pool: `tank` for `tank/home`.
     pub source: String,
     /// Major and minor number. On btrfs this is not the device number that
     /// `stat` reports for files.
@@ -37,19 +39,12 @@ pub struct Mount {
 }
 
 pub fn current_mounts() -> Result<Vec<Mount>, PlatformError> {
-    let mountinfo = read_file(Path::new("/proc/self/mountinfo"))?;
-    let fstab = Path::new("/etc/fstab");
-    let fstab = if fstab.exists() {
-        read_file(fstab)?
-    } else {
-        Vec::new()
-    };
-    parse_mounts(&mountinfo, &fstab)
+    parse_mounts(&read_file(Path::new("/proc/self/mountinfo"))?)
 }
 
-/// Parses the formats of `/proc/self/mountinfo` and `/etc/fstab`. Takes bytes
-/// because mount points don't have to be UTF-8.
-pub fn parse_mounts(mountinfo: &[u8], fstab: &[u8]) -> Result<Vec<Mount>, PlatformError> {
+/// Parses the format of `/proc/self/mountinfo`. Takes bytes because mount points
+/// don't have to be UTF-8.
+pub fn parse_mounts(mountinfo: &[u8]) -> Result<Vec<Mount>, PlatformError> {
     let mut mounts = mountinfo
         .split(|&b| b == b'\n')
         .filter(|line| !line.is_empty())
@@ -59,7 +54,7 @@ pub fn parse_mounts(mountinfo: &[u8], fstab: &[u8]) -> Result<Vec<Mount>, Platfo
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    mark_roots(&mut mounts, &startup_mount_points(fstab));
+    mark_roots(&mut mounts);
     mark_duplicates(&mut mounts);
     Ok(mounts)
 }
@@ -74,12 +69,16 @@ fn parse_line(line: &[u8]) -> Option<Mount> {
     let mount_point = path(fields.next()?);
     fields.find(|field| *field == b"-")?;
     let fs_type = text(fields.next()?);
+    let mut source = text(fields.next()?);
+    if fs_type == "zfs" {
+        source.truncate(source.find('/').unwrap_or(source.len()));
+    }
     Some(Mount {
         id,
         kind: classify(&mount_point, &fs_type),
         mount_point,
         fs_type,
-        source: text(fields.next()?),
+        source,
         device,
         root,
         subvolume: fields
@@ -113,9 +112,9 @@ pub(super) fn unescape(field: &[u8]) -> Vec<u8> {
 }
 
 /// The type decides before the place, so an NFS share under `/run` is still
-/// Network. Unknown types are Virtual: better skipped than scanned by mistake.
+/// Network. So is autofs, as looking inside can mount a share. Unknown types are Virtual: better skipped than scanned by mistake.
 fn classify(mount_point: &Path, fs_type: &str) -> MountKind {
-    const NETWORK: &str = "nfs nfs4 cifs smb3 smbfs afs ceph 9p glusterfs lustre fuse.sshfs \
+    const NETWORK: &str = "autofs nfs nfs4 cifs smb3 smbfs afs ceph 9p glusterfs lustre fuse.sshfs \
         fuse.rclone fuse.s3fs fuse.gcsfuse fuse.davfs fuse.davfs2 fuse.curlftpfs \
         fuse.glusterfs fuse.ceph fuse.ceph-fuse fuse.gvfsd-fuse";
     const LOCAL_DISK: &str = "ext2 ext3 ext4 xfs btrfs bcachefs f2fs zfs jfs nilfs2 reiserfs \
@@ -138,54 +137,26 @@ fn classify(mount_point: &Path, fs_type: &str) -> MountKind {
     }
 }
 
-/// The mount points in fstab that are mounted at startup.
-fn startup_mount_points(fstab: &[u8]) -> Vec<PathBuf> {
-    let lines = fstab.split(|&b| b == b'\n').filter_map(|line| {
-        let mut fields = line
-            .split(u8::is_ascii_whitespace)
-            .filter(|f| !f.is_empty());
-        let is_comment = fields.next()?.starts_with(b"#");
-        let mount_point = path(fields.next()?);
-        let mut options = fields.nth(1)?.split(|&b| b == b',');
-        (!is_comment && !options.any(|o| o == b"noauto")).then_some(mount_point)
-    });
-    lines.collect()
-}
-
-/// Where systemd can mount parts of the system without listing them in fstab.
 const SYSTEM_MOUNT_POINTS: &str = "/home /var /srv /opt /usr /boot /boot/efi /efi";
 
-/// The system is `/`, whatever its type, the local disks mounted at startup or at
-/// a system mount point, and everything else from the same sources, such as other
-/// btrfs subvolumes.
-fn mark_roots(mounts: &mut [Mount], startup: &[PathBuf]) {
+/// The system is `/`, whatever its type, the local disks at a system mount point,
+/// and everything else from the same sources, such as other btrfs subvolumes.
+fn mark_roots(mounts: &mut [Mount]) {
     let is_top = |m: &Mount| m.mount_point == Path::new("/");
     let is_system = |m: &Mount| {
         let mut points = SYSTEM_MOUNT_POINTS.split(' ').map(Path::new);
-        startup.contains(&m.mount_point) || points.any(|point| point == m.mount_point)
+        points.any(|point| point == m.mount_point)
     };
     let is_disk = |m: &Mount| m.kind == MountKind::External;
-    let sources: Vec<String> = mounts
+    let system = mounts
         .iter()
-        .filter(|m| is_top(m) || is_disk(m) && is_system(m))
-        .map(source_disk)
-        .collect();
+        .filter(|m| is_top(m) || is_disk(m) && is_system(m));
+    let sources: Vec<_> = system.map(|m| m.source.clone()).collect();
     for mount in mounts {
-        if is_top(mount) || is_disk(mount) && sources.contains(&source_disk(mount)) {
+        if is_top(mount) || is_disk(mount) && sources.contains(&mount.source) {
             mount.kind = MountKind::Root;
         }
     }
-}
-
-/// The source, or for zfs its pool: `tank` in `tank/home`.
-fn source_disk(mount: &Mount) -> String {
-    let parts = if mount.fs_type == "zfs" { 2 } else { 1 };
-    mount
-        .source
-        .splitn(parts, '/')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
 }
 
 /// The mount that `path` is on.
@@ -200,13 +171,14 @@ pub(crate) fn mount_holding<'a>(mounts: &'a [Mount], path: &Path) -> Option<&'a 
 /// a bind mount of a folder inside another mount. Separate btrfs subvolumes are
 /// not duplicates, even when one's path is inside the other's.
 fn mark_duplicates(mounts: &mut [Mount]) {
-    // Ties, such as two mounts stacked on one mount point, keep the first.
-    let rank = |mounts: &[Mount], i: usize| (mounts[i].mount_point.as_os_str().len(), i);
+    // Of mounts stacked on one mount point, only the last is visible.
+    let rank = |mounts: &[Mount], i: usize| (mounts[i].mount_point.as_os_str().len(), Reverse(i));
     for i in 0..mounts.len() {
         let mount = &mounts[i];
         let original = (0..mounts.len())
             .filter(|&j| {
-                mounts[j].device == mount.device
+                mounts[j].kind == mount.kind
+                    && mounts[j].device == mount.device
                     && mount.root.starts_with(&mounts[j].root)
                     && mounts[j].subvolume == mount.subvolume
                     && rank(mounts, j) < rank(mounts, i)
@@ -214,4 +186,26 @@ fn mark_duplicates(mounts: &mut [Mount]) {
             .min_by_key(|&j| rank(mounts, j));
         mounts[i].duplicate_of = original.map(|j| mounts[j].mount_point.clone());
     }
+}
+
+/// Other places where the files of these mount points are visible: inside a mount
+/// of a folder around them. For example, `/sysroot/ostree/var` when that folder
+/// is also mounted at `/var`.
+pub(crate) fn other_places(mounts: &[Mount], mount_points: &[PathBuf]) -> Vec<PathBuf> {
+    let mut places = Vec::new();
+    for mount in mounts
+        .iter()
+        .filter(|m| mount_points.contains(&m.mount_point))
+    {
+        for outer in mounts.iter().filter(|m| m.device == mount.device) {
+            if let Ok(inside) = mount.root.strip_prefix(&outer.root) {
+                let place = outer.mount_point.join(inside);
+                // Unless another mount covers that place.
+                if mount_holding(mounts, &place).is_some_and(|m| m.id == outer.id) {
+                    places.push(place);
+                }
+            }
+        }
+    }
+    places
 }

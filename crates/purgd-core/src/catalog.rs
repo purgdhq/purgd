@@ -218,9 +218,21 @@ impl Catalog {
             };
             paths.into_iter().map(entry)
         });
+        let mut built_in: Vec<_> = built_in.collect();
+        // A variable that points into Documents doesn't make anything there less protected.
+        let moved = home
+            .moved
+            .iter()
+            .map(|(_, folder)| Pattern::exactly(folder));
+        let is_guarded = |at: &Pattern| protected(&built_in).any(|e| at.is_inside(&e.path));
+        let guarded: Vec<_> = moved.filter(is_guarded).collect();
+        built_in.retain(|entry| {
+            entry.verdict() == Verdict::Protected
+                || !guarded.iter().any(|at| entry.path.is_inside(at))
+        });
         Self {
             home: home.path.clone(),
-            built_in: built_in.collect(),
+            built_in,
             rules: Vec::new(),
             rules_path: None,
             rules_error: None,

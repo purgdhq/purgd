@@ -4,7 +4,6 @@ use std::cmp::Reverse;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use purgd_core::assess::Finding;
 use purgd_core::engine::{Engine, Failure, Found, Group, Progress, Report, Sum};
 use serde_json::json;
 
@@ -14,7 +13,7 @@ use crate::screen::{
 };
 
 /// Items below this are only counted.
-pub const SMALL: u64 = 1_000_000;
+const SMALL: u64 = 1_000_000;
 
 /// How far the scan is.
 #[derive(Clone, Copy, Default)]
@@ -153,16 +152,13 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
         let sums = parts.pop().unwrap_or_default();
         parts[0].extend(sums);
     }
-    parts.push(list(title, &report, &safe, all, screen));
+    let list = |title, items| list(title, &report, items, all, screen);
+    parts.push(list(vec![dim(title)], &safe));
     if all {
-        parts.push(list("Needs a look", &report, &review, all, screen));
+        parts.push(list(vec![dim("Needs a look")], &review));
     }
-    if !system.is_empty() {
-        let mut lines = list("", &report, &system, all, screen);
-        let about = "  Outside your home, so only you can clean it";
-        lines[0] = vec![label("System"), dim(about)];
-        parts.push(lines);
-    }
+    let about = dim("  Outside your home, so only you can clean it");
+    parts.push(list(vec![label("System"), about], &system));
     if screen.options.verbose {
         let folders = count(report.unreadable, "folder");
         let text = format!("·  Couldn't read {folders}, so some sizes are too low.");
@@ -219,23 +215,26 @@ fn sums(report: &Report, screen: &Screen) -> Vec<Line> {
     lines
 }
 
+/// How many to list of these, largest first: all but the small ones, or three.
+pub fn listed(sizes: impl Iterator<Item = u64>, all: bool) -> usize {
+    match all {
+        true => sizes.take_while(|size| *size >= SMALL).count(),
+        false => sizes.take(3).count(),
+    }
+}
+
 /// Items with their size, name, and where they are or what cleans them.
-fn list(title: &str, report: &Report, items: &[usize], all: bool, screen: &Screen) -> Vec<Line> {
+fn list(title: Line, report: &Report, items: &[usize], all: bool, screen: &Screen) -> Vec<Line> {
     if items.is_empty() {
         return Vec::new();
     }
     let findings: Vec<_> = items.iter().map(|i| report.items[*i].finding).collect();
-    let is_shown = |(i, finding): &(usize, &&Finding)| match all {
-        true => finding.freed >= SMALL,
-        false => *i < 3,
-    };
-    let shown: Vec<_> = findings.iter().enumerate().filter(is_shown).collect();
-    let names = shown
-        .iter()
-        .map(|(_, finding)| width_of(&finding.entry.name));
+    let shown = listed(findings.iter().map(|finding| finding.freed), all);
+    let (shown, left) = findings.split_at(shown);
+    let names = shown.iter().map(|finding| width_of(&finding.entry.name));
     let longest = names.max().unwrap_or(0).min(36) + 3;
-    let mut lines = vec![vec![dim(title)]];
-    for (_, finding) in &shown {
+    let mut lines = vec![title];
+    for finding in shown {
         let entry = &finding.entry;
         let place = entry.tool_command.clone();
         let place = place.unwrap_or_else(|| screen.tidy(&finding.path));
@@ -243,7 +242,6 @@ fn list(title: &str, report: &Report, items: &[usize], all: bool, screen: &Scree
         let line = vec![size, plain("  "), plain(&entry.name).left(longest)];
         lines.extend(screen.beside(line, 10, dim(place)));
     }
-    let left = &findings[shown.len()..];
     let more = match all {
         true => {
             let bytes = left.iter().map(|finding| finding.freed).sum();

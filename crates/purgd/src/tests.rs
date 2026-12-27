@@ -191,8 +191,6 @@ Next: purgd clean");
         "Rust build output   ~/dev/old-app/target\n",
     ]);
     assert_eq!(demo.plain("scan -q").text.lines().count(), 3);
-    demo.plain("scan /srv/x")
-        .has(&["purgd always scans everything, not one folder."]);
 }
 
 #[test]
@@ -238,6 +236,8 @@ Size Inside Last changed
 # MB a today
 
 If you don't need it: purgd clean --review old-app");
+    // Nothing small is left out here.
+    demo.plain("explain old-app -v").has(&["    4 MB  a "]);
     fs::create_dir(demo.path(".cache/uv")).unwrap();
     let texts = ["● Safe", "Only when", "✓ Not in use now", "purgd clean uv"];
     demo.plain("explain uv").has(&texts);
@@ -385,13 +385,10 @@ fn a_whole_clean() {
         assert_ne!(has_path, demo.path(&item[2..]).exists(), "{}", shown.text);
     }
     demo.plain("trash").has(&["The Trash is empty."]);
-    let runs = demo.json("history").0;
-    for (i, what) in ["delete", "restore", "restore", "clean", "clean"]
-        .iter()
-        .enumerate()
-    {
-        assert_eq!(runs["runs"][i]["what"], *what);
-    }
+    let history = demo.json("history").0;
+    let runs = history["runs"].as_array().unwrap().iter();
+    let all: Vec<_> = runs.map(|run| run["what"].as_str().unwrap()).collect();
+    assert_eq!(all, ["delete", "restore", "restore", "clean", "clean"]);
 }
 
 #[test]

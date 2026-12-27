@@ -5,9 +5,9 @@ use purgd_core::engine::{Details, Engine, Failure, Found, Group, Item};
 use serde_json::json;
 
 use crate::Outcome;
-use crate::scan::{SMALL, look};
+use crate::scan::{listed, look};
 use crate::screen::{
-    Line, Screen, Style, ago, bold, count, dim, green, label, plain, quote, size, yellow,
+    Line, Screen, Span, Style, ago, bold, count, dim, green, label, plain, quote, size, yellow,
 };
 
 pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
@@ -34,27 +34,21 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
     let space = screen.inner().saturating_sub(used).max(bytes.width());
     let head = vec![name, plain("  "), state, bytes.right(space)];
 
-    let unsure = "Only you know whether you still need it.";
-    let why = finding.reason.as_deref().or(entry.condition.as_deref());
-    let back = if entry.comes_back {
-        "Yes, as you use it."
-    } else {
-        "No."
-    };
     let mut about = vec![
-        ("Where", screen.tidy(&finding.path)),
-        ("What it is", sentence(&entry.what)),
-        ("Why ask", sentence(why.unwrap_or(unsure))),
-        ("If removed", sentence(&entry.if_removed)),
-        ("Comes back", back.to_owned()),
+        fact("Where", screen.tidy(&finding.path)),
+        fact("What it is", sentence(&entry.what)),
     ];
-    if group != Group::Review {
-        about.remove(2);
+    if group == Group::Review {
+        let why = finding.reason.as_deref().or(entry.condition.as_deref());
+        let why = why.unwrap_or("Only you know whether you still need it.");
+        about.push(fact("Why ask", sentence(why)));
     }
-    let mut about: Vec<_> = about
-        .into_iter()
-        .map(|(name, text)| fact(name, text))
-        .collect();
+    about.push(fact("If removed", sentence(&entry.if_removed)));
+    let back = match entry.comes_back {
+        true => "Yes, as you use it.",
+        false => "No.",
+    };
+    about.push(fact("Comes back", back.to_owned()));
     if let (Group::Safe, Some(condition)) = (group, &entry.condition) {
         let condition = condition.strip_prefix("Only when ").unwrap_or(condition);
         about.push(fact("Only when", sentence(condition)));
@@ -144,32 +138,19 @@ fn inside(details: &Details, screen: &Screen) -> Vec<Line> {
         return Vec::new();
     }
     let width = screen.inner().saturating_sub(26);
-    let space = || plain("  ");
-    let head = vec![
-        dim("Size").right(8),
-        space(),
-        dim("Inside").left(width),
-        space(),
-    ];
-    let mut lines = vec![[head, vec![dim("Last changed")]].concat()];
-    // Largest first, so what is left out is at the end.
-    let (shown, more) = match screen.options.verbose {
-        true => (
-            inside
-                .iter()
-                .take_while(|inner| inner.bytes >= SMALL)
-                .count(),
-            "",
-        ),
-        false => (inside.len().min(3), " · -v to list"),
+    let row = |size: Span, name: Span, changed: &str| {
+        let (size, name) = (size.right(8), name.left(width));
+        vec![size, plain("  "), name, plain("  "), dim(changed)]
     };
+    let mut lines = vec![row(dim("Size"), dim("Inside"), "Last changed")];
+    // Largest first, so what is left out is at the end.
+    let all = screen.options.verbose;
+    let more = if all { "" } else { " · -v to list" };
+    let shown = listed(inside.iter().map(|inner| inner.bytes), all);
     let (shown, left) = inside.split_at(shown);
     for inner in shown {
-        let (bytes, name) = (
-            plain(size(inner.bytes)).right(8),
-            plain(&inner.name).left(width),
-        );
-        lines.push(vec![bytes, space(), name, space(), dim(ago(inner.changed))]);
+        let (bytes, name) = (plain(size(inner.bytes)), plain(&inner.name));
+        lines.push(row(bytes, name, &ago(inner.changed)));
     }
     if !left.is_empty() {
         let bytes = size(left.iter().map(|inner| inner.bytes).sum());
@@ -185,10 +166,8 @@ fn fact(name: &str, text: String) -> Line {
 
 /// Texts in the catalog have no full stop at the end.
 fn sentence(text: &str) -> String {
-    let end = if text.ends_with(['.', '!', '?']) {
-        ""
-    } else {
-        "."
-    };
-    format!("{text}{end}")
+    match text.ends_with(['.', '!', '?']) {
+        true => text.to_owned(),
+        false => format!("{text}."),
+    }
 }

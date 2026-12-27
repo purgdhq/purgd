@@ -472,11 +472,8 @@ impl Found<'_> {
         };
         let home = size(&self.engine.home.path).unwrap_or(0);
         let trash = size(&self.engine.home.data().join("Trash")).unwrap_or(0);
-        let tops = self
-            .scan
-            .folders
-            .iter()
-            .filter(|folder| folder.parent.is_none());
+        let tops = self.scan.folders.iter();
+        let tops = tops.filter(|folder| folder.parent.is_none());
         Report {
             scanned_bytes: tops.map(|folder| folder.totals.disk).sum(),
             seconds: self.seconds,
@@ -530,11 +527,8 @@ impl Found<'_> {
         let About::Folder(folder) = finding.about else {
             return Vec::new();
         };
-        let folders = self
-            .scan
-            .folders
-            .iter()
-            .filter(|inner| inner.parent == Some(folder));
+        let folders = self.scan.folders.iter();
+        let folders = folders.filter(|inner| inner.parent == Some(folder));
         let folders: HashMap<_, _> = folders.map(|inner| (&*inner.name, inner.totals)).collect();
         let entries = fs::read_dir(&finding.path).into_iter().flatten().flatten();
         let inside = entries.filter_map(|entry| {
@@ -564,10 +558,8 @@ impl Found<'_> {
             .iter()
             .filter_map(|item| Some((*item, is_free(item).err()?)));
         let used: HashMap<_, _> = used.collect();
-        let free = items
-            .iter()
-            .filter(|item| !used.contains_key(item))
-            .copied();
+        let free = items.iter().copied();
+        let free = free.filter(|item| !used.contains_key(item));
         let catalog = &self.engine.catalog;
         let mut plan = clean::plan(&self.assessment, catalog, &free.collect(), confirmed);
         for (item, reason) in used {
@@ -606,10 +598,8 @@ impl Found<'_> {
 
 impl Report<'_> {
     pub fn find(&self, text: &str, home: &Path) -> Result<usize> {
-        let items = self
-            .items
-            .iter()
-            .map(|item| (&*item.id, &*item.finding.path));
+        let items = self.items.iter();
+        let items = items.map(|item| (&*item.id, &*item.finding.path));
         find(text, home, &items.collect::<Vec<_>>())?.ok_or_else(|| {
             Failure::new(
                 format!("purgd knows nothing about {text}, so it never offers it for cleaning."),
@@ -655,18 +645,14 @@ pub fn find(text: &str, home: &Path, items: &[(&str, &Path)]) -> Result<Option<u
         &|_, path| is_in(path.strip_prefix(home).unwrap_or(path)),
     ];
     for test in tests {
-        let found = items
-            .iter()
-            .enumerate()
-            .filter(|(_, (id, path))| test(id, path));
+        let found = items.iter().enumerate();
+        let found = found.filter(|(_, (id, path))| test(id, path));
         let found: Vec<_> = found.map(|(i, _)| i).collect();
         if let [only] = found[..] {
             return Ok(Some(only));
         } else if !found.is_empty() {
-            let paths = found
-                .iter()
-                .take(5)
-                .map(|i| items[*i].1.display().to_string());
+            let paths = found.iter().take(5);
+            let paths = paths.map(|i| items[*i].1.display().to_string());
             let paths = paths.collect::<Vec<_>>().join(", ");
             let error = format!("{text} can mean {} things: {paths}.", found.len());
             return Err(Failure::new(error, "Use the path of the one you mean."));

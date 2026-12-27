@@ -20,23 +20,6 @@ const WIDEST: usize = 100;
 const NARROWEST: usize = 60;
 const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
 
-/// One of the terminal's own colours, so that purgd follows the user's theme.
-#[derive(Clone, Copy)]
-pub enum Style {
-    Plain,
-    Bold,
-    Dim,
-    Green,
-    Yellow,
-    Red,
-    /// A heading.
-    Label,
-    /// The button that Enter presses, in the colour of what it does.
-    Button,
-    Caution,
-    Danger,
-}
-
 #[derive(Clone)]
 pub struct Span(pub Style, pub String);
 
@@ -62,15 +45,32 @@ pub struct Screen {
 }
 
 macro_rules! styles {
-    ($($name:ident $style:ident,)*) => {
-        $(pub fn $name(text: impl Into<String>) -> Span {
+    ($($style:ident $code:literal $($name:ident)?,)*) => {
+        /// One of the terminal's own colours, so that purgd follows the user's theme.
+        #[derive(Clone, Copy)]
+        pub enum Style {
+            $($style,)*
+        }
+
+        impl Style {
+            fn code(self) -> &'static str {
+                match self {
+                    $(Self::$style => $code,)*
+                }
+            }
+        }
+
+        $($(pub fn $name(text: impl Into<String>) -> Span {
             Span(Style::$style, text.into())
-        })*
+        })?)*
     };
 }
 
+// Labels are headings. The last three are for the button that Enter presses, in the
+// colour of what it does.
 styles! {
-    plain Plain, bold Bold, dim Dim, green Green, yellow Yellow, red Red, label Label,
+    Plain "" plain, Bold "1" bold, Dim "2" dim, Green "32" green, Yellow "33" yellow,
+    Red "31" red, Label "1;7" label, Button "1;7", Caution "1;7;33", Danger "1;7;31",
 }
 
 /// A list where the user ticks entries, with buttons.
@@ -83,9 +83,8 @@ pub struct Pick {
 
 impl Pick {
     pub fn new(is_on: Vec<bool>, is_open: bool) -> Self {
-        let at = is_open.then_some(0);
         Self {
-            at,
+            at: is_open.then_some(0),
             button: 0,
             is_on,
         }
@@ -186,25 +185,13 @@ impl Screen {
 
     fn paint(&self, line: &[Span]) -> String {
         let spans = line.iter().map(|Span(style, text)| {
-            let code = match style {
-                _ if !self.is_fancy => "",
-                Style::Plain => "",
-                Style::Bold => "1",
-                Style::Dim => "2",
-                Style::Green => "32",
-                Style::Yellow => "33",
-                Style::Red => "31",
-                Style::Label | Style::Button => "1;7",
-                Style::Caution => "1;7;33",
-                Style::Danger => "1;7;31",
-            };
             let mut text = printable(text);
             if self.is_fancy && matches!(style, Style::Label) {
                 text = format!(" {text} ");
             }
-            match code {
-                "" => text,
-                code => format!("\x1b[{code}m{text}\x1b[0m"),
+            match style.code() {
+                code if self.is_fancy && !code.is_empty() => format!("\x1b[{code}m{text}\x1b[0m"),
+                _ => text,
             }
         });
         spans.collect()
@@ -288,13 +275,11 @@ impl Screen {
                 (None, Some(keys)) => keys.next(None),
                 (key, _) => key.or(Some(Key::Interrupt)),
             };
-            match key {
-                Some(Key::Escape | Key::Interrupt | Key::Char('q')) => return None,
-                Some(key) => match press(state, key) {
-                    None => {}
-                    answer => return answer,
-                },
-                None => {}
+            if let Some(Key::Escape | Key::Interrupt | Key::Char('q')) = key {
+                return None;
+            }
+            if let Some(answer) = key.and_then(|key| press(state, key)) {
+                return Some(answer);
             }
         }
     }
@@ -398,11 +383,10 @@ impl Screen {
                 }
                 self.draw(&picture(spinner));
                 match &keys {
-                    Some(keys) => {
-                        if keys.next(Some(TICK)) == Some(Key::Interrupt) {
-                            stop.store(true, Ordering::Relaxed);
-                        }
+                    Some(keys) if keys.next(Some(TICK)) == Some(Key::Interrupt) => {
+                        stop.store(true, Ordering::Relaxed);
                     }
+                    Some(_) => {}
                     None => thread::sleep(TICK),
                 }
             }
@@ -415,12 +399,7 @@ impl Screen {
     pub fn draw(&mut self, lines: &[Line]) {
         // What is above the window can't be replaced.
         let lines = &lines[lines.len().saturating_sub(self.height - 1)..];
-        let up = mem::replace(&mut self.live, lines.len());
-        let up = if up > 0 {
-            format!("\x1b[{up}A")
-        } else {
-            String::new()
-        };
+        let up = "\x1b[A".repeat(mem::replace(&mut self.live, lines.len()));
         let lines = lines
             .iter()
             .map(|line| self.paint(&clip(line, self.width - 1)) + "\n");
@@ -527,14 +506,13 @@ fn char_width(c: char) -> usize {
 
 /// Breaks a text into lines at spaces.
 fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
+    let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
-        let last = lines.len() - 1;
-        if !lines[last].is_empty() && width_of(&lines[last]) + 1 + width_of(word) > width {
-            lines.push(word.to_owned());
-        } else {
-            let space = if lines[last].is_empty() { "" } else { " " };
-            lines[last].extend(iter::once(space).chain([word]));
+        match lines.last_mut() {
+            Some(line) if width_of(line) + 1 + width_of(word) <= width => {
+                line.extend([" ", word]);
+            }
+            _ => lines.push(word.to_owned()),
         }
     }
     lines

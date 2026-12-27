@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::Outcome;
 use crate::keys::Key;
 use crate::screen::{
-    Line, Pick, Screen, Style, ago, bold, count, dim, green, label, plain, red, size,
+    Line, Pick, Screen, Span, Style, ago, bold, count, dim, green, label, plain, red, size,
 };
 
 #[derive(Subcommand)]
@@ -116,44 +116,22 @@ fn table(all: &[Trashed], pick: &Pick, screen: &Screen) -> Vec<Vec<Line>> {
         true => paths.clone().map(|path| path.width()).max().unwrap_or(0),
         false => screen.inner().saturating_sub(notes + 29),
     };
-    let row = |here, mark, size: crate::screen::Span, path: crate::screen::Span, note, moved| {
-        let (path, note) = (path.left(places), dim(note).left(notes - 2));
-        let space = || plain("  ");
-        vec![
-            here,
-            mark,
-            size.right(8),
-            space(),
-            path,
-            space(),
-            note,
-            dim(moved),
-        ]
+    let row = |start: [Span; 2], [size, path]: [Span; 2], note, moved: &str| {
+        let size = [size.right(8), plain("  ")];
+        let path = [path.left(places), plain("  ")];
+        let rest = [dim(note).left(notes - 2), dim(moved)];
+        [start, size, path, rest].concat()
     };
-    let space = || plain("  ");
-    let head = row(
-        space(),
-        space(),
-        dim("Size"),
-        dim("Was at"),
-        "",
-        "Moved".to_owned(),
-    );
-    let mut lines = vec![head];
+    let titles = [dim("Size"), dim("Was at")];
+    let mut lines = vec![row([plain("  "), plain("  ")], titles, "", "Moved")];
     let window = screen.window(pick, 9, 1);
     let shown = all.iter().zip(paths).enumerate();
     for (i, (item, path)) in shown.take(window.end).skip(window.start) {
         let mark = green(if pick.is_on[i] { "● " } else { "  " });
         let note = item.name.as_deref().unwrap_or("not by purgd");
         let moved = item.moved.map_or("unknown".to_owned(), ago);
-        lines.push(row(
-            pick.here(i),
-            mark,
-            bold(size(item.bytes)),
-            path,
-            note,
-            moved,
-        ));
+        let what = [bold(size(item.bytes)), path];
+        lines.push(row([pick.here(i), mark], what, note, &moved));
     }
     let mut parts = vec![vec![vec![label("Trash"), dim(text)]], lines];
     if pick.at.is_some() {
@@ -195,15 +173,10 @@ fn confirm(items: &[&Trashed], screen: &mut Screen) -> bool {
 }
 
 fn act(engine: &Engine, screen: &mut Screen, is_delete: bool, items: &[&Trashed]) -> Outcome {
-    let name = if is_delete {
-        "Deleting for good"
-    } else {
-        "Restoring"
-    };
-    let results = screen.working(&engine.stop, name, || match is_delete {
-        true => engine.delete(items),
-        false => engine.restore(items),
-    })?;
+    let results = match is_delete {
+        true => screen.working(&engine.stop, "Deleting for good", || engine.delete(items)),
+        false => screen.working(&engine.stop, "Restoring", || engine.restore(items)),
+    }?;
     let (done, failed): (Vec<_>, Vec<_>) = results.iter().partition(|a| a.result == "done");
     // Fewer results if it was stopped.
     let is_fine = done.len() == items.len();

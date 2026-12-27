@@ -142,10 +142,8 @@ fn fail(failure: &Failure, screen: &mut Screen) {
         return screen.json(&json!(failure));
     }
     if !screen.is_fancy {
-        return eprintln!(
-            "{}",
-            format!("{}\n{}", failure.error, failure.next).trim_end()
-        );
+        let text = format!("{}\n{}", failure.error, failure.next);
+        return eprintln!("{}", text.trim_end());
     }
     let error = vec![red("✕  "), bold(&failure.error)];
     let next = vec![plain("   "), plain(&failure.next)];
@@ -154,6 +152,12 @@ fn fail(failure: &Failure, screen: &mut Screen) {
 
 /// What a command or option does, below headings.
 const HELP: &str = "\
+First time here
+
+1  purgd scan                see what takes space; changes nothing
+2  purgd explain <item>      what it is, and what happens if it goes
+3  purgd clean               shows the plan, then asks before moving anything
+
 Commands
 scan                         what takes space, grouped by how safe it is
 explain <item>               details for one item
@@ -169,36 +173,18 @@ Options
 
 Nothing is deleted without asking. purgd works offline and sends nothing anywhere.";
 
-const STEPS: [[&str; 2]; 3] = [
-    ["1  purgd scan", "see what takes space; changes nothing"],
-    [
-        "2  purgd explain <item>",
-        "what it is, and what happens if it goes",
-    ],
-    [
-        "3  purgd clean",
-        "shows the plan, then asks before moving anything",
-    ],
-];
-
 /// For people who are here for the first time, or want to know what else there is.
 fn help(screen: &mut Screen) {
     let about =
         "Finds what takes space, explains each item, and moves only what you choose to the Trash.";
-    let title = concat!(
-        " ",
-        env!("CARGO_PKG_VERSION"),
-        " · Clean system. No surprises."
-    );
-    let steps = STEPS.map(|[name, text]| vec![green(name).left(29), dim(text)]);
-    let mut parts = vec![
-        vec![vec![bold("purgd"), dim(title)], vec![dim(about)]],
-        vec![vec![label("First time here")]],
-        steps.to_vec(),
-    ];
-    parts.extend(HELP.split("\n\n").map(|part| {
+    let version = env!("CARGO_PKG_VERSION");
+    let title = format!(" {version} · Clean system. No surprises.");
+    let mut parts = vec![vec![vec![bold("purgd"), dim(title)], vec![dim(about)]]];
+    parts.extend(HELP.split("\n\n").enumerate().map(|(i, part)| {
+        let name = if i == 1 { green } else { plain };
         let lines = part.lines().map(|line| match line.split_once("   ") {
-            Some((name, text)) => vec![plain(name).left(29), dim(text.trim_start())],
+            Some((command, text)) => vec![name(command).left(29), dim(text.trim_start())],
+            None if i == 0 => vec![label(line)],
             None => vec![dim(line)],
         });
         lines.collect::<Vec<Line>>()

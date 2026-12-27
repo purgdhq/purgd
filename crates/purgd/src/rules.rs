@@ -1,7 +1,9 @@
 //! `purgd rules`: the user's own rules, and their mistakes.
 
+use std::ops::Range;
+
 use purgd_core::catalog::RulesError;
-use purgd_core::engine::{Engine, Failure, Rule};
+use purgd_core::engine::{Engine, Failure, Rule, Sum};
 use serde_json::json;
 
 use crate::Outcome;
@@ -75,20 +77,14 @@ fn row(rule: &Rule, screen: &Screen) -> Line {
         _ if limits.is_empty() => "always".to_owned(),
         _ => format!("when {}", limits.join(" and ")),
     };
-    let covers = format!(
-        "{}, {}",
-        count(rule.sum.items, "item"),
-        size(rule.sum.bytes)
-    );
-    let covers = match rule.sum.items {
-        0 => "nothing now".to_owned(),
-        _ if rule.what == "protect" => format!("covers {covers}"),
-        _ => covers,
+    let (what, covers) = match rule.what {
+        "protect" => (green("protect"), "covers "),
+        what => (plain(what), ""),
     };
-    let what = if rule.what == "protect" {
-        green(rule.what)
-    } else {
-        plain(rule.what)
+    let Sum { bytes, items } = rule.sum;
+    let covers = match items {
+        0 => "nothing now".to_owned(),
+        _ => format!("{covers}{}, {}", count(items, "item"), size(bytes)),
     };
     let path = plain(screen.tidy(rule.path.as_ref())).left(34);
     vec![what.left(11), path, dim(format!("  {when} · {covers}"))]
@@ -106,19 +102,12 @@ pub fn mistake(screen: &mut Screen, error: &RulesError, title: &str, command: &s
     let place = format!("   {}{line}", screen.tidy(&error.path));
     let mut lines = vec![vec![red("✕  "), bold(title)], vec![dim(place)]];
     if let Some(number) = error.line.filter(|_| !error.text.is_empty()) {
-        let part = |range| plain(error.text.get(range).unwrap_or_default());
-        let wrong = red(part(error.wrong.clone()).1);
-        let (start, end) = (
-            part(0..error.wrong.start),
-            part(error.wrong.end..error.text.len()),
-        );
-        lines.push(vec![
-            dim(number.to_string()).right(6),
-            plain("  "),
-            start,
-            wrong,
-            end,
-        ]);
+        let part = |range| error.text.get(range).unwrap_or_default();
+        let Range { start, end } = error.wrong;
+        let wrong = [plain(part(0..start)), red(part(start..end))];
+        let rest = plain(part(end..error.text.len()));
+        let number = vec![dim(number.to_string()).right(6), plain("  ")];
+        lines.push([number, wrong.into(), vec![rest]].concat());
     }
     lines.push(vec![plain(" ".repeat(8)), dim(&error.message)]);
     lines.push(vec![plain("   "), plain(next)]);

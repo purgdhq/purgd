@@ -106,11 +106,8 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         }
         screen.done(format!("Scanned {}", took(&report)));
         screen.done("Checked what each item is and who uses it");
-        let answer = screen.ask(
-            &mut pick,
-            &|pick, screen| view.picture(pick, screen),
-            &press,
-        );
+        let picture = |pick: &Pick, screen: &Screen| view.picture(pick, screen);
+        let answer = screen.ask(&mut pick, &picture, &press);
         screen.keep();
         screen.print([]);
         if answer != Some(true) {
@@ -233,9 +230,8 @@ impl View<'_> {
             return Vec::new();
         }
         let lines = lines.into_iter();
-        lines
-            .flat_map(|line| screen.fold(line, screen.inner()))
-            .collect()
+        let lines = lines.flat_map(|line| screen.fold(line, screen.inner()));
+        lines.collect()
     }
 
     fn picture(&self, pick: &Pick, screen: &Screen) -> Vec<Line> {
@@ -331,13 +327,11 @@ impl View<'_> {
         let is_quiet = screen.options.quiet;
         if is_quick && !is_quiet {
             let picked = count(self.ready.len() + self.left.len(), "item");
+            let picked = picked + " · Needs a look is never included";
             let checked = format!("{} ready, {} left out", moved.len(), left.len());
             for (name, rest) in [
                 ("Scanned", took(self.report)),
-                (
-                    "Picked Safe items only",
-                    picked + " · Needs a look is never included",
-                ),
+                ("Picked Safe items only", picked),
                 ("Checked each one again", checked),
                 ("Moved to the Trash", count(moved.len(), "item")),
             ] {
@@ -356,16 +350,15 @@ impl View<'_> {
             };
             screen.print([green("✓ "), text, dim(hint)]);
         }
-        for (item, reason) in &left {
-            let text = format!("{} left as is. {reason}", self.path(*item, screen));
-            screen.print([yellow("!  "), plain(text)]);
-        }
+        let notes = left.iter();
+        let notes = notes.map(|(i, why)| format!("{} left as is. {why}", self.path(*i, screen)));
+        let mut notes: Vec<_> = notes.collect();
         let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
         if ready.count() > results.len() {
-            screen.print([
-                yellow("!  "),
-                plain("Stopped. The rest stays where it was."),
-            ]);
+            notes.push("Stopped. The rest stays where it was.".to_owned());
+        }
+        for note in notes {
+            screen.print([yellow("!  "), plain(note)]);
         }
         if plan.may_free_more && !is_quiet {
             let text = "Some of this shares space with other files; more may be freed.";

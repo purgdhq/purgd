@@ -1,0 +1,179 @@
+//! Patterns for paths: `~` is a home folder, `*` any one name or part of one, and
+//! `**` any number of names, also none. Only text is compared, never the disk.
+
+use std::cmp::Reverse;
+use std::ffi::OsString;
+use std::path::Path;
+
+use serde::Deserialize;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Pattern {
+    /// Whether it starts at a home folder, which is then still to be filled in.
+    in_home: bool,
+    pub(crate) parts: Vec<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    /// Any of these names. Usually there is one.
+    Names(Vec<OsString>),
+    /// A name with `*` in it.
+    Like(String),
+    One,
+    Any,
+}
+
+impl Part {
+    /// Whether one name can fit both.
+    fn meets(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Names(mine), Self::Names(other)) => mine.iter().any(|n| other.contains(n)),
+            (Self::Names(names), Self::Like(text)) | (Self::Like(text), Self::Names(names)) => {
+                let mut names = names.iter().map(|name| name.to_string_lossy());
+                names.any(|name| is_like(&name, text))
+            }
+            _ => true,
+        }
+    }
+}
+
+impl TryFrom<String> for Pattern {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let (in_home, rest) = match text.strip_prefix('~') {
+            Some(rest) => (true, rest),
+            None => (false, &*text),
+        };
+        if !(rest.starts_with('/') || in_home && rest.is_empty()) {
+            return Err(format!("“{text}” must start with ~/ or /"));
+        }
+        let names = rest.split('/').filter(|name| !matches!(*name, "" | "."));
+        let parts = names.map(|name| match name {
+            "*" => Ok(Part::One),
+            "**" => Ok(Part::Any),
+            ".." => Err(format!("“{text}” must not contain ..")),
+            _ if name.contains('*') => Ok(Part::Like(name.into())),
+            _ => Ok(Part::Names(vec![name.into()])),
+        });
+        Ok(Self {
+            in_home,
+            parts: parts.collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+impl Pattern {
+    /// This pattern with one more part, which is any of these names.
+    pub(super) fn join(&self, names: &[String]) -> Self {
+        let mut joined = self.clone();
+        joined
+            .parts
+            .push(Part::Names(names.iter().map(OsString::from).collect()));
+        joined
+    }
+
+    /// The same pattern with the home folder filled in.
+    pub(super) fn resolve(&self, home: &Path) -> Self {
+        let mut resolved = if self.in_home {
+            Self::exactly(home)
+        } else {
+            Self::default()
+        };
+        resolved.parts.extend_from_slice(&self.parts);
+        resolved
+    }
+
+    /// Only this path.
+    pub(super) fn exactly(path: &Path) -> Self {
+        let names = path.strip_prefix("/").unwrap_or(path).iter();
+        let parts = names.map(|name| Part::Names(vec![name.into()])).collect();
+        Self {
+            in_home: false,
+            parts,
+        }
+    }
+
+    /// If `path` or a folder around it matches: how far up the outermost one is.
+    pub(super) fn covers(&self, path: &Self) -> Option<usize> {
+        Some(path.parts.len() - covered(&self.parts, &path.parts)?)
+    }
+
+    /// Whether a folder that matches could be one that `other` matches, or be
+    /// around it. If this has a `**`, a name in it doesn't count as the `*` of
+    /// `other`: `~/**/build` would always be a problem, as an app can have any name.
+    pub(super) fn can_hold(&self, other: &Self) -> bool {
+        let is_wide = self.parts.contains(&Part::Any);
+        let parts = other.parts.iter().map(|part| match part {
+            Part::One if is_wide => Part::Names(Vec::new()),
+            part => part.clone(),
+        });
+        let parts: Vec<_> = parts.collect();
+        (0..=parts.len()).any(|end| overlap(&self.parts, &parts[..end]))
+    }
+
+    /// Whether everything that matches is in a folder that `other` matches, which
+    /// must be without `**`.
+    pub(super) fn is_inside(&self, other: &Self) -> bool {
+        let mut pairs = self.parts.iter().zip(&other.parts);
+        self.parts.len() >= other.parts.len()
+            && pairs.all(|pair| match pair {
+                (Part::Names(_), other) => pair.0.meets(other),
+                (mine, other) => *mine != Part::Any && *other == Part::One,
+            })
+    }
+
+    /// For choosing between patterns: the most names wins, then the most parts of
+    /// names, then the fewest `**`.
+    pub(super) fn precision(&self) -> (usize, usize, Reverse<usize>) {
+        let count = |test: fn(&&Part) -> bool| self.parts.iter().filter(test).count();
+        let names = count(|part| matches!(part, Part::Names(_)));
+        let parts = count(|part| matches!(part, Part::Like(_)));
+        (names, parts, Reverse(count(|part| **part == Part::Any)))
+    }
+}
+
+/// Whether `*` in `text` can stand for something, or nothing, so that it is `name`.
+fn is_like(name: &str, text: &str) -> bool {
+    let mut texts = text.split('*');
+    let (first, last) = (texts.next(), texts.next_back());
+    let inside = name.strip_prefix(first.unwrap_or_default());
+    let inside = inside.and_then(|name| name.strip_suffix(last.unwrap_or_default()));
+    // Taking the first place where each fits leaves the most for the others.
+    let rest = inside.and_then(|name| {
+        texts.try_fold(name, |name, text| {
+            Some(&name[name.find(text)? + text.len()..])
+        })
+    });
+    rest.is_some()
+}
+
+/// How many of the names it takes to match the whole pattern.
+fn covered(parts: &[Part], names: &[Part]) -> Option<usize> {
+    let Some((part, rest)) = parts.split_first() else {
+        return Some(0);
+    };
+    let next = |parts| Some(1 + covered(parts, names.get(1..)?)?);
+    match part {
+        Part::Any => covered(rest, names).or_else(|| next(parts)),
+        _ => names
+            .first()
+            .filter(|name| part.meets(name))
+            .and_then(|_| next(rest)),
+    }
+}
+
+/// Whether some path matches both.
+fn overlap(a: &[Part], b: &[Part]) -> bool {
+    match (a, b) {
+        ([], []) => true,
+        ([Part::Any, rest @ ..], _) if overlap(rest, b) => true,
+        (_, [Part::Any, rest @ ..]) if overlap(a, rest) => true,
+        ([Part::Any, ..], [_, rest @ ..]) => overlap(a, rest),
+        ([_, rest @ ..], [Part::Any, ..]) => overlap(rest, b),
+        ([x, a @ ..], [y, b @ ..]) => x.meets(y) && overlap(a, b),
+        _ => false,
+    }
+}

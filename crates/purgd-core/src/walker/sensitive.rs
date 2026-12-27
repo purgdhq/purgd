@@ -3,14 +3,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::catalog::{self, Part};
 use crate::platform::{FileId, Mount, MountKind, id_of, mount_holding};
-
-/// Names of folders with keys, passwords and browser profiles.
-const SENSITIVE: &str = ".ssh .gnupg .password-store keyrings kwalletd .mozilla .thunderbird \
-    .zen zen .librewolf librewolf .waterfox .floorp epiphany google-chrome google-chrome-beta \
-    google-chrome-unstable chromium BraveSoftware microsoft-edge microsoft-edge-beta \
-    microsoft-edge-dev vivaldi vivaldi-snapshot opera opera-beta opera-developer \
-    net.imput.helium";
 
 /// The home folders on this machine: those in `/etc/passwd`, every folder in
 /// `/home`, which can have users that passwd doesn't list, and `/root`.
@@ -30,8 +24,8 @@ pub(super) struct Sensitive {
     /// Those there were at the start. By identity, not by path: a folder can be a
     /// symlink to another place, or be reached through a bind mount.
     pub(super) folders: HashSet<FileId>,
-    /// The folders that they can be in, and whether each is for settings.
-    bases: HashMap<FileId, bool>,
+    /// The folders that they can be in, and the names to look for there.
+    bases: HashMap<FileId, Vec<&'static [OsString]>>,
 }
 
 impl Sensitive {
@@ -43,12 +37,19 @@ impl Sensitive {
             folders: HashSet::new(),
             bases: HashMap::new(),
         };
-        for base in homes.iter().flat_map(|home| base_folders(home, mounts)) {
-            let is_config = base.ends_with(".config") || base.ends_with("config");
-            found.bases.extend(id(&base).map(|id| (id, is_config)));
-            let extra = is_config.then_some("mozilla");
-            for name in SENSITIVE.split_whitespace().chain(extra) {
-                found.folders.extend(id(&base.join(name)));
+        for home in homes {
+            for pattern in catalog::SENSITIVE.iter() {
+                let Some((Part::Names(names), base)) = pattern.parts.split_last() else {
+                    continue;
+                };
+                for base in expand(base, home, mounts) {
+                    if let Some(id) = id(&base) {
+                        found.bases.entry(id).or_default().push(names);
+                    }
+                    found
+                        .folders
+                        .extend(names.iter().filter_map(|name| id(&base.join(name))));
+                }
             }
         }
         found
@@ -56,52 +57,28 @@ impl Sensitive {
 
     /// Also checks name and place, for a folder that was created after the start.
     pub(super) fn matches(&self, path: &Path, id: FileId, parent: FileId) -> bool {
-        let (Some(name), Some(base)) = (path.file_name(), path.parent()) else {
-            return false;
-        };
-        let is_listed = SENSITIVE.split_whitespace().any(|listed| name == listed);
-        // Firefox's new folder has a common name, so it counts only among settings.
-        let counts = |is_config: bool| is_listed || is_config && name == "mozilla";
-        let in_home = |home: &PathBuf| base_kind(base.strip_prefix(home).ok()?);
+        let is_name = |name: &OsString| path.file_name() == Some(name);
         self.folders.contains(&id)
             || self
                 .bases
                 .get(&parent)
-                .is_some_and(|&is_config| counts(is_config))
-            || (is_listed || name == "mozilla") && self.homes.iter().filter_map(in_home).any(counts)
+                .is_some_and(|names| names.iter().copied().flatten().any(is_name))
+            || self
+                .homes
+                .iter()
+                .any(|home| catalog::is_sensitive(path, home))
     }
 }
 
-/// Whether a folder, given by its path inside a home, is one of [`base_folders`],
-/// and then whether it is for settings.
-fn base_kind(folder: &Path) -> Option<bool> {
-    let parts = folder.iter().map(|part| part.to_str().unwrap_or("?"));
-    let parts: Vec<_> = parts.collect();
-    let inside = match &parts[..] {
-        [".var", "app", _, "config"] => return Some(true),
-        [".var", "app", _, "data"] => return Some(false),
-        ["snap", _, _, inside @ ..] | [".var", "app", _, inside @ ..] => inside,
-        inside => inside,
-    };
-    match inside {
-        [".config"] => Some(true),
-        [] | [".local", "share"] => Some(false),
-        _ => None,
-    }
-}
-
-/// Where programs keep their settings and data: in the home folder itself, and in
-/// the ones that Snap (per revision) and Flatpak give each app.
-fn base_folders(home: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
-    let snaps = children(&home.join("snap"), mounts);
-    let revisions = snaps.iter().flat_map(|snap| children(snap, mounts));
-    let flatpaks = children(&home.join(".var/app"), mounts);
-    let mut folders = Vec::new();
-    for app in &flatpaks {
-        folders.extend([app.join("config"), app.join("data")]);
-    }
-    for place in revisions.chain(flatpaks).chain([home.to_owned()]) {
-        folders.extend([place.join(".config"), place.join(".local/share"), place]);
+/// The folders in a home that a pattern without `**` stands for.
+fn expand(pattern: &[Part], home: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
+    let mut folders = vec![home.to_owned()];
+    for part in pattern {
+        let next = folders.iter().flat_map(|folder| match part {
+            Part::Names(names) => names.iter().map(|name| folder.join(name)).collect(),
+            _ => children(folder, mounts),
+        });
+        folders = next.collect();
     }
     folders
 }

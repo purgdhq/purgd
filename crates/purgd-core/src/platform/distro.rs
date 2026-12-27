@@ -1,14 +1,18 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use serde::Deserialize;
+
 use super::{PlatformError, read_file};
 
 /// Which package manager a distro is built around.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Family {
     Apt,
     Dnf,
     Pacman,
+    #[serde(skip)]
     Unknown,
 }
 

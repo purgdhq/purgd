@@ -8,3 +8,6 @@ license.workspace = true
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 purgd-core.workspace = true
+
+[dev-dependencies]
+purgd-fixtures.workspace = true

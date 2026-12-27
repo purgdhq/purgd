@@ -1,13 +1,14 @@
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::error::Error;
-use std::fs;
-use std::path::PathBuf;
+use std::path::{self, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
+use std::{env, fs};
 
 use clap::{Parser, Subcommand};
+use purgd_core::catalog::{Catalog, Verdict, config_folder};
 use purgd_core::platform::{Distro, MountKind, OpenFiles, PlatformError, current_mounts};
 use purgd_core::store::Store;
 use purgd_core::walker::{Scan, Walk, user_homes};
@@ -34,6 +35,13 @@ enum Debug {
     Walk { path: Option<PathBuf> },
     /// Measure the whole system and save the result
     Store,
+    /// Check the user's rules, and show what purgd knows about paths
+    Rules {
+        /// Read rules from this file instead
+        #[arg(long)]
+        rules: Option<PathBuf>,
+        paths: Vec<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -41,6 +49,7 @@ fn main() -> ExitCode {
         Command::Debug(Debug::Platform) => debug_platform(),
         Command::Debug(Debug::Walk { path }) => debug_walk(path),
         Command::Debug(Debug::Store) => debug_store(),
+        Command::Debug(Debug::Rules { rules, paths }) => debug_rules(rules, &paths),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -83,6 +92,55 @@ fn debug_platform() -> Result<(), Box<dyn Error>> {
         "  {} programs read in full, {} not",
         open.read, open.incomplete
     );
+    Ok(())
+}
+
+fn debug_rules(rules: Option<PathBuf>, paths: &[PathBuf]) -> Result<(), Box<dyn Error>> {
+    let home = env::home_dir().ok_or("Can't find your home folder. Set HOME and try again.")?;
+    let config = config_folder(&home);
+    let rules = rules.unwrap_or_else(|| config.join("purgd/rules.toml"));
+    let mut catalog = Catalog::new(&home, Distro::current()?.family, &config);
+    catalog.load_rules(&rules);
+    match catalog.rules_error() {
+        Some(error) => println!("Rules: {error}"),
+        None if rules.exists() => println!("Rules: {} is fine", rules.display()),
+        None => println!("Rules: none, there is no {}", rules.display()),
+    }
+    for path in paths {
+        let path = path::absolute(path)?;
+        println!("\n{}", path.display());
+        let Some(found) = catalog.find(&path) else {
+            println!("  Not known, so never offered for cleaning");
+            continue;
+        };
+        let (entry, verdict) = (found.entry, found.entry.verdict());
+        let source = if found.is_user_rule {
+            "your rule"
+        } else {
+            "built in"
+        };
+        let by = if verdict == Verdict::Protected {
+            "protected by"
+        } else {
+            "from"
+        };
+        println!("  {verdict:?}, {by} {:?} ({source})", entry.name);
+        println!("  Folder: {}", found.folder.display());
+        println!("  What it is: {}", entry.what);
+        println!("  If removed: {}", entry.if_removed);
+        if let Some(condition) = &entry.condition {
+            println!("  Condition: {condition}");
+        }
+        if let Some(command) = &entry.tool_command {
+            println!("  Clean it yourself with: {command}");
+        }
+        if found.user_override {
+            println!("  Your rule calls this safe, but purgd doesn't");
+        }
+        if found.holds_protected && verdict != Verdict::Protected {
+            println!("  Something inside is protected");
+        }
+    }
     Ok(())
 }
 

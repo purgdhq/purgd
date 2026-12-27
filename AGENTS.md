@@ -20,7 +20,7 @@ These protect users' data. A change that weakens any of them needs an explicit d
 8. **Root only through polkit**, via fixed, named actions. No free-form commands, no `sudo` from the app, no root GUI. The privileged scanner is read-only.
 9. **Local only.** No telemetry, no network calls, no account. Crash reports, if ever added, are opt-in.
 10. **Every clean, restore and Trash deletion is logged** with what, when, and how many bytes.
-11. **User rules never outrank these rules.** They live in `~/.config/purgd/rules.toml`, can only reach inside the user's own home folder, cannot make sensitive or Protected locations cleanable, and cannot run commands. If any rule protects a path, nothing cleans it.
+11. **User rules never outrank these rules.** They live in `rules.toml` in the purgd config folder (`$XDG_CONFIG_HOME/purgd`, default `~/.config/purgd`), can only reach inside the user's own home folder, cannot make sensitive or Protected locations cleanable, and cannot run commands. If any rule protects a path, nothing cleans it.
 
 ## Architecture
 

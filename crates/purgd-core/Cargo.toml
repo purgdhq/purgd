@@ -10,3 +10,5 @@ purgd-fixtures.workspace = true
 
 [dependencies]
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }

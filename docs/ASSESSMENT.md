@@ -91,9 +91,11 @@ Users can add their own rules on top of the built-in catalog, e.g. "my `~/scratc
 - User rules cannot make sensitive or Protected locations cleanable, and cannot reach outside the allowed roots or across filesystems.
 - Protect always beats clean: if any rule protects a path, nothing cleans it.
 - Marking something Safe that the built-in catalog calls Review or Keep asks for confirmation once, and the item shows a "your rule" label.
+- What neither the catalog nor a user rule matches is unknown, and never offered for cleaning.
+- If the rules file has a mistake, purgd still scans but refuses to clean until it is fixed: one of the rules may protect something.
 - A user rule never runs a command; it only selects files for the same Trash-based cleaning.
 
 ### Where they live
-- `~/.config/purgd/rules.toml` (TOML, decided), editable by hand, by `purgd rules add/list/remove`, and later in the app.
+- `~/.config/purgd/rules.toml`, or in `$XDG_CONFIG_HOME` if that is set (TOML, decided), editable by hand, by `purgd rules add/list/remove`, and later in the app.
 - Same format as the built-in catalog, so a good user rule can be contributed upstream.
 - `purgd rules test <rule>` shows what a rule would match before it is saved.

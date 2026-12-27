@@ -1,0 +1,1025 @@
+# What purgd knows about folders and files. See src/catalog.rs for how it is used.
+#
+# What no entry matches is unknown, and unknown things are never offered for
+# cleaning. So folders of single people or rare programs don't need an entry.
+#
+# path        `~` is a home folder, `*` is any one name or part of one, and `**`
+#             is any number of names.
+# user-dir    The name in ~/.config/user-dirs.dirs that says where the folder really
+#             is, as in other languages. `path` is only used if there is no such file.
+# verdict     safe, safe-if (with a condition), review, keep or protected.
+# comes-back  Whether it is made or downloaded again by itself.
+# clean       trash (the default), or tool with a tool-command for the user to run.
+# families    Only on these distros: apt, dnf, pacman. All, if left out.
+
+# Folders with keys, passwords and browser profiles: always protected, and only
+# their size is looked at. These are the places where programs keep their settings
+# and data, for normal programs, Snap (per version) and Flatpak.
+[[sensitive]]
+in = [
+    "~", "~/.config", "~/.local/share",
+    "~/snap/*/*", "~/snap/*/*/.config", "~/snap/*/*/.local/share",
+    "~/.var/app/*", "~/.var/app/*/.config", "~/.var/app/*/.local/share",
+    "~/.var/app/*/config", "~/.var/app/*/data",
+]
+names = [
+    ".ssh", ".gnupg", ".password-store", "keyrings", "kwalletd", ".mozilla", ".thunderbird",
+    ".zen", "zen", ".librewolf", "librewolf", ".waterfox", ".floorp", "epiphany",
+    "google-chrome", "google-chrome-beta", "google-chrome-unstable", "chromium",
+    "BraveSoftware", "microsoft-edge", "microsoft-edge-beta", "microsoft-edge-dev",
+    "vivaldi", "vivaldi-snapshot", "opera", "opera-beta", "opera-developer", "net.imput.helium",
+]
+
+# Firefox's new folder. The name is common, so it only counts among settings.
+[[sensitive]]
+in = ["~/.config", "~/snap/*/*/.config", "~/.var/app/*/.config", "~/.var/app/*/config"]
+names = ["mozilla"]
+
+# ---- System: package managers ----
+
+[[entry]]
+name = "APT package files"
+path = "/var/cache/apt/archives"
+verdict = "safe"
+what = "Packages that apt downloaded and has already installed"
+if-removed = "apt downloads a package again if you reinstall it"
+comes-back = true
+clean = "tool"
+tool-command = "sudo apt-get clean"
+families = ["apt"]
+
+[[entry]]
+name = "APT package lists"
+path = "/var/lib/apt/lists"
+verdict = "keep"
+what = "What apt knows about available packages"
+if-removed = "apt can't install anything until you run apt update"
+comes-back = true
+families = ["apt"]
+
+[[entry]]
+name = "DNF cache"
+path = "/var/cache/dnf"
+verdict = "safe"
+what = "Packages and package lists that dnf downloaded"
+if-removed = "dnf downloads them again when needed"
+comes-back = true
+clean = "tool"
+tool-command = "sudo dnf clean all"
+families = ["dnf"]
+
+[[entry]]
+name = "DNF 5 cache"
+path = "/var/cache/libdnf5"
+verdict = "safe"
+what = "Packages and package lists that dnf downloaded"
+if-removed = "dnf downloads them again when needed"
+comes-back = true
+clean = "tool"
+tool-command = "sudo dnf clean all"
+families = ["dnf"]
+
+[[entry]]
+name = "Pacman package files"
+path = "/var/cache/pacman/pkg"
+verdict = "review"
+what = "Every package version that pacman downloaded, including older ones"
+if-removed = "You can't go back to an older version of a package without downloading it from the Arch archive"
+comes-back = true
+clean = "tool"
+tool-command = "sudo pacman -Sc"
+families = ["pacman"]
+
+[[entry]]
+name = "yay build files"
+path = "~/.cache/yay"
+verdict = "safe"
+what = "Packages from the AUR that yay downloaded and built"
+if-removed = "yay downloads and builds them again when needed"
+comes-back = true
+families = ["pacman"]
+
+[[entry]]
+name = "paru build files"
+path = "~/.cache/paru"
+verdict = "safe"
+what = "Packages from the AUR that paru downloaded and built"
+if-removed = "paru downloads and builds them again when needed"
+comes-back = true
+families = ["pacman"]
+
+[[entry]]
+name = "dpkg database"
+path = "/var/lib/dpkg"
+verdict = "protected"
+what = "The list of installed packages"
+if-removed = "You could no longer install, update or remove packages"
+comes-back = false
+
+[[entry]]
+name = "RPM database"
+path = "/var/lib/rpm"
+verdict = "protected"
+what = "The list of installed packages"
+if-removed = "You could no longer install, update or remove packages"
+comes-back = false
+
+[[entry]]
+name = "DNF history"
+path = "/var/lib/dnf"
+verdict = "protected"
+what = "The list of installed packages"
+if-removed = "You could no longer install, update or remove packages"
+comes-back = false
+
+[[entry]]
+name = "Pacman database"
+path = "/var/lib/pacman"
+verdict = "protected"
+what = "The list of installed packages"
+if-removed = "You could no longer install, update or remove packages"
+comes-back = false
+
+[[entry]]
+name = "Flatpak apps"
+path = "/var/lib/flatpak"
+verdict = "protected"
+what = "Flatpak apps for all users, and what they need to run"
+if-removed = "Flatpak apps stop working. Remove them with flatpak instead"
+comes-back = false
+
+[[entry]]
+name = "Your Flatpak apps"
+path = "~/.local/share/flatpak"
+verdict = "protected"
+what = "Flatpak apps for this user, and what they need to run"
+if-removed = "Flatpak apps stop working. Remove them with flatpak instead"
+comes-back = false
+
+[[entry]]
+name = "Snap apps"
+path = "/var/lib/snapd"
+verdict = "protected"
+what = "Snap apps and their older versions"
+if-removed = "Snap apps stop working. Remove them with snap instead"
+comes-back = false
+
+# ---- System: logs and crash reports ----
+
+[[entry]]
+name = "System log"
+path = "/var/log/journal"
+verdict = "safe-if"
+what = "Messages from the system and its services"
+if-removed = "You can't look up older problems any more"
+comes-back = false
+condition = "Only if you don't need older messages to look into a problem"
+clean = "tool"
+tool-command = "sudo journalctl --vacuum-size=500M"
+
+[[entry]]
+name = "Crash reports"
+path = "/var/crash"
+verdict = "safe"
+what = "Reports about programs that crashed"
+if-removed = "The reports can't be sent to developers any more"
+comes-back = false
+clean = "tool"
+tool-command = "sudo rm /var/crash/*.crash"
+families = ["apt"]
+
+[[entry]]
+name = "Crash dumps"
+path = "/var/lib/systemd/coredump"
+verdict = "safe"
+what = "The memory of programs that crashed, kept for debugging"
+if-removed = "Those crashes can't be debugged any more"
+comes-back = false
+clean = "tool"
+tool-command = "sudo rm /var/lib/systemd/coredump/core.*"
+
+[[entry]]
+name = "Temporary files"
+path = "/var/tmp"
+verdict = "review"
+what = "Temporary files that are kept when you restart"
+if-removed = "Programs that are running may lose their work. The system removes old files here by itself"
+comes-back = false
+
+# ---- System: containers and virtual machines ----
+
+[[entry]]
+name = "Crash kernel"
+path = "/var/lib/kdump"
+verdict = "protected"
+what = "What the system starts to record a kernel crash"
+if-removed = "Kernel crashes can't be recorded"
+comes-back = false
+
+[[entry]]
+name = "Docker data"
+path = "/var/lib/docker"
+verdict = "protected"
+what = "Docker images, containers and volumes"
+if-removed = "Docker breaks. Remove images and containers with docker instead"
+comes-back = false
+
+[[entry]]
+name = "containerd data"
+path = "/var/lib/containerd"
+verdict = "protected"
+what = "Container images and their files"
+if-removed = "Containers break. Remove images with their own tool instead"
+comes-back = false
+
+[[entry]]
+name = "Podman data"
+path = "/var/lib/containers"
+verdict = "protected"
+what = "Podman images, containers and volumes for all users"
+if-removed = "Podman breaks. Remove images and containers with podman instead"
+comes-back = false
+
+[[entry]]
+name = "Virtual machines"
+path = "/var/lib/libvirt"
+verdict = "protected"
+what = "Virtual machines, their disks and networks"
+if-removed = "Virtual machines are lost or stop working. Remove them in Virtual Machine Manager instead"
+comes-back = false
+
+# ---- System: the rest ----
+
+[[entry]]
+name = "Installed programs"
+path = "/usr"
+verdict = "protected"
+what = "Programs and libraries of your system"
+if-removed = "The system breaks. Remove programs with your package manager instead"
+comes-back = false
+
+[[entry]]
+name = "Startup files"
+path = "/boot"
+verdict = "protected"
+what = "Kernels and what starts your computer"
+if-removed = "Your computer may not start any more"
+comes-back = false
+
+[[entry]]
+name = "System settings"
+path = "/etc"
+verdict = "protected"
+what = "Settings of the system and its services"
+if-removed = "The system breaks"
+comes-back = false
+
+[[entry]]
+name = "Other programs"
+path = "/opt"
+verdict = "protected"
+what = "Programs that didn't come with your system"
+if-removed = "Those programs stop working. Remove them with their own uninstaller instead"
+comes-back = false
+
+[[entry]]
+name = "Swap file"
+path = "/swap.img"
+verdict = "protected"
+what = "Space the system uses when memory is full, and to hibernate"
+if-removed = "Programs may be stopped when memory runs out"
+comes-back = false
+
+[[entry]]
+name = "Swap file"
+path = "/swapfile"
+verdict = "protected"
+what = "Space the system uses when memory is full, and to hibernate"
+if-removed = "Programs may be stopped when memory runs out"
+comes-back = false
+
+# ---- Developer tools: downloaded packages ----
+
+[[entry]]
+name = "uv cache"
+path = "~/.cache/uv"
+verdict = "safe-if"
+what = "Python packages and versions that uv downloaded"
+if-removed = "Downloaded again when needed. Projects share files with this cache, so you may get back less space than shown"
+comes-back = true
+condition = "Only when uv isn't running, and no project uses uv with links to its cache"
+
+[[entry]]
+name = "pip cache"
+path = "~/.cache/pip"
+verdict = "safe"
+what = "Python packages that pip downloaded"
+if-removed = "Downloaded again when needed"
+comes-back = true
+
+[[entry]]
+name = "Poetry cache"
+path = "~/.cache/pypoetry"
+verdict = "review"
+what = "Python packages, and environments of your projects"
+if-removed = "Packages are downloaded again. Run poetry install in each project whose environment was here"
+comes-back = true
+
+[[entry]]
+name = "npm cache"
+path = "~/.npm/_cacache"
+verdict = "safe"
+what = "Packages that npm downloaded"
+if-removed = "Downloaded again when needed. Until then npm can't install without internet"
+comes-back = true
+
+[[entry]]
+name = "npx cache"
+path = "~/.npm/_npx"
+verdict = "safe"
+what = "Tools that you ran with npx"
+if-removed = "Downloaded again when needed"
+comes-back = true
+
+[[entry]]
+name = "Bun cache"
+path = "~/.bun/install/cache"
+verdict = "safe"
+what = "Packages that Bun downloaded"
+if-removed = "Downloaded again when needed"
+comes-back = true
+
+[[entry]]
+name = "pnpm store"
+path = "~/.local/share/pnpm/store"
+verdict = "safe-if"
+what = "Packages that pnpm shares between your projects"
+if-removed = "Downloaded again when needed. Projects share files with it, so you may get back less space than shown"
+comes-back = true
+condition = "Only when pnpm isn't running"
+
+[[entry]]
+name = "Yarn cache"
+path = "~/.cache/yarn"
+verdict = "safe"
+what = "Packages that Yarn downloaded"
+if-removed = "Downloaded again when needed"
+comes-back = true
+
+[[entry]]
+name = "Cargo packages"
+path = "~/.cargo/registry"
+verdict = "safe-if"
+what = "Rust packages that Cargo downloaded"
+if-removed = "Downloaded again on the next build. Until then you can't build without internet"
+comes-back = true
+condition = "Only when no Rust project is building"
+
+[[entry]]
+name = "Cargo packages from Git"
+path = "~/.cargo/git"
+verdict = "safe-if"
+what = "Rust packages that Cargo downloaded from Git"
+if-removed = "Downloaded again on the next build. Until then you can't build without internet"
+comes-back = true
+condition = "Only when no Rust project is building"
+
+[[entry]]
+name = "Go modules"
+path = "~/go/pkg/mod"
+verdict = "safe"
+what = "Go packages that your projects use"
+if-removed = "Downloaded again when needed"
+comes-back = true
+
+[[entry]]
+name = "Go build cache"
+path = "~/.cache/go-build"
+verdict = "safe"
+what = "Compiled Go packages"
+if-removed = "The next Go build takes longer"
+comes-back = true
+
+[[entry]]
+name = "Gradle cache"
+path = "~/.gradle/caches"
+verdict = "safe-if"
+what = "Packages and build output of Gradle projects"
+if-removed = "Downloaded and built again on the next build"
+comes-back = true
+condition = "Only when Gradle isn't running"
+
+[[entry]]
+name = "Maven packages"
+path = "~/.m2/repository"
+verdict = "review"
+what = "Packages that Maven downloaded, and those you installed yourself"
+if-removed = "Downloaded packages come back on the next build. Those you installed yourself don't"
+comes-back = true
+
+# ---- Developer tools: installed versions ----
+
+[[entry]]
+name = "Rust versions"
+path = "~/.rustup/toolchains"
+verdict = "keep"
+what = "The Rust compilers you installed"
+if-removed = "Rust projects can't be built until you install them again"
+comes-back = true
+
+[[entry]]
+name = "Python versions from uv"
+path = "~/.local/share/uv/python"
+verdict = "keep"
+what = "Python versions that uv installed"
+if-removed = "Environments that use them stop working"
+comes-back = true
+
+[[entry]]
+name = "Tools from uv"
+path = "~/.local/share/uv/tools"
+verdict = "keep"
+what = "Programs you installed with uv tool install"
+if-removed = "Those commands stop working"
+comes-back = true
+
+[[entry]]
+name = "Node.js versions from fnm"
+path = "~/.local/share/fnm"
+verdict = "keep"
+what = "Node.js versions that fnm installed"
+if-removed = "The node command stops working"
+comes-back = true
+
+# ---- Desktop ----
+
+[[entry]]
+name = "Thumbnails"
+path = "~/.cache/thumbnails"
+verdict = "safe"
+what = "Small previews of your pictures and videos"
+if-removed = "Made again when you open a folder"
+comes-back = true
+
+[[entry]]
+name = "Font cache"
+path = "~/.cache/fontconfig"
+verdict = "safe"
+what = "A list of your fonts"
+if-removed = "Made again when a program starts"
+comes-back = true
+
+[[entry]]
+name = "File search index"
+path = "~/.cache/tracker3"
+verdict = "safe-if"
+what = "What GNOME uses to find your files"
+if-removed = "Search misses files until the index is made again"
+comes-back = true
+condition = "Only if search may be incomplete for a while"
+
+[[entry]]
+name = "GNOME Software cache"
+path = "~/.cache/gnome-software"
+verdict = "safe"
+what = "Pictures and descriptions of apps"
+if-removed = "Downloaded again when needed"
+comes-back = true
+
+[[entry]]
+name = "App catalog"
+path = "~/.cache/appstream"
+verdict = "safe"
+what = "Descriptions of the apps you can install"
+if-removed = "Downloaded again when needed"
+comes-back = true
+
+[[entry]]
+name = "Graphics cache"
+path = "~/.cache/mesa_shader_cache"
+verdict = "safe"
+what = "Graphics code that was prepared for your graphics card"
+if-removed = "Games and 3D programs may stutter at first"
+comes-back = true
+
+[[entry]]
+name = "Graphics cache"
+path = "~/.cache/mesa_shader_cache_db"
+verdict = "safe"
+what = "Graphics code that was prepared for your graphics card"
+if-removed = "Games and 3D programs may stutter at first"
+comes-back = true
+
+[[entry]]
+name = "Trash"
+path = "~/.local/share/Trash"
+verdict = "review"
+what = "Files you moved to the Trash"
+if-removed = "They are gone for good"
+comes-back = false
+
+# ---- Browsers and apps ----
+
+[[entry]]
+name = "Helium cache"
+path = "~/.cache/net.imput.helium"
+verdict = "safe-if"
+what = "Parts of websites you visited"
+if-removed = "Websites load slower once"
+comes-back = true
+condition = "Close Helium first"
+
+[[entry]]
+name = "Firefox cache"
+path = "~/.cache/mozilla"
+verdict = "safe-if"
+what = "Parts of websites you visited"
+if-removed = "Websites load slower once"
+comes-back = true
+condition = "Close Firefox first"
+
+[[entry]]
+name = "Chrome cache"
+path = "~/.cache/google-chrome"
+verdict = "safe-if"
+what = "Parts of websites you visited"
+if-removed = "Websites load slower once"
+comes-back = true
+condition = "Close Chrome first"
+
+[[entry]]
+name = "Spotify cache"
+path = "~/.cache/spotify"
+verdict = "review"
+what = "Music that Spotify keeps, maybe including songs you downloaded"
+if-removed = "Songs you downloaded must be downloaded again"
+comes-back = true
+
+[[entry]]
+name = "Helium profile"
+path = "~/.config/net.imput.helium"
+verdict = "protected"
+what = "Bookmarks, history and saved passwords"
+if-removed = "You lose them, and are signed out everywhere"
+comes-back = false
+
+[[entry]]
+name = "Firefox profile"
+path = "~/.mozilla"
+verdict = "protected"
+what = "Bookmarks, history and saved passwords"
+if-removed = "You lose them, and are signed out everywhere"
+comes-back = false
+
+[[entry]]
+name = "Zen profile"
+path = "~/.var/app/app.zen_browser.zen"
+verdict = "protected"
+what = "Bookmarks, history, saved passwords and the cache"
+if-removed = "You lose them, and are signed out everywhere. Clear the cache in Zen instead"
+comes-back = false
+
+[[entry]]
+name = "Telegram media"
+path = "~/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata/temp_data"
+verdict = "safe-if"
+what = "Pictures, videos and files from your chats"
+if-removed = "Downloaded again when you open them"
+comes-back = true
+condition = "Close Telegram first"
+
+[[entry]]
+name = "App web cache"
+path = "~/.config/*/Cache"
+verdict = "safe-if"
+what = "Files that an app keeps to start and run faster"
+if-removed = "The app starts slower once"
+comes-back = true
+condition = "Close the app first"
+
+[[entry]]
+name = "App code cache"
+path = "~/.config/*/Code Cache"
+verdict = "safe-if"
+what = "Files that an app keeps to start and run faster"
+if-removed = "The app starts slower once"
+comes-back = true
+condition = "Close the app first"
+
+[[entry]]
+name = "App graphics cache"
+path = "~/.config/*/GPUCache"
+verdict = "safe-if"
+what = "Files that an app keeps to start and run faster"
+if-removed = "The app starts slower once"
+comes-back = true
+condition = "Close the app first"
+
+[[entry]]
+name = "App graphics cache"
+path = "~/.config/*/DawnCache"
+verdict = "safe-if"
+what = "Files that an app keeps to start and run faster"
+if-removed = "The app starts slower once"
+comes-back = true
+condition = "Close the app first"
+
+[[entry]]
+name = "App graphics cache"
+path = "~/.config/*/DawnGraphiteCache"
+verdict = "safe-if"
+what = "Files that an app keeps to start and run faster"
+if-removed = "The app starts slower once"
+comes-back = true
+condition = "Close the app first"
+
+[[entry]]
+name = "App graphics cache"
+path = "~/.config/*/DawnWebGPUCache"
+verdict = "safe-if"
+what = "Files that an app keeps to start and run faster"
+if-removed = "The app starts slower once"
+comes-back = true
+condition = "Close the app first"
+
+[[entry]]
+name = "App graphics cache"
+path = "~/.config/*/ShaderCache"
+verdict = "safe-if"
+what = "Files that an app keeps to start and run faster"
+if-removed = "The app starts slower once"
+comes-back = true
+condition = "Close the app first"
+
+[[entry]]
+name = "App graphics cache"
+path = "~/.config/*/GrShaderCache"
+verdict = "safe-if"
+what = "Files that an app keeps to start and run faster"
+if-removed = "The app starts slower once"
+comes-back = true
+condition = "Close the app first"
+
+[[entry]]
+name = "App code cache"
+path = "~/.config/*/CachedData"
+verdict = "safe-if"
+what = "Files that an app keeps to start and run faster"
+if-removed = "The app starts slower once"
+comes-back = true
+condition = "Close the app first"
+
+[[entry]]
+name = "App web cache"
+path = "~/.config/*/Service Worker/CacheStorage"
+verdict = "safe-if"
+what = "Files that an app keeps to start and run faster"
+if-removed = "The app starts slower once"
+comes-back = true
+condition = "Close the app first"
+
+[[entry]]
+name = "App code cache"
+path = "~/.config/*/Service Worker/ScriptCache"
+verdict = "safe-if"
+what = "Files that an app keeps to start and run faster"
+if-removed = "The app starts slower once"
+comes-back = true
+condition = "Close the app first"
+
+[[entry]]
+name = "App crash reports"
+path = "~/.config/*/Crashpad"
+verdict = "safe-if"
+what = "Reports about times that an app crashed"
+if-removed = "The reports can't be sent to developers any more"
+comes-back = false
+condition = "Close the app first"
+
+[[entry]]
+name = "App logs"
+path = "~/.config/*/logs"
+verdict = "safe-if"
+what = "Messages that an app wrote down"
+if-removed = "You can't look up older problems of the app any more"
+comes-back = false
+condition = "Close the app first"
+
+# ---- Editors and coding assistants ----
+
+[[entry]]
+name = "Zed agents"
+path = "~/.local/share/zed/external_agents"
+verdict = "safe-if"
+what = "Coding agents that Zed downloaded"
+if-removed = "Downloaded again when needed"
+comes-back = true
+condition = "Close Zed first"
+
+[[entry]]
+name = "Zed language support"
+path = "~/.local/share/zed/languages"
+verdict = "safe-if"
+what = "Language servers that Zed downloaded"
+if-removed = "Code completion doesn't work until they are downloaded again"
+comes-back = true
+condition = "Close Zed first"
+
+[[entry]]
+name = "Node.js for Zed"
+path = "~/.local/share/zed/node"
+verdict = "safe-if"
+what = "The Node.js that Zed extensions use"
+if-removed = "Downloaded again when needed"
+comes-back = true
+condition = "Close Zed first"
+
+[[entry]]
+name = "Copilot for Zed"
+path = "~/.local/share/zed/copilot"
+verdict = "safe-if"
+what = "The Copilot that Zed downloaded"
+if-removed = "Downloaded again when needed"
+comes-back = true
+condition = "Close Zed first"
+
+[[entry]]
+name = "Zed extensions"
+path = "~/.local/share/zed/extensions"
+verdict = "review"
+what = "Extensions you installed in Zed"
+if-removed = "You have to install them again"
+comes-back = true
+
+[[entry]]
+name = "Zed history"
+path = "~/.local/share/zed/db"
+verdict = "keep"
+what = "Recent projects, open files and chats with agents"
+if-removed = "You lose them"
+comes-back = false
+
+[[entry]]
+name = "Zed settings"
+path = "~/.config/zed"
+verdict = "keep"
+what = "Settings, shortcuts and themes"
+if-removed = "You have to set up Zed again"
+comes-back = false
+
+[[entry]]
+name = "Claude Code sessions"
+path = "~/.claude/projects"
+verdict = "review"
+what = "Your past sessions"
+if-removed = "You can't continue or read them any more"
+comes-back = false
+
+[[entry]]
+name = "Claude Code settings"
+path = "~/.claude"
+verdict = "keep"
+what = "Settings, memory, plugins and skills"
+if-removed = "You have to set up Claude Code again"
+comes-back = false
+
+[[entry]]
+name = "Codex sessions"
+path = "~/.codex/sessions"
+verdict = "review"
+what = "Your past sessions"
+if-removed = "You can't continue or read them any more"
+comes-back = false
+
+[[entry]]
+name = "Codex packages"
+path = "~/.codex/packages"
+verdict = "review"
+what = "Versions of Codex that it downloaded"
+if-removed = "Codex may not start until it is downloaded again"
+comes-back = true
+
+[[entry]]
+name = "Codex temporary files"
+path = "~/.codex/.tmp"
+verdict = "safe-if"
+what = "Files that Codex uses while it works"
+if-removed = "Made again when needed"
+comes-back = true
+condition = "Close Codex first"
+
+[[entry]]
+name = "Codex cache"
+path = "~/.codex/cache"
+verdict = "safe-if"
+what = "Files that Codex keeps to work faster"
+if-removed = "Made again when needed"
+comes-back = true
+condition = "Close Codex first"
+
+[[entry]]
+name = "Codex tools"
+path = "~/.cache/codex-runtimes"
+verdict = "safe-if"
+what = "Programs that Codex downloaded to run code"
+if-removed = "Downloaded again when needed"
+comes-back = true
+condition = "Close Codex first"
+
+[[entry]]
+name = "VS Code extensions"
+path = "~/.vscode/extensions"
+verdict = "review"
+what = "Extensions you installed in VS Code"
+if-removed = "You have to install them again"
+comes-back = true
+
+[[entry]]
+name = "VS Code downloads"
+path = "~/.config/Code/CachedExtensionVSIXs"
+verdict = "safe"
+what = "Extensions that VS Code downloaded and has already installed"
+if-removed = "Downloaded again when needed"
+comes-back = true
+
+[[entry]]
+name = "VS Code project data"
+path = "~/.config/Code/User/workspaceStorage"
+verdict = "review"
+what = "What VS Code and its extensions remember about each project"
+if-removed = "Open files, history and extension data of your projects are gone"
+comes-back = false
+
+[[entry]]
+name = "Copilot cache"
+path = "~/.cache/copilot"
+verdict = "safe-if"
+what = "Files that Copilot keeps to work faster"
+if-removed = "Downloaded again when needed"
+comes-back = true
+condition = "Close programs that use Copilot first"
+
+[[entry]]
+name = "JetBrains cache"
+path = "~/.cache/JetBrains"
+verdict = "safe-if"
+what = "Indexes and caches of IntelliJ, PyCharm and others"
+if-removed = "Projects are indexed again, which takes a while"
+comes-back = true
+condition = "Close your JetBrains programs first"
+
+# ---- Your own files ----
+
+[[entry]]
+name = "Documents"
+path = "~/Documents"
+user-dir = "XDG_DOCUMENTS_DIR"
+verdict = "protected"
+what = "Your own files"
+if-removed = "They can't be made again"
+comes-back = false
+
+[[entry]]
+name = "Pictures"
+path = "~/Pictures"
+user-dir = "XDG_PICTURES_DIR"
+verdict = "protected"
+what = "Your own files"
+if-removed = "They can't be made again"
+comes-back = false
+
+[[entry]]
+name = "Videos"
+path = "~/Videos"
+user-dir = "XDG_VIDEOS_DIR"
+verdict = "protected"
+what = "Your own files"
+if-removed = "They can't be made again"
+comes-back = false
+
+[[entry]]
+name = "Music"
+path = "~/Music"
+user-dir = "XDG_MUSIC_DIR"
+verdict = "protected"
+what = "Your own files"
+if-removed = "They can't be made again"
+comes-back = false
+
+[[entry]]
+name = "Desktop"
+path = "~/Desktop"
+user-dir = "XDG_DESKTOP_DIR"
+verdict = "protected"
+what = "Your own files"
+if-removed = "They can't be made again"
+comes-back = false
+
+[[entry]]
+name = "Templates"
+path = "~/Templates"
+user-dir = "XDG_TEMPLATES_DIR"
+verdict = "protected"
+what = "Your own files"
+if-removed = "They can't be made again"
+comes-back = false
+
+[[entry]]
+name = "Public"
+path = "~/Public"
+user-dir = "XDG_PUBLICSHARE_DIR"
+verdict = "protected"
+what = "Your own files"
+if-removed = "They can't be made again"
+comes-back = false
+
+[[entry]]
+name = "Downloads"
+path = "~/Downloads"
+user-dir = "XDG_DOWNLOAD_DIR"
+verdict = "review"
+what = "Files you downloaded"
+if-removed = "You have to find and download them again"
+comes-back = false
+
+[[entry]]
+name = "AppImages"
+path = "~/AppImages"
+verdict = "keep"
+what = "Apps that run without being installed"
+if-removed = "Those apps are gone"
+comes-back = false
+
+[[entry]]
+name = "Applications"
+path = "~/Applications"
+verdict = "keep"
+what = "Apps that run without being installed"
+if-removed = "Those apps are gone"
+comes-back = false
+
+# ---- Keys and passwords ----
+
+[[entry]]
+name = "SSH keys"
+path = "~/.ssh"
+verdict = "protected"
+what = "Keys that sign you in to other computers"
+if-removed = "You may lose access for good"
+comes-back = false
+
+[[entry]]
+name = "GPG keys"
+path = "~/.gnupg"
+verdict = "protected"
+what = "Keys that encrypt and sign your files and mail"
+if-removed = "You may lose access for good"
+comes-back = false
+
+[[entry]]
+name = "Password store"
+path = "~/.password-store"
+verdict = "protected"
+what = "Your passwords"
+if-removed = "You may lose access for good"
+comes-back = false
+
+[[entry]]
+name = "Keyrings"
+path = "~/.local/share/keyrings"
+verdict = "protected"
+what = "Passwords that your desktop saved"
+if-removed = "You may lose access for good"
+comes-back = false
+
+[[entry]]
+name = "Certificates"
+path = "~/.pki"
+verdict = "protected"
+what = "Certificates that browsers use"
+if-removed = "You may lose access for good"
+comes-back = false
+
+[[entry]]
+name = "AWS settings"
+path = "~/.aws"
+verdict = "protected"
+what = "Keys for your AWS account"
+if-removed = "You may lose access for good"
+comes-back = false
+
+[[entry]]
+name = "Kubernetes settings"
+path = "~/.kube"
+verdict = "protected"
+what = "Keys for your clusters"
+if-removed = "You may lose access for good"
+comes-back = false
+
+[[entry]]
+name = "Docker settings"
+path = "~/.docker"
+verdict = "protected"
+what = "Docker settings and sign-ins"
+if-removed = "You may lose access for good"
+comes-back = false

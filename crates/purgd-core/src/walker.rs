@@ -1,5 +1,3 @@
-//! What is on the disk? Walks folders in parallel and adds up their sizes.
-//!
 //! Only metadata is read. Files are never opened and symlinks never followed.
 
 mod sensitive;
@@ -21,21 +19,17 @@ use crate::platform::{FileId, Home, Mount, id_of, other_places};
 use sensitive::Sensitive;
 pub use sensitive::user_homes;
 
-/// Files that take up at least this much are listed.
 pub const LARGE_FILE: u64 = 100_000_000;
 
-/// A folder with one of these is a project, or a Python environment.
 const PROJECT_MARKERS: &str =
     ".git Cargo.toml package.json pyproject.toml go.mod pom.xml build.gradle pyvenv.cfg";
 
-/// What to walk.
 pub struct Walk<'a> {
     pub roots: &'a [PathBuf],
-    /// All mounts. A mount point is only entered if it is one of the roots.
+    /// A mount point is only entered if it is one of the roots.
     pub mounts: &'a [Mount],
-    /// Home folders. Sensitive folders inside them are only sized.
+    /// Sensitive folders inside them are only sized.
     pub homes: &'a [Home],
-    /// Set this to stop early.
     pub stop: &'a AtomicBool,
     /// Called now and then, from any thread.
     pub progress: &'a (dyn Fn(Totals) + Sync),
@@ -43,7 +37,6 @@ pub struct Walk<'a> {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Totals {
-    /// Space taken up on the disk.
     pub disk: u64,
     /// The size that files report.
     pub apparent: u64,
@@ -67,7 +60,6 @@ pub struct Folder {
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LargeFile {
     pub path: PathBuf,
-    /// Index in [`Scan::folders`] of the folder that it is in.
     pub folder: u32,
     pub id: FileId,
     pub disk: u64,
@@ -76,7 +68,6 @@ pub struct LargeFile {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Project {
-    /// Index in [`Scan::folders`].
     pub folder: u32,
     pub markers: Vec<&'static str>,
 }
@@ -86,35 +77,27 @@ pub struct Scan {
     /// In seconds since 1970, like `finished`.
     pub started: i64,
     pub finished: i64,
-    /// Every folder, parents before what is inside them. Nothing inside a
-    /// sensitive folder is listed, here or below.
+    /// Parents before what is inside them. Nothing inside a sensitive folder is listed.
     pub folders: Vec<Folder>,
-    /// By folder. A file with several names is listed once, in the folder where it
-    /// counts.
+    /// By folder. A file with several names is listed once, in the folder where it counts.
     pub large_files: Vec<LargeFile>,
     pub projects: Vec<Project>,
-    /// Mount points that were not entered, and other places with the same files as
-    /// a root.
+    /// Mount points that were not entered, and other places with the same files as a root.
     pub boundaries: Vec<PathBuf>,
-    /// Btrfs subvolumes that are not mounted. Not entered either, so their files
-    /// are not in any size here.
+    /// Btrfs subvolumes that are not mounted. Not entered, so their files are not in any size here.
     pub subvolumes: Vec<PathBuf>,
-    /// Folders that could not be read, or only in part.
     pub unreadable: Vec<PathBuf>,
-    /// The same inside sensitive folders, where paths are not listed.
+    /// Only a number, as paths in sensitive folders are not listed.
     pub unreadable_sensitive: usize,
-    /// Folders where something could not be read, so that the size is too low. For a
-    /// sensitive folder this is about everything inside.
+    /// Something in these could not be read. For a sensitive folder, that is anywhere inside.
     pub incomplete: HashSet<u32>,
-    /// Files with several names, by device and inode. Their space is only free again
-    /// once all names are gone. Some systems have millions, so little is kept.
+    /// By device and inode. Their space is only free again once all names are gone. Some systems
+    /// have millions, so little is kept.
     pub(crate) links: HashMap<u64, HashMap<u64, Link>>,
     pub(crate) names: Vec<Name>,
-    /// The walk was stopped early, so sizes are too low.
     pub stopped: bool,
 }
 
-/// A folder waiting to be read.
 struct Job {
     path: PathBuf,
     /// Device and inode, to notice if another folder takes its place.
@@ -139,7 +122,6 @@ struct State {
 #[derive(Debug)]
 pub(crate) struct Link {
     pub disk: u64,
-    /// Names that were not found.
     pub missing: u32,
     /// Index in [`Scan::names`] of the name that counts.
     first: u32,
@@ -148,7 +130,6 @@ pub(crate) struct Link {
 #[derive(Debug)]
 pub(crate) struct Name {
     folder: u32,
-    /// The file's next name.
     next: Option<NonZeroU32>,
 }
 
@@ -160,7 +141,6 @@ struct Walker<'a> {
     changed: Condvar,
 }
 
-/// What reading one folder gave.
 #[derive(Default)]
 struct Found {
     totals: Totals,
@@ -189,15 +169,14 @@ impl Scan {
             .flat_map(|(device, links)| links.iter().map(|(inode, link)| ((*device, *inode), link)))
     }
 
-    /// The folder of each name that a file has. It counts in the first.
+    /// It counts in the first.
     pub(crate) fn folders_of(&self, link: &Link) -> impl Iterator<Item = u32> {
         let name = |i: u32| &self.names[i as usize];
         let next = move |last: &&Name| last.next.map(|next| name(next.get()));
         iter::successors(Some(name(link.first)), next).map(|name| name.folder)
     }
 
-    /// Adds every folder's totals to its parent's. Going backwards, a folder is
-    /// complete before it is added.
+    /// Going backwards, a folder is complete before it is added to its parent.
     fn add_up(&mut self) {
         for i in (0..self.folders.len()).rev() {
             let Folder { parent, totals, .. } = self.folders[i];
@@ -299,7 +278,6 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Reads folders until none are left and nobody can add more.
     fn work(&self) {
         let mut state = self.state.lock().unwrap();
         loop {
@@ -434,7 +412,6 @@ impl State {
         }
     }
 
-    /// Lists a folder and queues it for reading.
     fn add_folder(&mut self, mut job: Job, parent: Option<u32>) {
         job.folder = u32::try_from(self.scan.folders.len()).expect("fewer than 4 billion folders");
         let name = parent.and_then(|_| job.path.file_name());

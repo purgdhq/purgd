@@ -1,5 +1,4 @@
-//! One door in: everything that the CLI and the app can do, with results that can be
-//! shown or turned into JSON.
+//! One door in: everything that the CLI and the app can do.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
@@ -92,9 +91,7 @@ pub struct Report<'f> {
     pub trash_bytes: u64,
     /// Everything else in the home.
     pub kept_bytes: u64,
-    /// Programs of this user that could not be checked.
     pub unchecked: &'f BTreeSet<String>,
-    /// Folders that could not be read.
     pub unreadable: usize,
     pub items: Vec<Item<'f>>,
 }
@@ -225,8 +222,7 @@ impl Engine {
         roots
     }
 
-    /// The type of the filesystem that the home is on, and how much of all scanned
-    /// ones is used.
+    /// The type of the filesystem that the home is on, and how much of all scanned ones is used.
     pub fn used(&self) -> (&str, u64) {
         let home = mount_holding(&self.mounts, &self.home.path);
         let mut disks: HashMap<&str, &Path> = HashMap::new();
@@ -383,8 +379,7 @@ impl Engine {
         self.each("restore", items)
     }
 
-    /// Deletes these for good. The caller must have shown exactly these to the user,
-    /// who said yes.
+    /// Deletes these for good. The caller must have shown exactly these to the user, who said yes.
     pub fn delete(&self, items: &[&Trashed]) -> Result<Vec<Action>> {
         self.each("delete", items)
     }
@@ -642,8 +637,7 @@ impl Report<'_> {
     }
 }
 
-/// Finds the only one that a text can mean: by path, id, the first words of that, or
-/// the name of a folder that it is in.
+/// Finds the only item a text can mean: by path, id, its first words, or a folder that it is in.
 pub fn find(text: &str, home: &Path, items: &[(&str, &Path)]) -> Result<Option<usize>> {
     let full = match text.strip_prefix("~/") {
         Some(inside) => home.join(inside),
@@ -683,7 +677,6 @@ fn done(what: &str, path: &Path, bytes: u64, result: &Result<Action, String>) ->
     result.clone().unwrap_or_else(|error| refused(&error))
 }
 
-/// `App web cache` as `app-web-cache`.
 fn slug(name: &str) -> String {
     let words = name.split(|c: char| !c.is_alphanumeric());
     let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();

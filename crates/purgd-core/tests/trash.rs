@@ -101,7 +101,6 @@ fn a_name_that_is_taken_gets_a_number() {
     let mut names = Vec::new();
     for item in trash.list().unwrap() {
         let text = fs::read_to_string(home.path.join("data/Trash/files").join(&item.name)).unwrap();
-        // Each has its own content.
         let expected = item
             .original
             .map_or("x".into(), |p| p.parent().unwrap().to_owned());

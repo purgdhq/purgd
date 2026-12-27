@@ -1,7 +1,4 @@
-//! Is it safe? Turns a scan into findings: what purgd knows about, what may be
-//! cleaned, and what that gives back. What it doesn't know is not a finding.
-//!
-//! Nothing is read from the disk here.
+//! Nothing is read from the disk here: this only judges what the scan found.
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
@@ -15,8 +12,7 @@ use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, Verdict};
 use crate::platform::{FileId, OpenFiles};
 use crate::walker::{Scan, Totals};
 
-/// Folders that a tool makes right inside a project that has the file `marker`. `.`
-/// is the folder that has it.
+/// What a tool makes in a project that has the file `marker`. `.` is the folder that has it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Build {
@@ -27,9 +23,8 @@ pub(crate) struct Build {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum About {
-    /// Index in [`Scan::folders`].
     Folder(u32),
-    /// Index in [`Scan::large_files`]. Smaller files are not found on their own.
+    /// Smaller files are not found on their own.
     File(usize),
 }
 
@@ -38,7 +33,6 @@ pub enum Source {
     BuiltIn,
     UserRule,
     Build,
-    /// Kept by another program, see [`leftovers`](crate::leftovers).
     Leftover,
 }
 
@@ -54,7 +48,6 @@ pub struct Finding<'a> {
     pub id: FileId,
     #[serde(skip)]
     pub source: Source,
-    /// Explains it: what it is, what happens if it is removed, and so on.
     #[serde(flatten)]
     pub entry: Cow<'a, Entry>,
     /// Can be stricter than the entry's. Then `reason` says why.
@@ -64,31 +57,25 @@ pub struct Finding<'a> {
     /// `None` if it must not be cleaned.
     #[serde(skip)]
     pub clean: Option<Clean>,
-    /// The space that is free again if only this is cleaned, and not the findings
-    /// inside it.
+    /// If only this is cleaned, and not the findings inside it.
     #[serde(rename = "bytes")]
     pub freed: u64,
-    /// Files that are gone then. Not those that still have names elsewhere.
+    /// Not those that still have names elsewhere.
     #[serde(skip)]
     pub files: u64,
-    /// When anything inside was last modified, in seconds since 1970.
     #[serde(rename = "changed")]
     pub newest: i64,
     /// Space of files that also have names outside this finding, so it stays.
     #[serde(rename = "shared_bytes")]
     pub shared: u64,
-    /// Something inside could not be read, so the size is too low.
     pub size_incomplete: bool,
-    /// The finding around this one, as an index.
     #[serde(skip)]
     pub outer: Option<usize>,
     #[serde(skip)]
     pub user_override: bool,
-    /// Something inside must or may have to stay, so it can't be cleaned as a whole.
     #[serde(skip)]
     pub holds_protected: bool,
-    /// Programs that work in this folder or have it open. This doesn't look at the
-    /// files inside, and programs of other users can't always be read. So empty
+    /// Programs that work in this folder or have it open, not the files inside. So empty
     /// doesn't mean unused: cleaning has to check every file again.
     #[serde(skip)]
     pub in_use: BTreeSet<String>,
@@ -97,19 +84,16 @@ pub struct Finding<'a> {
 pub struct Assessment<'a> {
     /// Outer ones before those inside them.
     pub findings: Vec<Finding<'a>>,
-    /// Programs of this user that could not be checked.
     pub unchecked: BTreeSet<String>,
     shared: Shared,
 }
 
-/// Space of files with several names, by the findings that have them. `None` is for
-/// names outside of all findings, or that were not found.
+/// By the findings that have a name of the file. `None` is for names outside of all, or not found.
 type Shared = HashMap<Vec<Option<usize>>, u64>;
 
 struct Assessor<'a, 's> {
     scan: &'s Scan,
     catalog: &'a Catalog,
-    /// What is in each project, by folder.
     projects: HashMap<u32, &'s [&'static str]>,
     findings: Vec<Finding<'a>>,
 }
@@ -122,7 +106,6 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Assess
         projects: projects.collect(),
         findings: Vec::new(),
     };
-    // The innermost finding that each folder is in.
     let mut around: Vec<Option<usize>> = Vec::with_capacity(scan.folders.len());
     for (i, folder) in (0..).zip(&scan.folders) {
         let outer = folder.parent.and_then(|parent| around[parent as usize]);
@@ -153,8 +136,7 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Assess
 }
 
 impl Assessment<'_> {
-    /// The space that is free again if exactly these findings are cleaned together. A
-    /// file with several names only counts if all of them are in there.
+    /// A file with several names only counts if all of them are in the selection.
     pub fn freed(&self, selection: impl IntoIterator<Item = usize>) -> u64 {
         let selection: HashSet<_> = selection.into_iter().map(Some).collect();
         let alone = selection.iter().flatten().map(|i| self.findings[*i].freed);
@@ -163,8 +145,7 @@ impl Assessment<'_> {
         alone.chain(shared.map(|(_, bytes)| *bytes)).sum()
     }
 
-    /// Where the other names of shared files are, most space first. `None` if that is
-    /// outside of all findings.
+    /// `None` if the other names are outside of all findings.
     pub fn shared_with(&self, finding: usize) -> Vec<Option<usize>> {
         let mut others = HashMap::new();
         let shared = self.shared.iter();
@@ -181,8 +162,7 @@ impl Assessment<'_> {
 }
 
 impl<'a> Assessor<'a, '_> {
-    /// Adds a finding if there is one about exactly this. Returns the innermost
-    /// finding that it is in.
+    /// Returns the innermost finding that it is in.
     fn look_at(&mut self, about: About, totals: Totals, outer: Option<usize>) -> Option<usize> {
         let Some((path, source, entry, user_override)) = self.identify(about, totals, outer) else {
             return outer;
@@ -277,8 +257,7 @@ impl<'a> Assessor<'a, '_> {
         Some((path, Source::Build, Cow::Borrowed(entry), false))
     }
 
-    /// Whether what a rule says about age and size is true. Nothing has to be true
-    /// for a folder to be protected.
+    /// Nothing has to be true for a folder to be protected.
     fn applies(&self, entry: &Entry, totals: Totals) -> bool {
         let age = (self.scan.started - totals.newest) / (24 * 60 * 60);
         let is_old = entry.older_than_days.is_none_or(|days| age >= days.into());
@@ -294,9 +273,8 @@ impl<'a> Assessor<'a, '_> {
         }
     }
 
-    /// Whether a folder is build output of the project around it, or by itself. Programs
-    /// that are installed in the home look like projects too, but break without it. They
-    /// are in hidden folders or in the `node_modules` of a package manager.
+    /// Programs that are installed in the home look like projects too, but break without it.
+    /// They are in hidden folders or in the `node_modules` of a package manager.
     fn build_output(&self, i: u32, parent: Option<u32>, name: &OsStr) -> Option<&'static Entry> {
         let find = |folder: u32, name: &OsStr| {
             let markers = self.projects.get(&folder)?;
@@ -319,7 +297,6 @@ impl<'a> Assessor<'a, '_> {
         })
     }
 
-    /// Adds what is known about a folder to its finding and to those around it.
     fn add_use(
         &mut self,
         mut finding: Option<usize>,
@@ -334,7 +311,6 @@ impl<'a> Assessor<'a, '_> {
         }
     }
 
-    /// Takes files that have names elsewhere out of what each finding frees.
     fn share(&mut self, around: &[Option<usize>]) -> Shared {
         let files = self.findings.iter().enumerate();
         let files = files.filter_map(|(i, found)| match found.about {
@@ -367,8 +343,6 @@ impl<'a> Assessor<'a, '_> {
         shared
     }
 
-    /// Decides how each finding may be cleaned: not if it must stay, or if something
-    /// inside must.
     fn keep_what_is_inside(&mut self) {
         let mut inside: Vec<Vec<String>> = vec![Vec::new(); self.findings.len()];
         // Inner ones come first this way.

@@ -18,7 +18,6 @@ fn scan(roots: &[PathBuf]) -> Scan {
     walk(roots, &[Home::new(roots[0].clone())], &[])
 }
 
-/// A small scan, and where to keep a database.
 fn setup() -> (Fixture, Scan, PathBuf) {
     let fixture = Fixture::new().dir("tree/a/.git").dir("tree/b");
     let scan = scan(&[fixture.root().join("tree")]);
@@ -26,7 +25,6 @@ fn setup() -> (Fixture, Scan, PathBuf) {
     (fixture, scan, path)
 }
 
-/// Makes every `event` on `table` fail.
 fn fail(db: &Connection, event: &str, table: &str) {
     let action = "BEGIN SELECT RAISE(ABORT, 'no'); END";
     db.execute_batch(&format!(

@@ -1,5 +1,3 @@
-//! `purgd explain`: what an item is, and what happens if it goes.
-
 use purgd_core::catalog::{Clean, Verdict};
 use purgd_core::engine::{Details, Engine, Failure, Found, Group, Item};
 use serde_json::json;
@@ -92,7 +90,6 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
     Ok(true)
 }
 
-/// Asks whether to add a Review item to the next plan.
 fn ask(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(), Failure> {
     if !screen.can_ask {
         let clean = format!("purgd clean --review {short}");
@@ -120,7 +117,6 @@ fn in_plan(screen: &mut Screen) {
     screen.advise(next("Want to see the plan?"), "purgd clean", text);
 }
 
-/// Space that stays because something else uses it too.
 fn shared(details: &Details, screen: &Screen) -> Vec<Line> {
     let finding = details.item.finding;
     if finding.shared == 0 {

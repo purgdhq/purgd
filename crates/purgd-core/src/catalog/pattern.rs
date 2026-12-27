@@ -13,23 +13,19 @@ use crate::platform::Home;
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Pattern {
-    /// Whether it starts at a home folder, which is then still to be filled in.
     in_home: bool,
     pub(crate) parts: Vec<Part>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Part {
-    /// Any of these names. Usually there is one.
     Names(Vec<OsString>),
-    /// A name with `*` in it.
     Like(String),
     One,
     Any,
 }
 
 impl Part {
-    /// Whether one name can fit both.
     pub(super) fn meets(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Names(mine), Self::Names(other)) => mine.iter().any(|n| other.contains(n)),
@@ -80,13 +76,11 @@ impl fmt::Display for Pattern {
 }
 
 impl Pattern {
-    /// Whether at most one path matches.
     pub(crate) fn is_exact(&self) -> bool {
         let mut parts = self.parts.iter();
         parts.all(|part| matches!(part, Part::Names(names) if names.len() == 1))
     }
 
-    /// This pattern with one more part, which is any of these names.
     pub(super) fn join(&self, names: &[String]) -> Self {
         let mut joined = self.clone();
         let names = names.iter().map(OsString::from).collect();
@@ -94,14 +88,13 @@ impl Pattern {
         joined
     }
 
-    /// The same pattern with the home folder filled in.
     pub(super) fn resolve(&self, home: &Path) -> Self {
         let mut resolved = Self::exactly(if self.in_home { home } else { Path::new("/") });
         resolved.parts.extend_from_slice(&self.parts);
         resolved
     }
 
-    /// This pattern in a home, and also where the user moved the folder that it is in.
+    /// Also where the user moved the folder that it is in.
     pub(crate) fn places(&self, home: &Home) -> Vec<Self> {
         let moved = home.moved.iter().filter(|_| self.in_home);
         let moved = moved.filter_map(|(usual, folder)| {
@@ -113,7 +106,6 @@ impl Pattern {
         iter::once(self.resolve(&home.path)).chain(moved).collect()
     }
 
-    /// Only this path.
     pub(crate) fn exactly(path: impl AsRef<Path>) -> Self {
         let path = path.as_ref();
         let names = path.strip_prefix("/").unwrap_or(path).iter();
@@ -127,9 +119,8 @@ impl Pattern {
         Some(path.parts.len() - covered(&self.parts, &path.parts)?)
     }
 
-    /// Whether a folder that matches could be one that `other` matches, or be
-    /// around it. If this has a `**`, a name in it doesn't count as the `*` of
-    /// `other`: `~/**/build` would always be a problem, as an app can have any name.
+    /// If this has a `**`, a name in it doesn't count as the `*` of `other`: `~/**/build`
+    /// would always be a problem, as an app can have any name.
     pub(super) fn can_hold(&self, other: &Self) -> bool {
         let is_wide = self.parts.contains(&Part::Any);
         let parts = other.parts.iter().map(|part| match part {
@@ -140,8 +131,7 @@ impl Pattern {
         (0..=parts.len()).any(|end| overlap(&self.parts, &parts[..end]))
     }
 
-    /// Whether everything that matches is in a folder that `other` matches, which
-    /// must be without `**`.
+    /// `other` must be without `**`.
     pub(super) fn is_inside(&self, other: &Self) -> bool {
         let mut pairs = self.parts.iter().zip(&other.parts);
         self.parts.len() >= other.parts.len()
@@ -151,8 +141,7 @@ impl Pattern {
             })
     }
 
-    /// For choosing between patterns: the most names wins, then the most parts of
-    /// names, then the fewest `**`.
+    /// The most names wins, then the most parts of names, then the fewest `**`.
     pub(super) fn precision(&self) -> (usize, usize, Reverse<usize>) {
         let count = |test: fn(&&Part) -> bool| self.parts.iter().filter(test).count();
         let names = count(|part| matches!(part, Part::Names(_)));
@@ -161,7 +150,6 @@ impl Pattern {
     }
 }
 
-/// Whether `*` in `text` can stand for something, or nothing, so that it is `name`.
 fn is_like(name: &str, text: &str) -> bool {
     let mut texts = text.split('*');
     let (first, last) = (texts.next(), texts.next_back());
@@ -189,7 +177,6 @@ fn covered(parts: &[Part], names: &[Part]) -> Option<usize> {
     }
 }
 
-/// Whether some path matches both.
 fn overlap(a: &[Part], b: &[Part]) -> bool {
     match (a, b) {
         ([], []) => true,

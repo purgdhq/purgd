@@ -1,5 +1,4 @@
-//! The purgd command. Everything that matters happens in `purgd_core::engine`; this
-//! only reads arguments and shows results.
+//! Thin on purpose: everything that matters happens in `purgd_core::engine`.
 
 mod clean;
 mod explain;
@@ -152,7 +151,6 @@ fn fail(failure: &Failure, screen: &mut Screen) {
     }
 }
 
-/// What a command or option does, below headings.
 const HELP: &str = "\
 First time here
 
@@ -176,7 +174,6 @@ Options
 
 Nothing is deleted without asking. purgd works offline and sends nothing anywhere.";
 
-/// For people who are here for the first time, or want to know what else there is.
 fn help(screen: &mut Screen) {
     let about =
         "Finds what takes space, explains each item, and moves only what you choose to the Trash.";

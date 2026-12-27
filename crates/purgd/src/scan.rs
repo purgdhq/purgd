@@ -1,5 +1,3 @@
-//! `purgd scan`: what takes space, grouped by how safe it is.
-
 use std::cmp::Reverse;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -16,7 +14,6 @@ use crate::screen::{
 /// Items below this are only counted.
 const SMALL: u64 = 1_000_000;
 
-/// How far the scan is.
 #[derive(Clone, Copy, Default)]
 struct State {
     programs: Option<usize>,
@@ -25,7 +22,6 @@ struct State {
     is_explaining: bool,
 }
 
-/// Scans with moving signs. Everything but `history` and the Trash starts with this.
 pub fn look<'e>(engine: &'e Engine, screen: &mut Screen, save: bool) -> Result<Found<'e>, Failure> {
     let (disk, used) = engine.used();
     let home = &engine.home.path;
@@ -67,7 +63,6 @@ pub fn go_on(engine: &Engine) -> Result<(), Failure> {
     }
 }
 
-/// The steps while scanning, each with its sign.
 fn steps(state: State, spinner: &str, place: &str, used: u64) -> Vec<Line> {
     let step = |sign: Span, name: &str, rest: Line| {
         let start = [sign.left(3), plain(name).left(28)];
@@ -103,12 +98,10 @@ fn steps(state: State, spinner: &str, place: &str, used: u64) -> Vec<Line> {
     lines
 }
 
-/// `230 GB in 4.0 s`
 pub fn took(report: &Report) -> String {
     format!("{} in {:.1} s", size(report.scanned_bytes), report.seconds)
 }
 
-/// The items of a group that take space, largest first.
 pub fn of(report: &Report, group: Group) -> Vec<usize> {
     let items = report.items.iter().enumerate();
     let items = items.filter(|(_, item)| item.group == group && item.finding.freed > 0);
@@ -117,7 +110,6 @@ pub fn of(report: &Report, group: Group) -> Vec<usize> {
     items
 }
 
-/// Programs that purgd couldn't check.
 pub fn unchecked(report: &Report) -> Option<Line> {
     let names: Vec<_> = report.unchecked.iter().map(String::as_str).collect();
     let names = names.join(", ");
@@ -187,7 +179,6 @@ pub fn all_tidy(screen: &mut Screen) {
     screen.advise(next("All tidy."), "purgd scan", "Check again any time.");
 }
 
-/// One line for each group, and one for the Trash.
 fn sums(report: &Report, screen: &Screen) -> Vec<Line> {
     let has_bars = screen.is_wide() && screen.is_fancy;
     let most = report.safe.bytes.max(report.review.bytes);
@@ -219,7 +210,7 @@ fn sums(report: &Report, screen: &Screen) -> Vec<Line> {
     lines
 }
 
-/// How many to list of these, largest first: all but the small ones, or three.
+/// All but the small ones, or three.
 pub fn listed(sizes: impl Iterator<Item = u64>, all: bool) -> usize {
     match all {
         true => sizes.take_while(|size| *size >= SMALL).count(),
@@ -227,7 +218,6 @@ pub fn listed(sizes: impl Iterator<Item = u64>, all: bool) -> usize {
     }
 }
 
-/// Items with their size, name, and where they are or what cleans them.
 fn list(title: Line, report: &Report, items: &[usize], all: bool, screen: &Screen) -> Vec<Line> {
     if items.is_empty() {
         return Vec::new();

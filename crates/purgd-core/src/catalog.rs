@@ -1,5 +1,3 @@
-//! What is this folder? The built-in catalog, and the user's own rules.
-
 mod pattern;
 
 use std::borrow::Cow;
@@ -23,8 +21,7 @@ pub use pattern::Pattern;
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
     Safe,
-    /// Safe while no program uses it, which is checked right before it moves. A
-    /// condition that only the user can judge makes it Review.
+    /// Safe while no program uses it. A condition that only the user can judge makes it Review.
     SafeIf,
     Review,
     Keep,
@@ -38,12 +35,10 @@ pub enum Clean {
     Trash,
     /// The user has to run `tool_command`. purgd never does.
     Tool,
-    /// Only things inside it, never all of it.
     NeverWhole,
 }
 
-/// One known location. A user's rule only needs a path, and a verdict or
-/// `protect`.
+/// A user's rule only needs a path, and a verdict or `protect`.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 #[serde(rename_all(deserialize = "kebab-case"))]
@@ -72,7 +67,6 @@ pub struct Entry {
     pub larger_than: Option<Size>,
 }
 
-/// A number of bytes, written like `500 MB`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String")]
 pub struct Size(pub u64);
@@ -94,7 +88,6 @@ pub(crate) struct BuiltIn {
     pub leftover: Leftovers,
 }
 
-/// What is said about older versions that other programs keep.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Leftovers {
@@ -112,14 +105,13 @@ pub(crate) static BUILT_IN: LazyLock<BuiltIn> = LazyLock::new(|| {
     toml::from_str(include_str!("../catalog.toml")).expect("tests check the built-in catalog")
 });
 
-/// The sensitive folders of any home. The last part has the names.
+/// The last part of each has the names.
 pub(crate) static SENSITIVE: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
     let groups = BUILT_IN.sensitive.iter();
     let patterns = groups.flat_map(|group| group.r#in.iter().map(|place| place.join(&group.names)));
     patterns.collect()
 });
 
-/// What is said about every sensitive folder.
 pub(crate) static PRIVATE: LazyLock<Entry> = LazyLock::new(|| Entry {
     name: "Keys, passwords or a browser profile".into(),
     verdict: Some(Verdict::Protected),
@@ -133,12 +125,10 @@ pub struct Catalog {
     pub(crate) home: PathBuf,
     built_in: Vec<Entry>,
     rules: Vec<Entry>,
-    /// Where the rules are, to read them again.
     rules_path: Option<PathBuf>,
     rules_error: Option<RulesError>,
 }
 
-/// What is wrong with the user's rules.
 #[derive(Clone, Debug, Serialize)]
 pub struct RulesError {
     #[serde(serialize_with = "crate::lossy")]
@@ -166,11 +156,10 @@ impl std::fmt::Display for RulesError {
 #[derive(Debug)]
 pub struct Match<'a> {
     pub entry: &'a Entry,
-    /// The folder that the entry is about: the path itself or one around it.
+    /// The path itself or one around it.
     pub folder: PathBuf,
     pub is_user_rule: bool,
-    /// A rule of the user calls this safe, but the built-in catalog doesn't, for
-    /// all of it or for something inside.
+    /// A user's rule calls this safe, but the built-in catalog doesn't, for it or something inside.
     pub user_override: bool,
     /// Something inside must or may have to stay, so it can't be cleaned as a whole.
     pub holds_protected: bool,
@@ -183,8 +172,7 @@ impl Entry {
         verdict.unwrap_or(Verdict::Protected)
     }
 
-    /// Says which app it is about, if that is only known from the path: `App web cache`
-    /// becomes `Slack web cache`.
+    /// `App web cache` becomes `Slack web cache`, if only the path says which app it is.
     pub(crate) fn at(&self, path: &Path) -> Cow<'_, Self> {
         let place = self.path.parts.iter().position(|part| *part == Part::One);
         // The first part of a path is `/`.
@@ -204,7 +192,6 @@ impl Entry {
 }
 
 impl Catalog {
-    /// The built-in catalog for one home folder on this kind of distro.
     pub fn new(home: &Home, family: Family) -> Self {
         let user_dirs = fs::read(home.config().join("user-dirs.dirs")).ok();
         let user_dirs = user_dirs.as_deref().map(String::from_utf8_lossy);
@@ -240,8 +227,7 @@ impl Catalog {
         }
     }
 
-    /// Reads the user's rules. It is fine if there is no file. If there is an error,
-    /// none of them are used: see [`rules_error`](Self::rules_error).
+    /// If there is an error, no rules are used: see [`rules_error`](Self::rules_error).
     pub fn load_rules(&mut self, path: &Path) {
         self.rules_path = Some(path.to_owned());
         let result = self.read_rules(path);
@@ -251,7 +237,6 @@ impl Catalog {
         };
     }
 
-    /// The same with the user's rules as they are now.
     pub(crate) fn reloaded(&self) -> Self {
         let mut catalog = self.clone();
         if let Some(path) = &self.rules_path {
@@ -260,8 +245,7 @@ impl Catalog {
         catalog
     }
 
-    /// While there is one, scanning is fine but nothing may be cleaned: the rules
-    /// that aren't used could protect it.
+    /// While there is one, nothing may be cleaned: the rules that aren't used could protect it.
     pub fn rules_error(&self) -> Option<&RulesError> {
         self.rules_error.as_ref()
     }
@@ -310,7 +294,6 @@ impl Catalog {
         checked.collect()
     }
 
-    /// Checks a user's rule, and fills in the home folder.
     fn check(&self, mut rule: Entry) -> Result<Entry, String> {
         rule.path = rule.path.resolve(&self.home);
         if !rule.path.is_inside(&Pattern::exactly(&self.home)) {
@@ -344,7 +327,7 @@ impl Catalog {
         &self.rules
     }
 
-    /// Whether the user's rules say that this folder, or something in it, stays.
+    /// Also if only something in it stays.
     pub(crate) fn user_keeps(&self, folder: &Path) -> bool {
         let at = Pattern::exactly(folder);
         self.rules.iter().any(|rule| {
@@ -353,18 +336,14 @@ impl Catalog {
         })
     }
 
-    /// The entry for a path. `None` if it is unknown, and then it must never be
-    /// offered for cleaning. In this order: what the user protects, what is built in
-    /// as protected, with its built-in exceptions, the user's rules, the built-in
-    /// catalog. Of several, the one with the most names in its
-    /// path wins, then the most parts of names, the fewest `**`, and the first in the
-    /// file.
+    /// `None` is unknown, and must never be offered for cleaning. In this order: what the user
+    /// protects, what is built in as protected, with its exceptions, the user's rules, the built-in
+    /// catalog. Of several, the most precise path wins, then the first in the file.
     pub fn find(&self, path: &Path) -> Option<Match<'_>> {
         self.find_if(path, &|_, _| true)
     }
 
-    /// Only with entries that pass `test`. It also gets how far up the folder is that
-    /// the entry is about.
+    /// `test` also gets how far up the folder is that the entry is about.
     pub(crate) fn find_if<'a>(
         &'a self,
         path: &Path,
@@ -408,8 +387,7 @@ impl Catalog {
         })
     }
 
-    /// What must stay and may be inside `folder`, which is what `entry` is about: all
-    /// that is protected, and what the user keeps with a more specific rule.
+    /// All that is protected, and what the user keeps with a more specific rule.
     pub(crate) fn kept_inside(&self, folder: &Path, entry: &Entry) -> Vec<&Entry> {
         let (at, precision) = (Pattern::exactly(folder), entry.path.precision());
         let is_kept =
@@ -419,8 +397,7 @@ impl Catalog {
         all.filter(|entry| at.can_hold(&entry.path)).collect()
     }
 
-    /// Whether an entry can be about something with this name. Much faster than
-    /// `find`, which can then be left out for nearly everything on the disk.
+    /// Much faster than `find`, which can then be left out for nearly everything on the disk.
     pub(crate) fn has_name(&self, name: &OsStr) -> bool {
         let name = Part::Names(vec![name.into()]);
         let entries = self.rules.iter().chain(&self.built_in);
@@ -429,7 +406,6 @@ impl Catalog {
     }
 }
 
-/// `slack` as `Slack`.
 pub(crate) fn capital(name: &str) -> String {
     let mut letters = name.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);

@@ -1,5 +1,3 @@
-//! `purgd trash`: see, restore or delete what is in the Trash.
-
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
@@ -80,7 +78,6 @@ fn list(engine: &Engine, screen: &mut Screen) -> Result<Vec<Trashed>, Failure> {
     screen.working(&engine.stop, "Looking into the Trash", || engine.trash())
 }
 
-/// Lets the user pick and act, until there is nothing left or they leave.
 fn browse(engine: &Engine, screen: &mut Screen, mut all: Vec<Trashed>) -> Outcome {
     let mut is_fine = true;
     while !all.is_empty() && !engine.stop.load(Ordering::Relaxed) {

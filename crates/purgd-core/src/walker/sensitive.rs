@@ -6,9 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::catalog::{Part, Pattern, SENSITIVE};
 use crate::platform::{FileId, Home, Mount, MountKind, id_of, mount_holding};
 
-/// The home folders on this machine: those in `/etc/passwd`, every folder in
-/// `/home`, which can have users that passwd doesn't list, `/root`, and the one of
-/// the user running purgd, with the folders that they moved.
+/// `/home` can have users that `/etc/passwd` doesn't list.
 pub fn user_homes(mounts: &[Mount]) -> Vec<Home> {
     let passwd = fs::read("/etc/passwd").unwrap_or_default();
     let passwd = String::from_utf8_lossy(&passwd);
@@ -20,12 +18,10 @@ pub fn user_homes(mounts: &[Mount]) -> Vec<Home> {
     homes.chain(Home::current()).collect()
 }
 
-/// Finds sensitive folders.
 pub(super) struct Sensitive {
     /// Where they can be, with symlinks resolved.
     places: Vec<Pattern>,
-    /// Those there were at the start. By identity, not by path: a folder can be a
-    /// symlink to another place, or be reached through a bind mount.
+    /// By identity, not by path: a folder can be a symlink, or be reached through a bind mount.
     pub(super) folders: HashSet<FileId>,
     /// The folders that they can be in, and the names to look for there.
     bases: HashMap<FileId, HashSet<OsString>>,
@@ -95,8 +91,7 @@ fn children(folder: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
     entries.map(|entry| entry.path()).collect()
 }
 
-/// Resolves symlinks one step at a time. `None` if the path leads to a network
-/// mount: those are never walked, and touching a dead server would hang.
+/// `None` if the path leads to a network mount, where touching a dead server would hang.
 fn resolve(path: &Path, mounts: &[Mount]) -> Option<PathBuf> {
     let parts = |path: &Path| Vec::from_iter(path.iter().rev().map(OsString::from));
     let mut left = parts(path);

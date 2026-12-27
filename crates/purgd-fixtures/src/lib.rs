@@ -35,8 +35,7 @@ impl Fixture {
         Self::new_in(&std::env::temp_dir()).expect("create temp dir")
     }
 
-    /// The same in another folder, for one on another filesystem. An error means that
-    /// it can't be used.
+    /// For one on another filesystem. An error means that it can't be used.
     pub fn new_in(folder: &Path) -> io::Result<Self> {
         let fixture = Self {
             temp: tempfile::tempdir_in(folder)?,
@@ -48,13 +47,11 @@ impl Fixture {
         Ok(fixture)
     }
 
-    /// The top of the tree.
     pub fn root(&self) -> PathBuf {
         self.temp.path().join("root")
     }
 
-    /// A folder next to the tree, holding `outside.txt`. Scans and cleanups of
-    /// [`root`](Self::root) must never reach it.
+    /// Next to the tree, with `outside.txt` in it. Scans and cleanups must never reach it.
     pub fn outside(&self) -> PathBuf {
         self.temp.path().join("outside")
     }
@@ -64,7 +61,7 @@ impl Fixture {
         self
     }
 
-    /// A file of `size` real bytes, so it takes up disk space.
+    /// Real bytes, so it takes up disk space.
     pub fn file(self, path: &str, size: u64, modified: SystemTime) -> Self {
         let mut file = self.create(path);
         io::copy(&mut io::repeat(b'x').take(size), &mut file)
@@ -82,31 +79,26 @@ impl Fixture {
         self
     }
 
-    /// A symlink holding `target` exactly as given; it does not have to exist.
+    /// `target` is used exactly as given; it does not have to exist.
     pub fn symlink(self, path: &str, target: impl AsRef<Path>) -> Self {
         symlink(target, self.resolve_with_parent(path))
             .unwrap_or_else(|e| panic!("symlink {path}: {e}"));
         self
     }
 
-    /// A symlink to [`outside`](Self::outside).
     pub fn symlink_outside(self, path: &str) -> Self {
         let target = self.outside();
         self.symlink(path, target)
     }
 
-    /// Another name for the file already at `original`.
     pub fn hardlink(self, path: &str, original: &str) -> Self {
         fs::hard_link(self.resolve(original), self.resolve_with_parent(path))
             .unwrap_or_else(|e| panic!("hardlink {path} to {original}: {e}"));
         self
     }
 
-    /// Makes a folder unreadable (mode 000), creating it if needed. Add its
-    /// contents first.
-    ///
-    /// Panics if the folder can still be read, as root can, so that a test never
-    /// passes without testing anything.
+    /// Add its contents first. Panics if the folder can still be read, as root can, so that a test
+    /// never passes without testing anything.
     pub fn unreadable_dir(mut self, path: &str) -> Self {
         self = self.dir(path);
         let full = self.resolve(path);

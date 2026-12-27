@@ -1,5 +1,4 @@
-//! Remove it safely: what cleaning would do, and doing it. Everything is checked again
-//! right before it moves, as the scan can be old by then.
+//! Everything is checked again right before it moves, as the scan can be old by then.
 
 mod fiemap;
 
@@ -22,8 +21,7 @@ use crate::trash::{Trash, TrashError};
 pub struct Plan {
     /// Inner ones before those around them.
     pub items: Vec<PlanItem>,
-    /// Space that is free again for certain, once everything that is ready was cleaned
-    /// and then deleted from the Trash.
+    /// For certain, once everything ready was cleaned and then deleted from the Trash.
     pub bytes: u64,
     /// Some of this shares space with other files, so more may be freed.
     pub may_free_more: bool,
@@ -35,10 +33,8 @@ pub struct Plan {
 pub struct PlanItem {
     pub path: PathBuf,
     pub id: FileId,
-    /// The same for this one alone.
     pub bytes: u64,
     pub files: u64,
-    /// Explains it, with the condition.
     pub entry: Entry,
     pub step: Step,
 }
@@ -51,8 +47,7 @@ pub enum Step {
     Refused(String),
 }
 
-/// What cleaning these findings would do. `confirmed` are those that the user opened
-/// and agreed to, which Review needs. Changes nothing.
+/// `confirmed` are those that the user opened and agreed to, which Review needs.
 pub fn plan(
     assessment: &Assessment,
     catalog: &Catalog,
@@ -181,8 +176,7 @@ fn must_stay(entry: &Entry) -> String {
     format!("It has to stay: {}.", entry.name)
 }
 
-/// Moves everything that is ready to the Trash, and calls `on_item` after each. An item
-/// that fails a check stays where it is. Once `stop` is set, so does the rest.
+/// An item that fails a check stays where it is. Once `stop` is set, so does the rest.
 pub fn apply(
     plan: &Plan,
     catalog: &Catalog,
@@ -224,8 +218,7 @@ pub fn apply(
     results.collect()
 }
 
-/// What can have changed since the plan. The Trash itself refuses symlinks, other
-/// drives, and anything else that is at this path now.
+/// The Trash itself refuses symlinks, other drives, and anything else that is at this path now.
 fn check(item: &PlanItem, catalog: &Catalog) -> Result<(), String> {
     let path = &item.path;
     if let Some(error) = catalog.rules_error() {
@@ -244,7 +237,6 @@ fn check(item: &PlanItem, catalog: &Catalog) -> Result<(), String> {
     )
 }
 
-/// Whether no program has this or something inside it open.
 pub(crate) fn check_unused(path: &Path, open: &OpenFiles) -> Result<(), String> {
     let meta = fs::symlink_metadata(path).map_err(|_| TrashError::Gone.to_string())?;
     let mut programs = BTreeSet::new();
@@ -262,8 +254,7 @@ pub(crate) fn check_unused(path: &Path, open: &OpenFiles) -> Result<(), String> 
     Err(format!("In use by {names}. Close {them}, then run again."))
 }
 
-/// Looks at something and all that is in it. Never follows symlinks,
-/// and leaves out what is in `others`.
+/// Never follows symlinks, and leaves out what is in `others`.
 fn each(
     path: &Path,
     meta: &Metadata,

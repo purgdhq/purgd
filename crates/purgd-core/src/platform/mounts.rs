@@ -7,9 +7,8 @@ use super::{PlatformError, read_file};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MountKind {
-    /// Part of the installed system: the only kind scanned by default.
+    /// The only kind scanned by default.
     Root,
-    /// Any other local disk, such as a USB drive.
     External,
     Network,
     Container,
@@ -25,13 +24,11 @@ pub struct Mount {
     pub fs_type: String,
     /// The disk, or for zfs its pool: `tank` for `tank/home`.
     pub source: String,
-    /// Major and minor number. On btrfs this is not the device number that
-    /// `stat` reports for files.
+    /// On btrfs this is not the device number that `stat` reports for files.
     pub device: (u32, u32),
     /// The folder of the filesystem that is mounted, e.g. a btrfs subvolume.
     pub root: PathBuf,
-    /// The btrfs subvolume this mount belongs to. A bind mount of a plain folder
-    /// keeps the name of the subvolume around it.
+    /// A bind mount of a plain folder keeps the name of the subvolume around it.
     pub subvolume: Option<String>,
     pub kind: MountKind,
     /// The mount point where the same files are already visible, if any.
@@ -42,8 +39,7 @@ pub fn current_mounts() -> Result<Vec<Mount>, PlatformError> {
     parse_mounts(&read_file(Path::new("/proc/self/mountinfo"))?)
 }
 
-/// Parses the format of `/proc/self/mountinfo`. Takes bytes because mount points
-/// don't have to be UTF-8.
+/// Takes bytes because mount points don't have to be UTF-8.
 pub fn parse_mounts(mountinfo: &[u8]) -> Result<Vec<Mount>, PlatformError> {
     let mut mounts = mountinfo
         .split(|&b| b == b'\n')
@@ -109,8 +105,8 @@ pub(super) fn unescape(field: &[u8]) -> Vec<u8> {
     result
 }
 
-/// The type decides before the place, so an NFS share under `/run` is still
-/// Network. So is autofs, as looking inside can mount a share. Unknown types are Virtual: better skipped than scanned by mistake.
+/// The type decides before the place, so an NFS share under `/run` is still Network. So is
+/// autofs, as looking inside can mount a share. Unknown types are better skipped than scanned.
 fn classify(mount_point: &Path, fs_type: &str) -> MountKind {
     const NETWORK: &str = "autofs nfs nfs4 cifs smb3 smbfs afs ceph 9p glusterfs lustre fuse.sshfs \
         fuse.rclone fuse.s3fs fuse.gcsfuse fuse.davfs fuse.davfs2 fuse.curlftpfs \
@@ -157,17 +153,14 @@ fn mark_roots(mounts: &mut [Mount]) {
     }
 }
 
-/// The mount that `path` is on.
 pub(crate) fn mount_holding<'a>(mounts: &'a [Mount], path: &Path) -> Option<&'a Mount> {
     let holding = mounts.iter().filter(|m| path.starts_with(&m.mount_point));
     // Of mounts stacked on one mount point, this picks the last: the visible one.
     holding.max_by_key(|m| m.mount_point.as_os_str().len())
 }
 
-/// Marks every mount whose files are also visible at a shorter mount point, so
-/// they are never counted twice. That is a second mount of the same folder, or
-/// a bind mount of a folder inside another mount. Separate btrfs subvolumes are
-/// not duplicates, even when one's path is inside the other's.
+/// So that files are never counted twice. Separate btrfs subvolumes are not duplicates, even
+/// when one's path is inside the other's.
 fn mark_duplicates(mounts: &mut [Mount]) {
     // Of mounts stacked on one mount point, only the last is visible.
     let rank = |mounts: &[Mount], i: usize| (mounts[i].mount_point.as_os_str().len(), Reverse(i));
@@ -186,9 +179,7 @@ fn mark_duplicates(mounts: &mut [Mount]) {
     }
 }
 
-/// Other places where the files of these mount points are visible: inside a mount
-/// of a folder around them. For example, `/sysroot/ostree/var` when that folder
-/// is also mounted at `/var`.
+/// For example `/sysroot/ostree/var`, when that folder is also mounted at `/var`.
 pub(crate) fn other_places(mounts: &[Mount], mount_points: &[PathBuf]) -> Vec<PathBuf> {
     let mut places = Vec::new();
     let mut inner = mounts.iter();

@@ -1,5 +1,3 @@
-//! `purgd clean`: shows the plan, asks, then moves to the Trash.
-
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -37,7 +35,6 @@ struct View<'v> {
     report: &'v Report<'v>,
     /// Items that can go, with the space that each gives back.
     ready: Vec<(usize, u64)>,
-    /// Items that stay, and why.
     left: Vec<(usize, String)>,
     is_all: bool,
 }
@@ -167,7 +164,7 @@ impl View<'_> {
         format!("Needs a look first: purgd explain {}", quote(&short))
     }
 
-    /// The space that an item gives back, or why it has to stay.
+    /// `Ok` is the space that it gives back, `Err` why it has to stay.
     fn reason(&self, plan: &Plan, item: usize, screen: &Screen) -> Result<u64, String> {
         let path = &self.report.items[item].finding.path;
         let Some(planned) = plan.items.iter().find(|planned| planned.path == *path) else {
@@ -183,7 +180,7 @@ impl View<'_> {
         }
     }
 
-    /// The plan. While somebody picks, only as many rows as fit.
+    /// While somebody picks, only as many rows as fit.
     fn plan(&self, pick: &Pick, screen: &Screen) -> Vec<Line> {
         let hint = match (pick.at, self.is_all) {
             (None, _) => "",
@@ -263,7 +260,6 @@ impl View<'_> {
         lines
     }
 
-    /// Says why nothing can be cleaned.
     fn nothing(&self, screen: &mut Screen) -> Outcome {
         if self.is_all && self.left.is_empty() {
             match screen.options.json {

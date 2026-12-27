@@ -1,5 +1,3 @@
-//! The `.trashinfo` files, which say where an item was.
-
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
@@ -35,7 +33,7 @@ pub fn write(path: &Path, date: &str) -> Vec<u8> {
     text.into_bytes()
 }
 
-/// The path and the date. Only full paths without `..` are used.
+/// Only full paths without `..` are used.
 pub fn read(text: &[u8]) -> (Option<PathBuf>, Option<String>) {
     let mut lines = text.split(|&byte| byte == b'\n');
     if lines.next() != Some(b"[Trash Info]") {

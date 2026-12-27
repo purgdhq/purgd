@@ -45,8 +45,7 @@ fn rule(path: &str, rest: &str) -> String {
     format!("[[entry]]\npath = \"{path}\"\n{rest}\n")
 }
 
-/// Path in the home, verdict and source of each finding, by path. Also checks that
-/// every byte is in one finding at most.
+/// Also checks that every byte is in one finding at most.
 fn list<'f>(scan: &Scan, findings: &'f [Finding]) -> Vec<(&'f str, Verdict, Source)> {
     let home = scan.path(0).join("me");
     let outermost = findings.iter().filter(|f| f.outer.is_none());

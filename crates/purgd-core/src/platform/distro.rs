@@ -5,7 +5,6 @@ use serde::Deserialize;
 
 use super::{PlatformError, read_file};
 
-/// Which package manager a distro is built around.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Family {
@@ -27,7 +26,6 @@ impl Distro {
         Self::read(Path::new("/"))
     }
 
-    /// Reads `etc/os-release` under `root`, or `usr/lib/os-release` if there is none.
     pub fn read(root: &Path) -> Result<Self, PlatformError> {
         let mut path = root.join("etc/os-release");
         if !path.exists() {
@@ -36,7 +34,6 @@ impl Distro {
         Ok(Self::parse(&String::from_utf8_lossy(&read_file(&path)?)))
     }
 
-    /// Lines that don't follow the os-release format are ignored.
     pub fn parse(text: &str) -> Self {
         let values: BTreeMap<&str, &str> = text
             .lines()

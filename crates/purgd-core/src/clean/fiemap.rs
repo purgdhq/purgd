@@ -1,6 +1,4 @@
-//! Which parts of a file share their space with other files. Btrfs and XFS can do that
-//! for copies and snapshots.
-//!
+//! Btrfs and XFS can share space between files, for copies and snapshots.
 //! The only `unsafe` in purgd, as there is no safe function for this ioctl.
 #![allow(unsafe_code)]
 

@@ -1,5 +1,3 @@
-//! `purgd history`: what was cleaned, and when.
-
 use purgd_core::engine::{Engine, History, Run};
 use serde_json::json;
 
@@ -52,7 +50,6 @@ pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
     Ok(true)
 }
 
-/// Two lines of bars, one for each month.
 fn chart(history: &History) -> Vec<Line> {
     let most = history.months.iter().map(|(_, bytes)| *bytes).max();
     let line = |below: u64| {
@@ -117,7 +114,6 @@ pub fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
     screen.beside(line, 15, plain(format!("  {names}")))
 }
 
-/// `Aug` for `2026-08`.
 fn month(date: &str) -> &'static str {
     let number: usize = date[5..7].parse().unwrap_or(1);
     &MONTHS[number * 3 - 3..number * 3]

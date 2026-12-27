@@ -1,7 +1,4 @@
-//! Where am I? The distro, the mounted filesystems and the files in use.
-//!
-//! Everything here only reads. Parsers take text and readers take a root
-//! folder, so tests can use samples; the `current` functions use this machine.
+//! Parsers take text and readers take a root folder, so that tests can use samples.
 
 mod distro;
 mod home;

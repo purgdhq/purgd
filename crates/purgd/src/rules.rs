@@ -1,5 +1,3 @@
-//! `purgd rules`: the user's own rules, and their mistakes.
-
 use std::ops::Range;
 
 use purgd_core::catalog::RulesError;
@@ -90,7 +88,6 @@ fn row(rule: &Rule, screen: &Screen) -> Line {
     ]
 }
 
-/// Shows the line with the mistake.
 pub fn mistake(screen: &mut Screen, error: &RulesError, title: &str, command: &str) -> Outcome {
     let next = format!("Fix that line, or move the file away, then run {command} again.");
     if screen.options.json {

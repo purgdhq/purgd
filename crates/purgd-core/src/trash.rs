@@ -1,9 +1,6 @@
-//! Remove it, but keep it: the user's Trash as in the freedesktop spec 1.0, which file
-//! managers use too.
-//!
-//! Everything goes through open folders, so that nobody can swap a folder for a
-//! symlink halfway. A move is always a rename, never a copy, so it only works on the
-//! filesystem that the Trash is on.
+//! The user's Trash as in the freedesktop spec 1.0. Everything goes through open folders, so
+//! that nobody can swap a folder for a symlink halfway. A move is always a rename, never a
+//! copy, so it only works on the filesystem that the Trash is on.
 
 mod info;
 
@@ -32,7 +29,6 @@ const NO_SYMLINKS: ResolveFlags = ResolveFlags::NO_SYMLINKS;
 /// Nor into another filesystem.
 const INSIDE: ResolveFlags = NO_SYMLINKS.union(ResolveFlags::NO_XDEV);
 
-/// The Trash of the user running purgd.
 pub struct Trash<'a> {
     home: PathBuf,
     path: PathBuf,
@@ -78,7 +74,6 @@ pub enum TrashError {
 type Result<T, E = TrashError> = std::result::Result<T, E>;
 
 impl<'a> Trash<'a> {
-    /// `mounts` are all mounts.
     pub fn new(home: &Home, mounts: &'a [Mount]) -> Self {
         let path = home.data().join("Trash");
         Self {
@@ -89,8 +84,7 @@ impl<'a> Trash<'a> {
         }
     }
 
-    /// Moves a file or folder to the Trash, if it still is the one with this `id`. Its
-    /// space is not free yet. `item` says what it is, for the log.
+    /// Only if it still is the one with this `id`. Its space is not free yet.
     pub fn trash(&self, store: &Store, path: &Path, id: FileId, item: &str) -> Result<Action> {
         logged(store, "clean", path, |action| {
             action.item = Some(item.to_owned());
@@ -119,7 +113,7 @@ impl<'a> Trash<'a> {
         })
     }
 
-    /// Everything in the Trash, including what is left of incomplete items.
+    /// Also what is left of incomplete items.
     pub fn list(&self) -> Result<Vec<TrashItem>> {
         let trash = match self.open(false) {
             Err(Errno::NOENT) => return Ok(Vec::new()),
@@ -151,7 +145,6 @@ impl<'a> Trash<'a> {
         Ok(items.collect())
     }
 
-    /// Moves an item back to where it was.
     pub fn restore(&self, store: &Store, item: &TrashItem) -> Result<Action> {
         self.change(store, "restore", item, |trash, action| {
             let original = item.original.as_deref().ok_or(TrashError::NoOrigin)?;
@@ -166,9 +159,7 @@ impl<'a> Trash<'a> {
         })
     }
 
-    /// Deletes an item for good. The bytes in the result are free again. The caller must
-    /// have shown exactly this item to the user, who said yes. To empty the Trash,
-    /// delete everything that was listed.
+    /// The caller must have shown exactly this item to the user, who said yes.
     pub fn delete(&self, store: &Store, item: &TrashItem) -> Result<Action> {
         self.change(store, "delete", item, |trash, action| {
             if item.id.is_some() {
@@ -181,7 +172,7 @@ impl<'a> Trash<'a> {
         })
     }
 
-    /// Does something with an item, if its name still means the same one.
+    /// Only if its name still means the same item.
     fn change(
         &self,
         store: &Store,
@@ -223,7 +214,7 @@ impl<'a> Trash<'a> {
         })
     }
 
-    /// Opens a folder, and creates what is missing if it is in the home.
+    /// Creates what is missing, but only in the home.
     fn open_or_create(&self, path: &Path) -> Result<OwnedFd> {
         let inside = match open(CWD, path, LOOK_UP, NO_SYMLINKS) {
             Err(Errno::NOENT) => path.strip_prefix(&self.home),
@@ -266,8 +257,7 @@ impl Folders {
                 Err(Errno::EXIST) => continue,
                 result => File::from(result?),
             };
-            // On the disk before the move: after a power loss, nobody would know where
-            // it was.
+            // On the disk before the move: after a power loss, nobody would know where it was.
             let written = (&file).write_all(info).and_then(|()| file.sync_all());
             let moved = written.map_err(errno);
             match moved.and_then(|()| rename_new(folder, name, &self.files, &chosen)) {
@@ -282,7 +272,6 @@ impl Folders {
         }
     }
 
-    /// Where an item was and when it was deleted, as far as that is known.
     fn read_info(&self, item: &OsStr) -> (Option<PathBuf>, Option<String>) {
         // A pipe with this name must not block.
         let flags = OFlags::RDONLY | OFlags::NONBLOCK;
@@ -297,7 +286,7 @@ impl Folders {
     }
 }
 
-/// Does something and logs it. The log knows about it before it starts.
+/// The log knows about it before it starts.
 fn logged(
     store: &Store,
     what: &str,
@@ -323,7 +312,6 @@ fn logged(
     Ok(action)
 }
 
-/// Deletes a file or a whole folder, and adds the space that is free again to `freed`.
 fn remove(folder: &OwnedFd, name: &OsStr, freed: &mut u64) -> Result<(), Errno> {
     let stat = unix::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
     let mut flags = AtFlags::empty();
@@ -389,7 +377,6 @@ fn list_folder(folder: &OwnedFd) -> Result<Vec<CString>, Errno> {
     names.filter(is_real).collect()
 }
 
-/// The parent folder and the name.
 fn split(path: &Path) -> Result<(&Path, &OsStr)> {
     let is_plain = path.is_absolute() && !path.components().any(|c| c == Component::ParentDir);
     let parts = path.parent().zip(path.file_name());

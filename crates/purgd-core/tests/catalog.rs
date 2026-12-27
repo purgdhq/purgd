@@ -12,7 +12,6 @@ fn home() -> PathBuf {
     "/home/me".into()
 }
 
-/// Without a user-dirs file.
 fn built_in(family: Family) -> Catalog {
     Catalog::new(&Home::new(home()), family)
 }
@@ -22,7 +21,6 @@ fn moved(variable: &str, folder: &Path) -> Home {
     Home::with_variables(home(), folder)
 }
 
-/// The built-in catalog with these rules, or the reason why they are refused.
 fn with_rules(rules: &str) -> Result<Catalog, String> {
     let fixture = Fixture::new();
     let path = fixture.root().join("rules.toml");
@@ -57,7 +55,6 @@ fn verdict(catalog: &Catalog, path: &str) -> Verdict {
     find(catalog, path).entry.verdict()
 }
 
-/// The entries or sensitive groups in the built-in file.
 fn tables(kind: &str) -> Vec<toml::Table> {
     let file: toml::Table = include_str!("../catalog.toml").parse().unwrap();
     file[kind].clone().try_into().unwrap()
@@ -84,7 +81,6 @@ fn every_built_in_entry_matches_its_own_path() {
                 assert!(found.is_none(), "{pattern} on {family:?}");
                 continue;
             }
-            // The same for anything inside.
             for inside in ["", "/some/file"] {
                 let found = find(catalog, &format!("{path}{inside}"));
                 assert_eq!(found.folder, Path::new(&path), "{pattern}");

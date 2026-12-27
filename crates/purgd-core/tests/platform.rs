@@ -171,8 +171,7 @@ fn mount_lines_are_unescaped_and_malformed_ones_are_errors() {
     assert!(error.to_string().contains("/mnt rw ext4"), "{error}");
 }
 
-/// Adds a program to a fake proc tree. It sees the mounts in `mounts`, and every
-/// file in `fds` is open on the mount with that number.
+/// It sees the mounts in `mounts`, and every file in `fds` is open on the mount with that number.
 fn program(
     mut proc: Fixture,
     pid: u32,

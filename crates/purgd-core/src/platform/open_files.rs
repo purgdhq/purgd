@@ -12,19 +12,15 @@ use super::{Mount, MountKind, PlatformError, parse_mounts, read_file};
 /// Device and inode as `stat` reports them. Two paths to one file have the same.
 pub type FileId = (u64, u64);
 
-/// What running programs use. Files on network mounts are left out: purgd never
-/// scans or cleans those, and looking at one on a dead server would hang.
+/// Files on network mounts are left out: looking at one on a dead server would hang.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenFiles {
-    /// Program names by open file, mapped file (executables and libraries) and
-    /// working folder.
+    /// Program names by open file, mapped file and working folder.
     pub in_use: BTreeMap<FileId, BTreeSet<String>>,
     /// Deleted files that still take up space until the program closes them.
     pub deleted: BTreeMap<FileId, DeletedFile>,
-    /// Programs that were read in full.
     pub read: usize,
-    /// Programs that were not read in full, usually because they belong to
-    /// another user or run in a container.
+    /// Usually because they belong to another user or run in a container.
     pub incomplete: usize,
     /// Those of them that belong to this user, by name. `systemd --user` always does.
     pub unchecked: BTreeSet<String>,
@@ -32,7 +28,6 @@ pub struct OpenFiles {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeletedFile {
-    /// Where the program saw the file before it was deleted.
     pub path: PathBuf,
     /// `None` if the file is only mapped.
     pub size: Option<u64>,
@@ -40,15 +35,12 @@ pub struct DeletedFile {
 }
 
 struct Program<'a> {
-    /// Its folder in `/proc`.
     dir: &'a Path,
     name: String,
-    /// The folder that its paths start from.
     root: PathBuf,
-    /// The mounts it sees. Empty if they are not known.
+    /// Empty if they are not known.
     mounts: &'a [Mount],
-    /// The mounts purgd sees. A program can hold files opened before it moved to
-    /// another namespace.
+    /// A program can hold files opened before it moved to another namespace.
     own_mounts: &'a [Mount],
 }
 
@@ -57,7 +49,6 @@ impl OpenFiles {
         Self::read(Path::new("/proc"))
     }
 
-    /// Reads a folder laid out like `/proc`, without the program that `self` links to.
     pub fn read(proc: &Path) -> Result<Self, PlatformError> {
         let error = |source| PlatformError::Read {
             path: proc.to_owned(),
@@ -185,7 +176,7 @@ impl Program<'_> {
         mounts.find(|mount| test(mount))
     }
 
-    /// What is at `path` now, as the program sees it. `None` on a network mount.
+    /// `None` on a network mount.
     fn look_up(&self, path: &Path) -> io::Result<Option<Metadata>> {
         if !can_stat(mount_holding(self.mounts, path))? {
             return Ok(None);
@@ -206,8 +197,7 @@ fn belongs_to(dir: &Path, user: u32) -> bool {
     id.is_some_and(|id| id.parse() == Ok(user))
 }
 
-/// The mounts a program sees. None for one locked into a folder with `chroot`:
-/// its list starts at that folder, but the paths in `/proc` don't.
+/// None for a program in a `chroot`: its list starts at that folder, but paths in `/proc` don't.
 fn mounts_of(dir: &Path) -> Vec<Mount> {
     let sees_all = fs::read_link(dir.join("root")).is_ok_and(|root| root == Path::new("/"));
     let text = fs::read(dir.join("mountinfo")).ok().filter(|_| sees_all);
@@ -215,8 +205,7 @@ fn mounts_of(dir: &Path) -> Vec<Mount> {
         .unwrap_or_default()
 }
 
-/// Whether files on this mount may be looked at. An unknown mount is an error, as
-/// it could be a network mount.
+/// An unknown mount is an error, as it could be a network mount.
 fn can_stat(mount: Option<&Mount>) -> io::Result<bool> {
     let mount = mount.ok_or_else(|| io::Error::other("file on an unknown mount"))?;
     Ok(mount.kind != MountKind::Network)
@@ -245,7 +234,6 @@ pub(crate) fn device_number((major, minor): (u32, u32)) -> u64 {
     (major & !0xfff) << 32 | (major & 0xfff) << 8 | (minor & !0xff) << 12 | minor & 0xff
 }
 
-/// Tells files from sockets, pipes, `[heap]`, graphics buffers and shared memory.
 /// The kernel names shared memory like a deleted file, but it was never on a disk.
 fn is_file(target: &Path) -> bool {
     const MEMORY: &str = "/memfd:|/dmabuf:|/SYSV|/dev/zero (|/[aio] (|/i915 (|/drm mm object (";
@@ -254,7 +242,6 @@ fn is_file(target: &Path) -> bool {
     target.is_absolute() && !memory.any(|prefix| name.starts_with(prefix))
 }
 
-/// The original path, if the kernel says the file was deleted.
 fn deleted_path(target: &Path) -> Option<PathBuf> {
     let path = target.as_os_str().as_bytes().strip_suffix(b" (deleted)")?;
     Some(OsStr::from_bytes(path).into())

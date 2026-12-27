@@ -1,5 +1,4 @@
-//! What did earlier scans find? A database in the user's data folder, and the
-//! only thing that purgd writes during a scan.
+//! The only thing that purgd writes during a scan.
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, OpenOptions};
@@ -18,39 +17,34 @@ use crate::assess::Finding;
 use crate::platform::{FileId, Mount, MountKind, mount_holding};
 use crate::walker::{Folder, Scan, Totals, now};
 
-/// One step per version of the database. Add new steps at the end and never
-/// change one that was released.
+/// Add new steps at the end and never change one that was released.
 const MIGRATIONS: [&str; 3] = [
     include_str!("store/1.sql"),
     include_str!("store/2.sql"),
     include_str!("store/3.sql"),
 ];
 
-/// How many finished scans are kept.
 const KEEP: u32 = 10;
 
-/// How many of those keep their folders, files and paths, which take up nearly all
-/// the space. Older ones only keep their row in `scans`.
+/// Folders, files and paths take up nearly all the space. Older scans only keep a row in `scans`.
 const KEEP_DETAILS: u32 = 2;
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
 
 pub struct Store {
     db: Connection,
-    /// Tells what was done together.
     run: i64,
 }
 
 #[derive(Debug)]
 pub struct Saved {
     pub scan: i64,
-    /// Whether old scans could be removed. The new one is saved either way.
+    /// The new scan is saved either way.
     pub pruned: Result<()>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
-    /// In seconds since 1970, like `finished`.
     pub started: i64,
     pub finished: i64,
     pub totals: Totals,
@@ -59,28 +53,24 @@ pub struct Summary {
     pub projects: u64,
     pub boundaries: u64,
     pub subvolumes: u64,
-    /// Including those in sensitive folders.
     pub unreadable: u64,
 }
 
-/// Something that was done to files, or refused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Action {
-    /// In seconds since 1970.
     pub time: i64,
     /// `clean` (moved to the Trash), `restore` or `delete`.
     pub what: String,
     /// Where it was before it was in the Trash.
     #[serde(serialize_with = "crate::lossy")]
     pub path: PathBuf,
-    /// Its name in the Trash.
     #[serde(skip)]
     pub name: Option<OsString>,
     /// Only those of a `delete` are free again.
     pub bytes: u64,
     /// `done`, or why not.
     pub result: String,
-    /// What it was, for a `clean`.
+    /// Only for a `clean`.
     pub item: Option<String>,
     /// Why the log doesn't say that this was done.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,7 +105,6 @@ pub enum StoreError {
 }
 
 impl Store {
-    /// Where the database belongs for this user.
     pub fn default_path() -> Result<PathBuf> {
         // The spec says to ignore relative paths.
         let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from);
@@ -125,7 +114,6 @@ impl Store {
         Ok(data.join("purgd/purgd.db"))
     }
 
-    /// Opens the database, and creates it if there is none. `mounts` are all mounts.
     pub fn open(path: &Path, mounts: &[Mount]) -> Result<Self> {
         let folder = create_private(path).map_err(|source| StoreError::Create {
             path: path.to_owned(),
@@ -220,7 +208,7 @@ impl Store {
         Ok(id)
     }
 
-    /// Keeps the latest finished scans, and `saved`, which may be a stopped one.
+    /// Also keeps `saved`, which may be a stopped one.
     fn prune(&mut self, saved: i64) -> Result<()> {
         let older_than = |keep| {
             format!(
@@ -268,8 +256,7 @@ impl Store {
         })?)
     }
 
-    /// The folders inside a folder with their indexes, largest first. The roots if
-    /// `parent` is `None`. Only the latest two scans still have folders.
+    /// The roots if `parent` is `None`. Only the latest two scans still have folders.
     pub fn children(&self, scan: i64, parent: Option<u32>) -> Result<Vec<(u32, Folder)>> {
         let mut query = self.db.prepare(
             "SELECT disk, apparent, files, newest, folder, name, sensitive, device, inode
@@ -288,7 +275,6 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The full path of a folder.
     pub fn path(&self, scan: i64, folder: u32) -> Result<PathBuf> {
         let query = "SELECT parent, name FROM folders WHERE scan = ? AND folder = ?";
         let mut query = self.db.prepare(query)?;
@@ -303,7 +289,7 @@ impl Store {
 }
 
 impl Store {
-    /// Adds an action, or replaces the one in this row. Returns the row.
+    /// Replaces the action in this row, if there is one. Returns the row.
     pub(crate) fn log(&self, row: Option<i64>, action: &Action) -> Result<i64> {
         self.db.execute(
             "INSERT OR REPLACE INTO actions (id, time, what, path, name, bytes, result, item, run)
@@ -323,7 +309,7 @@ impl Store {
         Ok(self.db.last_insert_rowid())
     }
 
-    /// Everything that was done, oldest first.
+    /// Oldest first.
     pub fn actions(&self) -> Result<Vec<Action>> {
         let query =
             "SELECT time, what, path, name, bytes, result, item, run FROM actions ORDER BY id";
@@ -376,16 +362,14 @@ impl Store {
         Ok(self.db.query_row(query, [time], |row| row.get(0))?)
     }
 
-    /// The other way around. `None` if it isn't a time.
     pub(crate) fn unix_time(&self, local: &str) -> Option<i64> {
         let query = "SELECT CAST(strftime('%s', ?, 'utc') AS INTEGER)";
         self.db.query_row(query, [local], |row| row.get(0)).ok()?
     }
 }
 
-/// Creates the file so that only this user can read it: it lists what is on their
-/// disk. SQLite gives its extra files the same permissions. Returns the real path
-/// of the folder.
+/// Only this user can read it: it lists what is on their disk. SQLite gives its extra files the
+/// same permissions. Returns the real path of the folder.
 fn create_private(path: &Path) -> io::Result<PathBuf> {
     let (mut folder, mut file) = (DirBuilder::new(), OpenOptions::new());
     folder.recursive(true).mode(0o700);

@@ -1,5 +1,4 @@
-//! What people see, on a home in a temp folder. Without any mounts only that home is
-//! scanned, and purgd's own files and the Trash are in there too.
+//! Without mounts only the temp home is scanned. purgd's own files and the Trash are in there too.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -42,8 +41,7 @@ struct Demo {
     engine: Engine,
 }
 
-/// What a command showed, without colours, and whether it worked. If it failed, the
-/// reason comes last.
+/// If it failed, the reason comes last.
 struct Shown {
     text: String,
     is_done: bool,
@@ -84,7 +82,7 @@ impl Demo {
         self.fixture.root().join("me").join(inside)
     }
 
-    /// As if this was typed. With keys, there is a terminal.
+    /// With keys, there is a terminal.
     fn show(&self, words: &str, columns: Option<usize>, keys: &[Key]) -> Shown {
         let output = Output::default();
         let is_fancy = columns.is_some();
@@ -133,8 +131,7 @@ impl Shown {
         self
     }
 
-    /// Compares all of it, without what depends on the computer: exact sizes, times and
-    /// which programs are running.
+    /// Leaves out what depends on the computer: exact sizes, times and which programs are running.
     #[track_caller]
     fn is(&self, expected: &str) {
         let lines = self

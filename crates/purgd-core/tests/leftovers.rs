@@ -15,7 +15,6 @@ use purgd_fixtures::Fixture;
 
 const SNAPS: &str = "var/lib/snapd/snaps";
 
-/// A system with these snap files of 5000 bytes, and these links to active versions.
 fn system(files: &str, active: &[(&str, &str)]) -> Fixture {
     let now = SystemTime::now();
     let files = files.split_whitespace();
@@ -52,7 +51,6 @@ fn find(
     found
 }
 
-/// The commands for what was found.
 fn commands(system: &Fixture) -> Vec<String> {
     let found = find(system, "", &[], &OpenFiles::default()).into_iter();
     found

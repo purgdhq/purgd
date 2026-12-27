@@ -1,5 +1,3 @@
-//! Drawing in the terminal, or plain text without colours or moving signs.
-
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal, Write};
 use std::ops::Range;
@@ -14,7 +12,6 @@ use purgd_core::store::Action;
 use crate::Options;
 use crate::keys::{Key, Keys};
 
-/// Time between two pictures of a moving sign.
 const TICK: Duration = Duration::from_millis(85);
 /// Wider than this, lines get hard to follow.
 const WIDEST: usize = 100;
@@ -36,9 +33,7 @@ pub struct Screen {
     out: Box<dyn Write>,
     pub width: usize,
     height: usize,
-    /// Draws colours and moving signs.
     pub is_fancy: bool,
-    /// Somebody can answer questions here.
     pub can_ask: bool,
     /// Keys that a test presses.
     pub pressed: VecDeque<Key>,
@@ -70,15 +65,14 @@ macro_rules! styles {
     };
 }
 
-// Labels are headings. Hints are green for a next step, yellow for what needs a look
-// first, and red for mistakes and what can't be undone. The last three are for the button that Enter presses, in the
-// colour of what it does.
+// Labels are headings. Hints are green for a next step, yellow for what needs a look first,
+// and red for mistakes and what can't be undone. The last three are for the button that Enter
+// presses, in the colour of what it does.
 styles! {
     Plain "" plain, Bold "1" bold, Dim "2" dim, Green "32" green, Yellow "33" yellow,
     Red "31" red, Next "1;32" next, Look "1;33" look_first, Alarm "1;31" alarm, Label "1;7" label, Button "1;7", Caution "1;7;33", Danger "1;7;31",
 }
 
-/// A list where the user ticks entries, with buttons.
 pub struct Pick {
     /// `None` if this is only shown.
     pub at: Option<usize>,
@@ -127,8 +121,7 @@ impl Span {
         Self(self.0, text + &space)
     }
 
-    /// The column that all lists on a screen share. `lay_out` makes it as wide as the
-    /// widest text in it.
+    /// All lists on a screen share this column. `lay_out` makes it as wide as its widest text.
     pub fn tab(self, most: usize) -> Self {
         Self(self.0, shorten(&self.1, most) + "\t")
     }
@@ -212,17 +205,15 @@ impl Screen {
         spans.collect()
     }
 
-    /// How much fits next to each other in a part.
     pub fn inner(&self) -> usize {
         self.width - 4
     }
 
-    /// Whether there is room for paths beside names, and for bars.
     pub fn is_wide(&self) -> bool {
         self.width >= 90 || !self.is_fancy
     }
 
-    /// Adds a text to a line, or below it if there is no room.
+    /// Goes below the line if there is no room.
     pub fn beside(&self, mut line: Line, indent: usize, text: Span) -> Vec<Line> {
         if self.is_wide() {
             line.push(text);
@@ -234,7 +225,6 @@ impl Screen {
         vec![line, vec![plain(" ".repeat(indent)), text]]
     }
 
-    /// Breaks the last text of a line that is too long, and goes on below its start.
     pub fn fold(&self, mut line: Line, width: usize) -> Vec<Line> {
         let used: usize = line.iter().map(Span::width).sum();
         let Some(Span(style, text)) = line.pop_if(|_| self.is_fancy && used > width) else {
@@ -249,8 +239,7 @@ impl Screen {
         iter::once(line).chain(more).collect()
     }
 
-    /// The end of a screen: what to do next, with one command. The bar has the colour of
-    /// the title.
+    /// The end of a screen: what to do next, with one command.
     pub fn hint(&self, title: Span, command: &str, text: &str) -> Vec<Line> {
         if self.options.quiet {
             return Vec::new();
@@ -269,7 +258,6 @@ impl Screen {
         self.print_all(self.hint(title, command, text));
     }
 
-    /// The hint where nothing else is left to do.
     pub fn suggest_scan(&mut self, title: &str) {
         self.advise(next(title), "purgd scan", "See what can go.");
     }
@@ -278,7 +266,6 @@ impl Screen {
         self.print([yellow("!  "), plain(text)]);
     }
 
-    /// Says which of these were done, but are not in the log.
     pub fn warn_unlogged(&mut self, results: &[Action]) {
         for action in results {
             if let Some(why) = &action.unlogged {
@@ -288,8 +275,7 @@ impl Screen {
         }
     }
 
-    /// Shows parts with an empty line before each. The first line of the first part is
-    /// a heading.
+    /// The first line of the first part is a heading.
     pub fn show(&mut self, parts: &[Vec<Line>]) {
         self.print_all(self.lay_out(parts));
     }
@@ -317,7 +303,6 @@ impl Screen {
         lines.collect()
     }
 
-    /// Shows a picture that changes with each key, until `press` returns something.
     /// `None` if the user wants out. The picture stays until the next one is drawn.
     pub fn ask<S, T>(
         &mut self,
@@ -344,7 +329,7 @@ impl Screen {
         }
     }
 
-    /// Asks with buttons, and takes the question away. Returns the one that was pressed.
+    /// Takes the question away afterwards.
     pub fn choose(
         &mut self,
         question: &[Span],
@@ -363,7 +348,6 @@ impl Screen {
         answer
     }
 
-    /// A question, and its buttons with the one that Enter presses marked.
     pub fn with_buttons(
         &self,
         question: &[Span],
@@ -384,8 +368,7 @@ impl Screen {
         }
     }
 
-    /// Which part of a list to show, if each entry has `tall` lines and what is around
-    /// the list `others`.
+    /// Each entry has `tall` lines, and what is around the list `others`.
     pub fn window(&self, pick: &Pick, others: usize, tall: usize) -> Range<usize> {
         let length = pick.is_on.len();
         let Some(at) = pick.at else {
@@ -401,7 +384,6 @@ impl Screen {
         self.print([green("✓ "), plain(text)]);
     }
 
-    /// A path as people write it.
     pub fn tidy(&self, path: &Path) -> String {
         match path.strip_prefix(&self.home) {
             Ok(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
@@ -410,8 +392,7 @@ impl Screen {
         }
     }
 
-    /// A path that goes next to something else. Without a window, paths are more useful
-    /// whole.
+    /// Without a window, paths are more useful whole.
     pub fn short(&self, path: &Path) -> String {
         let most = match self.is_wide() {
             true if !self.is_fancy => usize::MAX,
@@ -431,7 +412,7 @@ impl Screen {
         self.during(stop, &picture, work)
     }
 
-    /// Shows a moving picture while something is done. Ctrl+C sets `stop`.
+    /// Ctrl+C sets `stop`.
     pub fn during<T: Send>(
         &mut self,
         stop: &AtomicBool,
@@ -462,7 +443,7 @@ impl Screen {
         })
     }
 
-    /// Replaces the last picture, in one go so that it doesn't flicker.
+    /// In one go, so that it doesn't flicker.
     pub fn draw(&mut self, lines: &[Line]) {
         // What is above the window can't be replaced.
         let lines = &lines[lines.len().saturating_sub(self.height - 1)..];
@@ -475,7 +456,7 @@ impl Screen {
     }
 }
 
-/// Moves between buttons. Returns whether one was pressed.
+/// Returns whether one was pressed.
 pub fn turn(at: &mut usize, buttons: usize, key: Key) -> bool {
     match key {
         Key::Left => *at = at.saturating_sub(1),
@@ -486,14 +467,12 @@ pub fn turn(at: &mut usize, buttons: usize, key: Key) -> bool {
     key == Key::Enter
 }
 
-/// A bar where `part` of `whole` is filled.
 pub fn bar(part: u64, whole: u64, cells: usize) -> [Span; 2] {
     let full = (part as f64 / whole.max(1) as f64 * cells as f64).round() as usize;
     let full = full.clamp(usize::from(part > 0), cells);
     [green("━".repeat(full)), dim("━".repeat(cells - full))]
 }
 
-/// `6.8 GB`, `412 GB` or `255 MB`.
 pub fn size(bytes: u64) -> String {
     let mut value = bytes as f64 / 1000.0;
     let mut units = ["kB", "MB", "GB", "TB"].into_iter();
@@ -507,7 +486,6 @@ pub fn size(bytes: u64) -> String {
     format!("{value:.digits$} {unit}")
 }
 
-/// `1 item`, `12 items`.
 pub fn count(number: usize, what: &str) -> String {
     let end = if number == 1 { "" } else { "s" };
     format!("{number} {what}{end}")
@@ -522,7 +500,7 @@ fn printable(text: &str) -> String {
     text.replace(is_hidden, "?")
 }
 
-/// Takes `…` for what is left out in the middle, as the end of a path says the most.
+/// In the middle, as the end of a path says the most.
 pub fn shorten(text: &str, width: usize) -> String {
     let text = printable(text);
     if width_of(&text) <= width {
@@ -539,7 +517,7 @@ pub fn shorten(text: &str, width: usize) -> String {
     format!("{start}{dots}{end}")
 }
 
-/// Leaves out whole folders in the middle. `None` if that isn't enough, or if it is no path.
+/// `None` if that isn't enough, or if it is no path.
 fn shorten_path(text: &str, width: usize) -> Option<String> {
     let is_path = text.starts_with(['~', '/']);
     let parts: Vec<_> = text.split('/').collect();
@@ -575,8 +553,7 @@ pub fn width_of(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
-/// How many columns terminals give a character: two for Chinese, Japanese, Korean and
-/// emoji, none for accents that go on the one before.
+/// Two for Chinese, Japanese, Korean and emoji, none for accents that go on the one before.
 fn char_width(c: char) -> usize {
     match u32::from(c) {
         0x300..=0x36f | 0x200b..=0x200d | 0x20d0..=0x20ff | 0xfe00..=0xfe0f => 0,
@@ -587,7 +564,6 @@ fn char_width(c: char) -> usize {
     }
 }
 
-/// Breaks a text into lines at spaces.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
@@ -601,7 +577,6 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// How long ago, as people say it.
 pub fn ago(time: i64) -> String {
     let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
     match (now.as_secs() as i64 - time) / (24 * 60 * 60) {

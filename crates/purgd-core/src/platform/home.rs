@@ -2,29 +2,25 @@ use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// Where programs keep things, unless one of these variables says otherwise.
 const FOLDERS: [(&str, &str); 3] = [
     ("XDG_CONFIG_HOME", ".config"),
     ("XDG_DATA_HOME", ".local/share"),
     ("XDG_CACHE_HOME", ".cache"),
 ];
 
-/// A user's home folder, and where they moved the usual folders in it to.
 #[derive(Clone, Debug)]
 pub struct Home {
     pub path: PathBuf,
-    /// Like `.config` and `/data/config`. Programs that don't know the variables
-    /// still use the usual folder, so both count.
+    /// Programs that don't know the variables still use the usual folder, so both count.
     pub(crate) moved: Vec<(&'static str, PathBuf)>,
 }
 
 impl Home {
-    /// A home with the usual folders. Nobody can know another user's variables.
+    /// Nobody can know another user's variables.
     pub fn new(path: PathBuf) -> Self {
         Self::with_variables(path, |_| None)
     }
 
-    /// The home of the user running purgd.
     pub fn current() -> Option<Self> {
         let path = env::home_dir()?;
         // Scans find real paths, and `/home` can be a symlink.
@@ -43,12 +39,10 @@ impl Home {
         Self { path, moved }
     }
 
-    /// Where programs keep their settings.
     pub fn config(&self) -> PathBuf {
         self.folder(".config")
     }
 
-    /// Where programs keep what they save. The Trash is there too.
     pub fn data(&self) -> PathBuf {
         self.folder(".local/share")
     }
@@ -67,7 +61,7 @@ impl Home {
         home
     }
 
-    /// The same with every folder changed. `None` leaves a moved folder out.
+    /// `None` leaves a moved folder out.
     pub(crate) fn map(&self, change: impl Fn(&Path) -> Option<PathBuf>) -> Option<Self> {
         let moved = self.moved.iter();
         Some(Self {

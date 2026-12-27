@@ -1,5 +1,4 @@
-//! Reads single keys from the terminal. Ctrl+C is a key here too, so that purgd can
-//! finish what it is doing and leave the terminal as it was.
+//! Ctrl+C is a key here too, so that purgd can finish what it is doing and restore the terminal.
 
 use std::io::{IsTerminal, Stdin, Write, stdin, stdout};
 use std::sync::{Mutex, Once};
@@ -28,7 +27,6 @@ pub enum Key {
     Char(char),
 }
 
-/// Reads keys until this is dropped.
 pub struct Keys {
     stdin: Stdin,
 }
@@ -55,7 +53,6 @@ impl Keys {
         Some(keys)
     }
 
-    /// Waits for a key, at most this long.
     pub fn next(&self, wait: Option<Duration>) -> Option<Key> {
         let key = match self.byte(wait)? {
             3 => Key::Interrupt,

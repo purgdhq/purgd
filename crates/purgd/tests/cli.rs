@@ -1,5 +1,4 @@
-//! The command itself, with every folder it could use in a temp folder. Only commands
-//! that don't scan, as that would read the whole computer.
+//! Only commands that don't scan, as that would read the whole computer.
 
 use std::fs::File;
 use std::io::Read;

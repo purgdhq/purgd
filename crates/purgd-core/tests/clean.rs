@@ -56,7 +56,7 @@ impl Setup {
         self.fixture.root().join(path)
     }
 
-    /// Plans to clean these, and confirms those that come after a `!`.
+    /// Confirms those that come after a `!`.
     fn plan(&self, paths: &str) -> Plan {
         let homes = std::slice::from_ref(&self.home);
         let scan = walk(&[self.fixture.root()], homes, &[]);
@@ -162,7 +162,6 @@ fn what_a_tool_cleans_is_left_to_the_user() {
     assert!(setup.apply(&plan).is_empty());
 }
 
-/// Another program that has this open.
 fn hold(path: &Path) -> Child {
     let file = File::open(path).unwrap();
     let mut program = Command::new("sleep");

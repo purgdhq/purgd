@@ -383,6 +383,16 @@ impl Engine {
                 }
             });
         let mut list: Vec<_> = list.collect();
+        // The newest gets the plain name, so that means the last one cleaned.
+        list.sort_by_key(|item| std::cmp::Reverse(item.moved));
+        let mut ids = HashSet::new();
+        for item in &mut list {
+            let (name, mut number) = (item.id.clone(), 1);
+            while !ids.insert(item.id.clone()) {
+                number += 1;
+                item.id = format!("{name}-{number}");
+            }
+        }
         let now = now();
         let day = |time| (time - now) / (24 * 60 * 60);
         list.sort_by_key(|item| std::cmp::Reverse((item.moved.map(day), item.bytes)));
@@ -699,11 +709,19 @@ pub fn find(text: &str, home: &Path, items: &[(&str, &Path)]) -> Result<Option<u
         if let [only] = found[..] {
             return Ok(Some(only));
         } else if !found.is_empty() {
-            let paths = found.iter().take(5);
-            let paths = paths.map(|i| items[*i].1.display().to_string());
-            let paths = paths.collect::<Vec<_>>().join(", ");
-            let error = format!("{text} can mean {} things: {paths}.", found.len());
-            return Err(Failure::new(error, "Use the path of the one you mean."));
+            // Two in the Trash can be from the same path.
+            let is_one_path = found.iter().all(|i| items[*i].1 == items[found[0]].1);
+            let names = found.iter().take(5).map(|i| match is_one_path {
+                true => items[*i].0.to_owned(),
+                false => items[*i].1.display().to_string(),
+            });
+            let names = names.collect::<Vec<_>>().join(", ");
+            let error = format!("{text} can mean {} things: {names}.", found.len());
+            let next = match is_one_path {
+                true => "Use the name of the one you mean. The newest has no number.",
+                false => "Use the path of the one you mean.",
+            };
+            return Err(Failure::new(error, next));
         }
     }
     Ok(None)

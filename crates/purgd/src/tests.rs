@@ -375,6 +375,42 @@ fn trash_counts_each_item_once_and_says_when_it_stopped() {
 }
 
 #[test]
+fn two_items_from_one_path_have_their_own_names() {
+    let demo = Demo::new();
+    demo.plain("clean pip --yes");
+    fs::create_dir_all(demo.path(".cache/pip")).unwrap();
+    fs::write(demo.path(".cache/pip/new"), "new").unwrap();
+    // The Trash only knows seconds.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    demo.plain("clean pip --yes");
+    let path = demo.path(".cache/pip");
+    for text in ["pip", "~/.cache/pip"] {
+        let words = format!("trash restore {text}");
+        let texts = [
+            &*format!("{text} can mean 2 things: "),
+            "pip-cache-2",
+            "Use the name",
+        ];
+        demo.refuses(&words, &texts);
+    }
+    assert!(demo.plain("trash restore pip-cache").is_done);
+    assert!(path.join("new").exists() && !path.join("a").exists());
+    fs::remove_dir_all(&path).unwrap();
+    // The older one is the only one now.
+    assert!(demo.plain("trash restore pip-cache").is_done);
+    assert!(path.join("a").exists());
+
+    demo.plain("clean pip --yes");
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join("new"), "new").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    demo.plain("clean pip --yes");
+    demo.show("trash delete pip-cache-2", Some(100), &[Key::Left, YES])
+        .has(&["Delete 2 MB for good"]);
+    assert!(demo.plain("trash restore pip-cache").is_done && path.join("new").exists());
+}
+
+#[test]
 fn a_whole_clean() {
     let demo = Demo::new();
     demo.show("explain old-app", Some(100), &[YES]);

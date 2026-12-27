@@ -149,8 +149,10 @@ pub struct Run {
     pub bytes: u64,
     /// The largest is the first.
     pub items: Vec<String>,
-    /// Why it was not done.
+    /// Why it was not done, or not known.
     pub error: Option<String>,
+    /// Whether the log says how it ended.
+    pub is_known: bool,
     #[serde(skip)]
     run: i64,
     #[serde(skip)]
@@ -407,7 +409,7 @@ impl Engine {
             let name = name.unwrap_or_else(|| action.path.display().to_string());
             let error = match &*action.result {
                 "done" => None,
-                "started" => Some("purgd was stopped halfway".to_owned()),
+                "started" => Some("the log doesn't say how it ended".to_owned()),
                 error => Some(error.to_owned()),
             };
             match runs.last_mut() {
@@ -431,6 +433,7 @@ impl Engine {
                     bytes: action.bytes,
                     items: vec![name],
                     error,
+                    is_known: action.result != "started",
                     run: action.run,
                     largest: action.bytes,
                 }),

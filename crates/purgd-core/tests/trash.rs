@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::SystemTime;
 
+use purgd_core::engine::Engine;
 use purgd_core::platform::Home;
 use purgd_core::store::{Action, Store};
 use purgd_core::trash::{Trash, TrashError as Why, TrashItem};
@@ -318,9 +319,11 @@ fn everything_is_logged() {
 #[test]
 fn what_could_not_be_logged_still_counts_as_done() {
     let fixture = Fixture::new().file("me/x", 1, DATE);
-    let (home, store) = (home(&fixture), store(&fixture));
+    let home = home(&fixture);
+    let path = home.data().join("purgd/purgd.db");
+    let store = Store::open(&path, &[]).unwrap();
     let trash = Trash::new(&home, &[]);
-    let db = Connection::open(fixture.root().join("log/purgd.db")).unwrap();
+    let db = Connection::open(path).unwrap();
     let fail = "CREATE TRIGGER broken BEFORE INSERT ON actions WHEN NEW.result = 'done'
         BEGIN SELECT RAISE(ABORT, 'broken'); END";
     db.execute_batch(fail).unwrap();
@@ -329,5 +332,13 @@ fn what_could_not_be_logged_still_counts_as_done() {
     assert!(moved.unlogged.is_some() && !home.path.join("x").exists());
     let restored = trash.restore(&store, &only(trash.list().unwrap())).unwrap();
     assert!(restored.unlogged.is_some() && home.path.join("x").exists());
-    assert_eq!(store.actions().unwrap()[0].result, "started");
+
+    let engine = Engine::new(home, Vec::new()).unwrap();
+    let runs = engine.history().unwrap().runs;
+    assert_eq!(runs.len(), 2);
+    for run in runs {
+        let error = run.error.as_deref();
+        assert_eq!(error, Some("the log doesn't say how it ended"));
+        assert!(!run.is_known);
+    }
 }

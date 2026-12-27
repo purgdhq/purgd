@@ -78,7 +78,7 @@ fn columns(when: Span, what: Span, size: Span) -> Line {
     vec![when.left(15), what.left(20), size.right(8)]
 }
 
-fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
+pub fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
     let (year, day, time) = (&run.when[..4], &run.when[8..10], &run.when[11..16]);
     let when = match history.now.starts_with(&run.when[..10]) {
         true => format!("today {time}"),
@@ -86,6 +86,7 @@ fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
         false => format!("{} {day} {year}", month(&run.when)),
     };
     let what = match (&*run.what, &run.error) {
+        _ if !run.is_known => yellow("! Not known"),
         ("clean", None) => plain("Moved to Trash"),
         ("restore", None) => plain("Restored"),
         (_, None) => green("Deleted for good"),
@@ -108,7 +109,12 @@ fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
         let (first, rest) = reason.split_at(reason.chars().next().map_or(0, char::len_utf8));
         names += &format!(", {}{rest}", first.to_lowercase());
     }
-    let line = columns(dim(when), what, bold(size(run.bytes)));
+    let bytes = if run.is_known {
+        size(run.bytes)
+    } else {
+        String::new()
+    };
+    let line = columns(dim(when), what, bold(bytes));
     screen.beside(line, 13, plain(format!("  {names}")))
 }
 

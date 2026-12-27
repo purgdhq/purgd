@@ -500,3 +500,20 @@ fn text_on_the_screen() {
     assert_eq!((width_of("日本e\u{301}"), &*shorten("abc", 0)), (5, ""));
     assert_eq!((&*quote("~/a-b"), &*quote("it's")), ("~/a-b", r"'it'\''s'"));
 }
+
+#[test]
+fn history_never_says_not_moved_when_it_is_not_known() {
+    let demo = Demo::new();
+    demo.plain("clean pip --yes");
+    let mut history = demo.engine.history().unwrap();
+    let mut run = history.runs.remove(0);
+    run.error = Some("the log doesn't say how it ended".to_owned());
+    let screen = Screen::new(Box::new(Output::default()), 100, false);
+    for (is_known, what) in [(false, "! Not known"), (true, "! Not moved")] {
+        run.is_known = is_known;
+        let lines = crate::history::row(&run, &history, &screen);
+        let text: String = lines.iter().flatten().map(|span| &*span.1).collect();
+        assert!(text.contains(what), "{text}");
+        assert!(text.ends_with("pip cache, the log doesn't say how it ended"));
+    }
+}

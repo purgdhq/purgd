@@ -17,7 +17,6 @@ pub enum Family {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Distro {
-    pub pretty_name: String,
     pub family: Family,
 }
 
@@ -46,8 +45,6 @@ impl Distro {
             .chain(get("ID_LIKE").unwrap_or_default().split_whitespace());
         Self {
             family: ids.find_map(family_of).unwrap_or(Family::Unknown),
-            // The default from the os-release spec.
-            pretty_name: get("PRETTY_NAME").unwrap_or("Linux").to_owned(),
         }
     }
 }

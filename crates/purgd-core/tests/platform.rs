@@ -14,18 +14,18 @@ use purgd_fixtures::Fixture;
 fn known_distros() {
     let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/os-release");
     let expected = "\
-ubuntu: Ubuntu 26.04.1 LTS, Apt
-debian: Debian GNU/Linux 13 (trixie), Apt
-linuxmint: Linux Mint 22.3, Apt
-fedora: Fedora Linux 43 (Container Image), Dnf
-rocky: Rocky Linux 9.9 (Blue Onyx), Dnf
-arch: Arch Linux, Pacman
-unknown: Alpine Linux v3.23, Unknown
-malformed: never closed, Apt";
+ubuntu: Apt
+debian: Apt
+linuxmint: Apt
+fedora: Dnf
+rocky: Dnf
+arch: Pacman
+unknown: Unknown
+malformed: Apt";
     for line in expected.lines() {
         let name = line.split(':').next().unwrap();
         let distro = Distro::parse(&fs::read_to_string(samples.join(name)).unwrap());
-        let found = format!("{name}: {}, {:?}", distro.pretty_name, distro.family);
+        let found = format!("{name}: {:?}", distro.family);
         assert_eq!(found, line);
     }
 }
@@ -38,7 +38,7 @@ fn family_uses_id_before_id_like_and_id_like_in_order() {
         family("#ID=debian\nID='x'\nID_LIKE=\"other arch debian\""),
         Family::Pacman
     );
-    assert_eq!(Distro::parse("").pretty_name, "Linux");
+    assert_eq!(family(""), Family::Unknown);
 }
 
 #[test]
@@ -282,13 +282,6 @@ fn files_in_use_from_a_fake_proc() {
     assert_eq!(users(&open, (0x801, 42)), "p10 p20");
     assert_eq!(open.in_use.len(), 6, "{:?}", open.in_use);
 
-    let deleted: Vec<_> = open.deleted.values().map(|f| (&*f.path, f.size)).collect();
-    assert_eq!(deleted.len(), 2);
-    assert!(deleted.contains(&(&path("gone"), Some(700))));
-    assert!(deleted.contains(&(Path::new("/usr/lib/old.so"), None)));
-    let both = BTreeSet::from(["p10".to_owned(), "p20".to_owned()]);
-    assert!(open.deleted.values().all(|file| file.programs == both));
-
     assert!(OpenFiles::read(&files.root()).is_err());
 }
 
@@ -299,15 +292,16 @@ fn files_held_by_a_program() {
     let path = fixture.root().join("held");
     let mut file = File::create(&path).unwrap();
     file.write_all(&[b'x'; 5000]).unwrap();
+    let meta = file.metadata().unwrap();
+    let held = (meta.dev(), meta.ino());
     fs::remove_file(&path).unwrap();
     // This process itself is left out.
     let open = OpenFiles::current().unwrap();
-    assert!(open.deleted.values().all(|deleted| deleted.path != path));
+    assert_eq!(users(&open, held), "");
 
     let mut program = Command::new("sleep").arg("60").stdin(file).spawn().unwrap();
     let open = OpenFiles::current().unwrap();
-    let held = open.deleted.values().find(|d| d.path == path).unwrap();
-    assert_eq!(held.size, Some(5000));
+    assert_ne!(users(&open, held), "");
     let exe = format!("/proc/{}/exe", program.id());
     let used = [exe.into(), std::env::current_dir().unwrap()];
     let used = used.map(|path: std::path::PathBuf| (fs::metadata(&path).unwrap(), path));

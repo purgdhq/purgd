@@ -38,8 +38,6 @@ pub struct Walk<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Totals {
     pub disk: u64,
-    /// The size that files report.
-    pub apparent: u64,
     /// Everything that is not a folder. A file with several names counts once.
     pub files: u64,
     /// When anything was last modified, in seconds since 1970.
@@ -74,9 +72,8 @@ pub struct Project {
 
 #[derive(Debug, Default)]
 pub struct Scan {
-    /// In seconds since 1970, like `finished`.
+    /// In seconds since 1970.
     pub started: i64,
-    pub finished: i64,
     /// Parents before what is inside them. Nothing inside a sensitive folder is listed.
     pub folders: Vec<Folder>,
     /// By folder. A file with several names is listed once, in the folder where it counts.
@@ -191,7 +188,6 @@ impl Totals {
     fn of(meta: &Metadata) -> Self {
         Self {
             disk: meta.blocks() * 512,
-            apparent: meta.len(),
             files: u64::from(!meta.is_dir()),
             newest: meta.mtime(),
         }
@@ -199,7 +195,6 @@ impl Totals {
 
     fn add(&mut self, other: Self) {
         self.disk += other.disk;
-        self.apparent += other.apparent;
         self.files += other.files;
         self.newest = self.newest.max(other.newest);
     }
@@ -207,7 +202,6 @@ impl Totals {
     /// Keeps `newest`. A file can grow between being added and removed.
     fn remove(&mut self, other: Self) {
         self.disk = self.disk.saturating_sub(other.disk);
-        self.apparent = self.apparent.saturating_sub(other.apparent);
         self.files = self.files.saturating_sub(other.files);
     }
 }
@@ -237,7 +231,7 @@ impl Walk<'_> {
         files.retain(|file| counts(file) && seen.insert(file.id));
         state.scan.large_files = files;
         state.scan.add_up();
-        (state.scan.started, state.scan.finished) = (started, now());
+        state.scan.started = started;
         state.scan
     }
 }

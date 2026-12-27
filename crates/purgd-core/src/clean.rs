@@ -25,8 +25,6 @@ pub struct Plan {
     pub bytes: u64,
     /// Some of this shares space with other files, so more may be freed.
     pub may_free_more: bool,
-    /// Programs of this user that can't be checked, so they may use some of this.
-    pub unchecked: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -34,7 +32,6 @@ pub struct PlanItem {
     pub path: PathBuf,
     pub id: FileId,
     pub bytes: u64,
-    pub files: u64,
     pub entry: Entry,
     pub step: Step,
 }
@@ -90,7 +87,6 @@ pub fn plan(
         items,
         bytes: assessment.freed(ready).saturating_sub(all),
         may_free_more: all > 0,
-        unchecked: assessment.unchecked.clone(),
     }
 }
 
@@ -99,7 +95,6 @@ pub(crate) fn plan_item(finding: &Finding, step: Step) -> PlanItem {
         path: finding.path.clone(),
         id: finding.id,
         bytes: finding.freed,
-        files: finding.files,
         entry: finding.entry.clone().into_owned(),
         step,
     }

@@ -161,8 +161,6 @@ pub struct Match<'a> {
     /// The path itself or one around it.
     pub folder: PathBuf,
     pub is_user_rule: bool,
-    /// A user's rule calls this safe, but the built-in catalog doesn't, for it or something inside.
-    pub user_override: bool,
     /// Something inside must or may have to stay, so it can't be cleaned as a whole.
     pub holds_protected: bool,
 }
@@ -374,16 +372,10 @@ impl Catalog {
         let (entry, up) = rule.or(built_in)?;
         let folder = path.ancestors().nth(up)?.to_owned();
 
-        let at = Pattern::exactly(&folder);
-        let reaches = |entry: &&Entry| at.can_hold(&entry.path);
-        let is_safe = |entry: &Entry| matches!(entry.verdict(), Verdict::Safe | Verdict::SafeIf);
         let is_user_rule = self.rules.iter().any(|rule| std::ptr::eq(rule, entry));
-        let inside = self.built_in.iter().filter(reaches);
-        let mut doubts = inside.chain(built_in.map(|(entry, _)| entry));
         Some(Match {
             entry,
             is_user_rule,
-            user_override: is_user_rule && is_safe(entry) && doubts.any(|entry| !is_safe(entry)),
             holds_protected: !self.kept_inside(&folder, entry).is_empty(),
             folder,
         })

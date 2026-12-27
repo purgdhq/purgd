@@ -123,12 +123,10 @@ fn finding(entry: Entry, path: PathBuf, id: FileId, freed: u64, newest: i64) -> 
         entry: Cow::Owned(entry),
         reason: None,
         freed,
-        files: 1,
         newest,
         shared: 0,
         size_incomplete: false,
         outer: None,
-        user_override: false,
         holds_protected: false,
         in_use: BTreeSet::new(),
     }

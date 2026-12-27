@@ -85,7 +85,7 @@ fn every_built_in_entry_matches_its_own_path() {
                 let found = find(catalog, &format!("{path}{inside}"));
                 assert_eq!(found.folder, Path::new(&path), "{pattern}");
                 assert_eq!(found.entry.name, text("name"), "{pattern}");
-                assert!(!found.is_user_rule && !found.user_override);
+                assert!(!found.is_user_rule);
                 let kept = matches!(found.entry.verdict(), Verdict::Keep | Verdict::Protected);
                 assert!(kept || !found.holds_protected, "{pattern}");
             }
@@ -277,18 +277,15 @@ fn protect_beats_the_user_and_the_user_beats_the_built_in() {
     let protect = ["~/.cache", "~/go/pkg/mod/mine"].map(|path| rule(path, "protect = true"));
     let rules = safe + &protect.concat() + &rule("~/.npm/_cacache", "verdict = 'review'");
     let catalog = with_rules(&rules).unwrap();
-    for (path, verdict, user_override) in [
-        ("~/.cache/pip", Verdict::Protected, false),
-        ("~/Downloads/x", Verdict::Safe, true),
-        ("~/.npm/_cacache", Verdict::Review, false),
-        // Both agree that this is safe.
-        ("~/.cargo", Verdict::Safe, false),
-        // The built-in catalog keeps a folder inside.
-        ("~/.local/share/zed", Verdict::Safe, true),
+    for (path, verdict) in [
+        ("~/.cache/pip", Verdict::Protected),
+        ("~/Downloads/x", Verdict::Safe),
+        ("~/.npm/_cacache", Verdict::Review),
+        ("~/.cargo", Verdict::Safe),
+        ("~/.local/share/zed", Verdict::Safe),
     ] {
         let found = find(&catalog, path);
-        let result = (found.entry.verdict(), found.user_override);
-        assert_eq!(result, (verdict, user_override), "{path}");
+        assert_eq!(found.entry.verdict(), verdict, "{path}");
         assert!(found.is_user_rule, "{path}");
     }
     assert_eq!(verdict(&catalog, "~/go/pkg/mod"), Verdict::Safe);

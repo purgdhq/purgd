@@ -12,7 +12,7 @@ pub use distro::{Distro, Family};
 pub use home::Home;
 pub use mounts::{Mount, MountKind, current_mounts, parse_mounts};
 pub(crate) use mounts::{mount_holding, other_places};
-pub use open_files::{DeletedFile, FileId, OpenFiles};
+pub use open_files::{FileId, OpenFiles};
 pub(crate) use open_files::{device_number, id_of};
 
 #[derive(Debug)]

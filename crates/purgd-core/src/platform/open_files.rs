@@ -17,21 +17,11 @@ pub type FileId = (u64, u64);
 pub struct OpenFiles {
     /// Program names by open file, mapped file and working folder.
     pub in_use: BTreeMap<FileId, BTreeSet<String>>,
-    /// Deleted files that still take up space until the program closes them.
-    pub deleted: BTreeMap<FileId, DeletedFile>,
     pub read: usize,
     /// Usually because they belong to another user or run in a container.
     pub incomplete: usize,
     /// Those of them that belong to this user, by name. `systemd --user` always does.
     pub unchecked: BTreeSet<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DeletedFile {
-    pub path: PathBuf,
-    /// `None` if the file is only mapped.
-    pub size: Option<u64>,
-    pub programs: BTreeSet<String>,
 }
 
 struct Program<'a> {
@@ -118,7 +108,7 @@ impl OpenFiles {
     fn read_working_folder(&mut self, program: &Program) -> io::Result<()> {
         let folder = fs::read_link(program.dir.join("cwd"))?;
         match program.look_up(&folder) {
-            Ok(Some(meta)) => self.add(id_of(&meta), None, &folder, program),
+            Ok(Some(meta)) => self.add(id_of(&meta), program),
             Err(e) if deleted_path(&folder).is_none() => return Err(e),
             _ => {}
         }
@@ -136,8 +126,7 @@ impl OpenFiles {
         let id = lines.next().and_then(|id| id.trim().parse().ok());
         if can_stat(program.any_mount(|mount| Some(mount.id) == id))? {
             // Follows the link on purpose: here it leads to the open file itself.
-            let meta = fs::metadata(&link)?;
-            self.add(id_of(&meta), Some(meta.len()), &target, program);
+            self.add(id_of(&fs::metadata(&link)?), program);
         }
         Ok(())
     }
@@ -154,19 +143,13 @@ impl OpenFiles {
             let meta = program.look_up(path)?.filter(|meta| meta.ino() == *inode);
             id = id_of(&meta.ok_or_else(|| io::Error::other("mapped file was replaced"))?);
         }
-        self.add(id, None, path, program);
+        self.add(id, program);
         Ok(())
     }
 
-    fn add(&mut self, id: FileId, size: Option<u64>, target: &Path, program: &Program) {
-        let name = &program.name;
-        self.in_use.entry(id).or_default().insert(name.clone());
-        if let Some(path) = deleted_path(target) {
-            let file = self.deleted.entry(id).or_default();
-            file.path = path;
-            file.size = file.size.or(size);
-            file.programs.insert(name.clone());
-        }
+    fn add(&mut self, id: FileId, program: &Program) {
+        let names = self.in_use.entry(id).or_default();
+        names.insert(program.name.clone());
     }
 }
 

@@ -62,8 +62,6 @@ fn totals_add_up_and_match_du() {
     let a = folder(&scan, &root.join("a")).totals;
     let own = disk(&root.join("a")) + disk(&root.join("a/one"));
     assert_eq!(a.disk, b.disk + own);
-    let own = fs::metadata(root.join("a")).unwrap().len() + 5000;
-    assert_eq!(a.apparent, b.apparent + own);
     assert_eq!((a.files, a.newest), (3, future as i64));
 
     let du = Command::new("du").args(["-sx", "-B1"]).arg(&root).output();

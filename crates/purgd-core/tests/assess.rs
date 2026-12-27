@@ -101,7 +101,7 @@ fn known_folders_are_findings_and_unknown_ones_are_not() {
     let moved = fixture.root().join("disk/mozilla");
     let moved = findings.iter().position(|f| f.path == moved);
     let moved = findings.swap_remove(moved.unwrap());
-    assert_eq!((moved.verdict, moved.files), (Verdict::Protected, 1));
+    assert_eq!(moved.verdict, Verdict::Protected);
 
     use {Source::BuiltIn, Verdict::*};
     let expected = [
@@ -120,7 +120,6 @@ fn known_folders_are_findings_and_unknown_ones_are_not() {
     let inner = find(&findings, home.join(".claude/projects"));
     assert_eq!(inner.freed, disk(&inner.path));
     assert_eq!(outer.freed, disk(&outer.path) - disk(&inner.path));
-    assert_eq!((outer.files, inner.files), (0, 1));
     assert_eq!(findings[inner.outer.unwrap()].path, outer.path);
 }
 
@@ -224,7 +223,7 @@ fn rules_only_count_while_their_conditions_hold() {
     ];
     assert_eq!(list(&scan, &findings), expected);
     let iso = find(&findings, fixture.root().join("me/Downloads/disk.iso"));
-    assert!(iso.user_override && iso.freed >= LARGE_FILE);
+    assert!(iso.freed >= LARGE_FILE);
 }
 
 #[test]
@@ -332,19 +331,19 @@ fn files_with_names_elsewhere_may_not_free_space() {
     let file = disk(&home.join(".cache/uv/alone"));
     let iso = disk(&home.join("Downloads/big.iso"));
     let folders = |count: u64| count * disk(&home.join("work/empty"));
-    for (path, freed, files, shared) in [
-        (".cache/uv", folders(2) + 2 * file, 2, file),
-        (".local/share/uv/tools", folders(2), 0, file),
-        ("rust/target", folders(2) + file, 1, 0),
-        (".cache/pip", folders(1), 0, file),
-        (".npm/_npx", folders(1), 0, file),
-        (".npm/_npx/mine", folders(1) + file, 1, file),
-        ("Downloads", folders(1), 0, 0),
-        ("Downloads/big.iso", 0, 0, iso),
+    for (path, freed, shared) in [
+        (".cache/uv", folders(2) + 2 * file, file),
+        (".local/share/uv/tools", folders(2), file),
+        ("rust/target", folders(2) + file, 0),
+        (".cache/pip", folders(1), file),
+        (".npm/_npx", folders(1), file),
+        (".npm/_npx/mine", folders(1) + file, file),
+        ("Downloads", folders(1), 0),
+        ("Downloads/big.iso", 0, iso),
     ] {
         let finding = &found.findings[at(path)];
-        let result = (finding.freed, finding.files, finding.shared);
-        assert_eq!(result, (freed, files, shared), "{path}");
+        let result = (finding.freed, finding.shared);
+        assert_eq!(result, (freed, shared), "{path}");
         assert_eq!(found.freed([at(path)]), freed, "{path}");
     }
     // Together they free what they share, but only once.

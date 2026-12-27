@@ -60,9 +60,6 @@ pub struct Finding<'a> {
     /// If only this is cleaned, and not the findings inside it.
     #[serde(rename = "bytes")]
     pub freed: u64,
-    /// Not those that still have names elsewhere.
-    #[serde(skip)]
-    pub files: u64,
     #[serde(rename = "changed")]
     pub newest: i64,
     /// Space of files that also have names outside this finding, so it stays.
@@ -71,8 +68,6 @@ pub struct Finding<'a> {
     pub size_incomplete: bool,
     #[serde(skip)]
     pub outer: Option<usize>,
-    #[serde(skip)]
-    pub user_override: bool,
     #[serde(skip)]
     pub holds_protected: bool,
     /// Programs that work in this folder or have it open, not the files inside. So empty
@@ -84,7 +79,6 @@ pub struct Finding<'a> {
 pub struct Assessment<'a> {
     /// Outer ones before those inside them.
     pub findings: Vec<Finding<'a>>,
-    pub unchecked: BTreeSet<String>,
     shared: Shared,
 }
 
@@ -117,7 +111,6 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Assess
     for (i, file) in scan.large_files.iter().enumerate() {
         let totals = Totals {
             disk: file.disk,
-            files: 1,
             newest: file.modified,
             ..Totals::default()
         };
@@ -128,11 +121,7 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Assess
     let shared = assessor.share(&around);
     assessor.keep_what_is_inside();
     let findings = assessor.findings;
-    Assessment {
-        findings,
-        unchecked: open.unchecked.clone(),
-        shared,
-    }
+    Assessment { findings, shared }
 }
 
 impl Assessment<'_> {
@@ -164,13 +153,12 @@ impl Assessment<'_> {
 impl<'a> Assessor<'a, '_> {
     /// Returns the innermost finding that it is in.
     fn look_at(&mut self, about: About, totals: Totals, outer: Option<usize>) -> Option<usize> {
-        let Some((path, source, entry, user_override)) = self.identify(about, totals, outer) else {
+        let Some((path, source, entry)) = self.identify(about, totals, outer) else {
             return outer;
         };
         if let Some(outer) = outer {
             let outer = &mut self.findings[outer];
             outer.freed = outer.freed.saturating_sub(totals.disk);
-            outer.files = outer.files.saturating_sub(totals.files);
         }
         self.findings.push(Finding {
             about: Some(about),
@@ -185,12 +173,10 @@ impl<'a> Assessor<'a, '_> {
             reason: None,
             clean: None,
             freed: totals.disk,
-            files: totals.files,
             newest: totals.newest,
             shared: 0,
             size_incomplete: false,
             outer,
-            user_override,
             holds_protected: false,
             in_use: BTreeSet::new(),
         });
@@ -202,7 +188,7 @@ impl<'a> Assessor<'a, '_> {
         about: About,
         totals: Totals,
         outer: Option<usize>,
-    ) -> Option<(PathBuf, Source, Cow<'a, Entry>, bool)> {
+    ) -> Option<(PathBuf, Source, Cow<'a, Entry>)> {
         let scan = self.scan;
         let (name, parent, is_sensitive) = match about {
             About::Folder(i) => {
@@ -248,13 +234,13 @@ impl<'a> Assessor<'a, '_> {
                 Source::BuiltIn
             };
             let entry = found.entry.at(&path);
-            return Some((path, source, entry, found.user_override));
+            return Some((path, source, entry));
         }
         if is_sensitive {
-            return Some((path, Source::BuiltIn, Cow::Borrowed(&*PRIVATE), false));
+            return Some((path, Source::BuiltIn, Cow::Borrowed(&*PRIVATE)));
         }
         let entry = build.filter(|_| !is_covered)?;
-        Some((path, Source::Build, Cow::Borrowed(entry), false))
+        Some((path, Source::Build, Cow::Borrowed(entry)))
     }
 
     /// Nothing has to be true for a folder to be protected.
@@ -333,7 +319,6 @@ impl<'a> Assessor<'a, '_> {
             }
             if let Some(holder) = holder.map(|i| &mut self.findings[i]) {
                 holder.freed = holder.freed.saturating_sub(link.disk);
-                holder.files = holder.files.saturating_sub(1);
             }
             for name in names.iter().flatten() {
                 self.findings[*name].shared += link.disk;

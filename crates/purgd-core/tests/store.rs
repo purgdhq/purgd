@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use purgd_core::platform::parse_mounts;
 use purgd_core::store::{Store, StoreError};
-use purgd_core::walker::{LARGE_FILE, Scan, Walk};
+use purgd_core::walker::{LARGE_FILE, LargeFile, Scan, Walk};
 use purgd_fixtures::Fixture;
 use rusqlite::Connection;
 
@@ -147,6 +147,14 @@ fn prune_keeps_ten_finished_scans_and_gives_back_space() {
     scan.unreadable = (0..5000).map(|i| format!("{long}{i}").into()).collect();
     store.save(&scan).unwrap();
     scan.unreadable.clear();
+    scan.boundaries.push("/proc".into());
+    let id = scan.folders[1].id;
+    scan.large_files.push(LargeFile {
+        path: "/large".into(),
+        id,
+        disk: 1,
+        modified: 1,
+    });
     let large = size(&path);
     for _ in 0..9 {
         store.save(&scan).unwrap();
@@ -154,7 +162,7 @@ fn prune_keeps_ten_finished_scans_and_gives_back_space() {
     scan.stopped = true;
     let stopped = store.save(&scan).unwrap().scan;
     assert_eq!((stopped, store.latest().unwrap()), (11, Some(10)));
-    let failed = "INSERT INTO scans VALUES (12, 1, 1, 'failed', 0, 0, 0, 0, 0)";
+    let failed = "INSERT INTO scans VALUES (12, 1, 1, 'failed', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)";
     db.execute(failed, []).unwrap();
 
     scan.stopped = false;
@@ -162,7 +170,22 @@ fn prune_keeps_ten_finished_scans_and_gives_back_space() {
     let query = "SELECT group_concat(id) FROM scans";
     let ids: String = db.query_row(query, [], |row| row.get(0)).unwrap();
     assert_eq!(ids, "2,3,4,5,6,7,8,9,10,13");
-    assert_eq!(count(&db, "folders"), 10 * scan.folders.len() as i64);
+    // Only the latest two keep more than their totals and counts.
+    for (table, each) in [
+        ("folders", scan.folders.len()),
+        ("large_files", 1),
+        ("projects", 1),
+        ("paths", 1),
+    ] {
+        let query = format!("SELECT group_concat(DISTINCT scan), count(*) FROM {table}");
+        let found: (String, i64) = db.query_row(&query, [], |row| row.try_into()).unwrap();
+        assert_eq!(found, ("10,13".to_owned(), 2 * each as i64), "{table}");
+    }
+    assert_eq!(store.path(10, 1).unwrap(), scan.path(1));
+    assert!(store.children(9, None).unwrap().is_empty());
+    let (old, new) = (store.summary(9).unwrap(), store.summary(13).unwrap());
+    assert_eq!((old.totals, old.folders), (new.totals, new.folders));
+    assert_eq!((old.totals, old.large_files), (scan.folders[0].totals, 1));
     assert!(size(&path) < large / 10, "{large} to {}", size(&path));
     assert_eq!(size(&path.with_file_name("purgd.db-wal")), 0);
 }

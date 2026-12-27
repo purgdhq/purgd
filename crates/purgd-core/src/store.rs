@@ -23,6 +23,10 @@ const MIGRATIONS: [&str; 1] = [include_str!("store/1.sql")];
 /// How many finished scans are kept.
 const KEEP: u32 = 10;
 
+/// How many of those keep their folders, files and paths, which take up nearly all
+/// the space. Older ones only keep their row in `scans`.
+const KEEP_DETAILS: u32 = 2;
+
 type Result<T, E = StoreError> = std::result::Result<T, E>;
 
 pub struct Store {
@@ -105,14 +109,20 @@ impl Store {
     fn insert(&mut self, scan: &Scan) -> Result<i64> {
         let tx = self.db.transaction_with_behavior(Immediate)?;
         let status = if scan.stopped { "stopped" } else { "done" };
+        let unreadable = scan.unreadable.len() + scan.unreadable_sensitive;
         tx.execute(
-            "INSERT INTO scans (started, finished, status, unreadable_sensitive)
-             VALUES (?, ?, ?, ?)",
+            "INSERT INTO scans (started, finished, status, folders, large_files, projects,
+                boundaries, subvolumes, unreadable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 scan.started,
                 scan.finished,
                 status,
-                scan.unreadable_sensitive as i64
+                scan.folders.len() as i64,
+                scan.large_files.len() as i64,
+                scan.projects.len() as i64,
+                scan.boundaries.len() as i64,
+                scan.subvolumes.len() as i64,
+                unreadable as i64
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -162,13 +172,22 @@ impl Store {
         Ok(id)
     }
 
-    /// Keeps the latest finished scans and `saved`, which may be a stopped one.
+    /// Keeps the latest finished scans, and `saved`, which may be a stopped one.
     fn prune(&mut self, saved: i64) -> Result<()> {
-        self.db.execute(
-            "DELETE FROM scans WHERE id != ?1 AND id NOT IN
-                (SELECT id FROM scans WHERE status = 'done' ORDER BY id DESC LIMIT ?2)",
-            params![saved, KEEP],
-        )?;
+        let older_than = |keep| {
+            format!(
+                "(SELECT id FROM scans WHERE id != {saved} AND id NOT IN
+                    (SELECT id FROM scans WHERE status = 'done' ORDER BY id DESC LIMIT {keep}))"
+            )
+        };
+        let old = older_than(KEEP_DETAILS);
+        for table in ["folders", "large_files", "projects", "paths"] {
+            self.db
+                .execute(&format!("DELETE FROM {table} WHERE scan IN {old}"), [])?;
+        }
+        let old = older_than(KEEP);
+        self.db
+            .execute(&format!("DELETE FROM scans WHERE id IN {old}"), [])?;
         // Frees one page per step.
         let mut vacuum = self.db.prepare("PRAGMA incremental_vacuum")?;
         let mut pages = vacuum.query([])?;
@@ -184,30 +203,25 @@ impl Store {
     }
 
     pub fn summary(&self, scan: i64) -> Result<Summary> {
-        let count = |rows| {
-            let query = format!("SELECT count(*) FROM {rows}");
-            self.db.query_row(&query, [scan], |row| number(row, 0))
-        };
-        let query = "SELECT disk, apparent, files, newest, started, finished, unreadable_sensitive
-             FROM scans WHERE id = ?";
+        let query = "SELECT disk, apparent, files, newest, started, finished, folders,
+            large_files, projects, boundaries, subvolumes, unreadable FROM scans WHERE id = ?";
         Ok(self.db.query_row(query, [scan], |row| {
             Ok(Summary {
                 totals: totals(row)?,
                 started: row.get(4)?,
                 finished: row.get(5)?,
-                folders: count("folders WHERE scan = ?")?,
-                large_files: count("large_files WHERE scan = ?")?,
-                projects: count("projects WHERE scan = ?")?,
-                boundaries: count("paths WHERE scan = ? AND kind = 'boundary'")?,
-                subvolumes: count("paths WHERE scan = ? AND kind = 'subvolume'")?,
-                unreadable: count("paths WHERE scan = ? AND kind = 'unreadable'")?
-                    + number(row, 6)?,
+                folders: number(row, 6)?,
+                large_files: number(row, 7)?,
+                projects: number(row, 8)?,
+                boundaries: number(row, 9)?,
+                subvolumes: number(row, 10)?,
+                unreadable: number(row, 11)?,
             })
         })?)
     }
 
     /// The folders inside a folder with their indexes, largest first. The roots if
-    /// `parent` is `None`.
+    /// `parent` is `None`. Only the latest two scans still have folders.
     pub fn children(&self, scan: i64, parent: Option<u32>) -> Result<Vec<(u32, Folder)>> {
         let mut query = self.db.prepare(
             "SELECT disk, apparent, files, newest, folder, name, sensitive, device, inode

@@ -5,7 +5,9 @@ CREATE TABLE scans (
     status TEXT NOT NULL CHECK (status IN ('done', 'stopped', 'failed')),
     -- Of all roots. Added after the folders.
     disk INTEGER, apparent INTEGER, files INTEGER, newest INTEGER,
-    unreadable_sensitive INTEGER NOT NULL
+    -- How many there were, as older scans only keep this row.
+    folders INTEGER NOT NULL, large_files INTEGER NOT NULL, projects INTEGER NOT NULL,
+    boundaries INTEGER NOT NULL, subvolumes INTEGER NOT NULL, unreadable INTEGER NOT NULL
 );
 
 CREATE TABLE folders (

@@ -1,0 +1,59 @@
+# Architecture
+
+purgd is one engine with thin front ends: today the CLI, later a desktop app. All the logic, and every safety check, lives in the engine, once. Front ends parse input, call the engine and show its results.
+
+```
+ purgd (CLI) ─┐
+              ├──▶ purgd-core::engine ──▶ platform · walker · catalog · assess · clean · trash · store
+ desktop app ─┘       (one door in)
+```
+
+## Crates
+
+| Crate | Role |
+|---|---|
+| `crates/purgd-core` | The engine. No terminal or UI code. |
+| `crates/purgd` | The `purgd` command: arguments, drawing in the terminal, prompts. |
+| `crates/purgd-fixtures` | Builds fake folder trees in temp dirs for tests. Never used outside tests. |
+
+## The engine, in the order data flows
+
+| Module | Question it answers | Notes |
+|---|---|---|
+| `platform` | *Where am I?* | Distro family from `/etc/os-release`; mounted filesystems from `/proc/self/mountinfo`, sorted into the system's own drives, external, network, container and virtual; which files programs have open; the user's home and XDG folders. |
+| `walker` | *What is on the disk?* | A parallel walk of each system filesystem. Uses `lstat` only, never follows symlinks, and counts hardlinked files once. Checks each folder's identity when it opens it, against symlink swaps. Private folders (`walker/sensitive.rs`) are sized, never listed. |
+| `catalog` | *What is this folder?* | The built-in `catalog.toml` (data, one entry per known location) and the user's `rules.toml`. Patterns are in `catalog/pattern.rs`. Protected entries win everywhere. |
+| `assess` | *Is it safe?* | Turns a scan and the catalog into findings, each with a verdict and one exact size: the bytes freed if it alone is cleaned. Also gives the exact total for any selection. |
+| `clean` | *Remove it safely.* | Builds a plan (ready or refused, with reasons), then checks each item again at the moment it moves. On btrfs and XFS, space shared with other files isn't counted as freed (`clean/fiemap.rs`, the only `unsafe` in purgd). |
+| `trash` | *Remove it, but keep it.* | purgd's own freedesktop Trash: moves with `openat2` and `renameat2`, refuses symlinks anywhere in the path and other drives. Restore and permanent delete act only on items as they were listed. |
+| `store` | *What happened before?* | SQLite in `$XDG_DATA_HOME/purgd`: recent scans, the action log (every move, restore and delete), and remembered reviews. Migrations are `store/N.sql`. |
+| `engine` | *One door in.* | The single API that front ends call: scan, explain, plan, clean, trash, history, rules. Results serialize to JSON for `--json`. |
+
+## Where each safety rule is enforced
+
+| Rule ([AGENTS.md](../AGENTS.md)) | Enforced in |
+|---|---|
+| 1. Scanning never changes anything | `walker` (read-only), `store` is the only writer |
+| 2. Cleaning moves to the Trash | `trash`; permanent delete only for Trash items |
+| 3. Keep and Protected are never cleaned; Review needs confirming | `clean::plan` |
+| 4. Re-check at the moment of cleaning | `clean::apply`, then `trash` checks identity again at the final step |
+| 5. No symlinks, hardlinks once, one filesystem at a time | `walker`, `trash` (`openat2` with `RESOLVE_NO_SYMLINKS`) |
+| 6. Never list private folders | `walker/sensitive.rs`, `assess` |
+| 7. Never run anything found on disk | No subprocess takes input from disk |
+| 9. Local only | No network code or dependency |
+| 10. Every change is logged | `trash` and `clean` write to `store`'s action log before and after |
+| 11. User rules never outrank the safety rules | `catalog` (home only, can't reach protected or private places) |
+
+Each rule has tests that try to break it: see `crates/purgd-core/tests/`.
+
+## Tests
+
+- `crates/purgd-core/tests/*.rs`: one file per module, on fixture trees.
+- `crates/purgd/src/tests.rs`: what people see, as plain text, on a fixture home.
+- Two tests need root: mount boundaries, and shared space on real btrfs and XFS. CI runs them with `sudo`; locally they skip themselves.
+
+## Adding things
+
+- **A known location:** add an entry to `crates/purgd-core/catalog.toml` and its test. See [CONTRIBUTING.md](../CONTRIBUTING.md#catalog-entries).
+- **A command:** add the operation to `engine`, then a file in `crates/purgd/src/` that calls it and draws the result.
+- **A dependency:** discuss it in an issue first. Licenses are checked by `cargo deny` (`deny.toml`).

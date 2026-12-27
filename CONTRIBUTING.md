@@ -90,6 +90,7 @@ When adding one:
 - **Small commits** using [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, lowercase, imperative, no trailing period. For example: `fix(walker): count hardlinks once`. Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`.
 - **One topic per pull request,** with a description of what changed, why, and how you tested it.
 - **CI must pass.**
+- **Add a line to [CHANGELOG.md](CHANGELOG.md)** under Unreleased when users will notice the change.
 - **Expect review comments,** especially on anything near cleanup. That's how purgd stays trustworthy, not a judgement of your work.
 
 ## Using AI tools
@@ -98,7 +99,7 @@ AI coding tools are welcome. You are responsible for every line you submit: read
 
 ## Conduct
 
-Be kind and assume good intent. Harassment or personal attacks aren't tolerated, and the maintainer may remove comments or block people who cross that line.
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

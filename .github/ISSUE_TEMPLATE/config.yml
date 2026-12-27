@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/purgdhq/purgd/security/advisories/new
+    about: Report anything that could touch the wrong files privately, not in a public issue.

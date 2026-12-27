@@ -1,0 +1,37 @@
+name: Unknown or wrong location
+description: purgd doesn't know a folder, or says the wrong thing about one.
+labels: [catalog]
+body:
+  - type: input
+    id: path
+    attributes:
+      label: Folder
+      description: With `~` for your home, for example `~/.cache/someapp`.
+      placeholder: ~/.cache/someapp
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: Which app or tool makes it
+    validations:
+      required: true
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: What should purgd say
+      options:
+        - Safe (the app recreates it by itself)
+        - Safe, when a condition purgd can check holds (e.g. the app isn't running)
+        - Needs a look (only the user can judge)
+        - Keep (the user's data or settings)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: How do you know
+      description: A link to the app's documentation or source that says what the folder holds and whether it's recreated.
+    validations:
+      required: true

@@ -11,7 +11,7 @@ purgd is the product version of a private prototype: a Rust core, a CLI and a Ta
 - Scanning is read-only. Cleaning moves to the Trash. Root actions go through fixed polkit actions.
 - **System first, UI last.** Core, CLI and privileged helper are built and proven before any UI work starts.
 - GitHub home: the `purgdhq` organization (github.com/purgdhq/purgd).
-- Start on Ubuntu (testable on the maintainer's laptop); catalog grouped by distro family (apt, dnf, pacman via `/etc/os-release` `ID`/`ID_LIKE`); Fedora and Arch verified in CI containers.
+- Start on Ubuntu; catalog grouped by distro family (apt, dnf, pacman via `/etc/os-release` `ID`/`ID_LIKE`); Fedora and Arch verified in CI containers.
 - purgd implements the freedesktop Trash itself (no `gio`), so it works on any desktop.
 - Missing tools (dpkg, docker, journalctl…) are skipped with a note, never an error.
 - Users can write their own rules in TOML (`~/.config/purgd/rules.toml`), limited to their home folder, with the safety rules still winning. See [ASSESSMENT.md](ASSESSMENT.md) §6.

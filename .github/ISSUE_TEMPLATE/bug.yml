@@ -1,0 +1,42 @@
+name: Bug report
+description: purgd did something wrong or confusing.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. If purgd touched, listed or offered to clean something it shouldn't have, please **report it privately** instead: Security → Report a vulnerability.
+        Remove anything private (names, paths you'd rather not share) before posting.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran and what purgd showed or did.
+      render: console
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: purgd version
+      description: Output of `purgd --version`, or the commit you built.
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution and filesystem
+      description: For example "Fedora 43, btrfs" or "Ubuntu 26.04, ext4".
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Steps to reproduce, or the relevant part of `purgd scan --json`.

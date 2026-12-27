@@ -12,7 +12,7 @@
 - Distro family from `/etc/os-release` (apt, dnf, pacman, unknown).
 - Filesystem roots from `/proc/self/mountinfo`: `/`, a separate `/home`, btrfs subvolumes; USB, network, container and virtual mounts skipped.
 - Running programs' open files and working folders from `/proc`.
-- **Done when:** it correctly describes your laptop and a fixture with a separate `/home`.
+- **Done when:** it correctly describes a real machine and a fixture with a separate `/home`.
 
 ## 2. Walker: "what is on the disk?"
 - Parallel walk per root, never follows symlinks, counts hardlinks once, sizes sensitive folders without listing them.

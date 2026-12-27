@@ -73,8 +73,6 @@ pub enum TrashError {
     Other(Errno),
     /// Nothing was done.
     Log(StoreError),
-    /// It was done, but the log doesn't say so.
-    Unlogged(StoreError),
 }
 
 type Result<T, E = TrashError> = std::result::Result<T, E>;
@@ -320,7 +318,8 @@ fn logged(
     };
     let saved = store.log(row, &action);
     result?;
-    saved.map_err(TrashError::Unlogged)?;
+    // It was done all the same.
+    action.unlogged = saved.err().map(|error| error.to_string());
     Ok(action)
 }
 
@@ -444,7 +443,6 @@ impl std::fmt::Display for TrashError {
             }
             Self::Other(e) => return write!(f, "It can't be changed: {e}."),
             Self::Log(e) => return write!(f, "Not done, as it can't be logged. {e}"),
-            Self::Unlogged(e) => return write!(f, "Done, but that is not in the log. {e}"),
         })
     }
 }

@@ -178,7 +178,7 @@ fn help(screen: &mut Screen) {
     let about =
         "Finds what takes space, explains each item, and moves only what you choose to the Trash.";
     let version = env!("CARGO_PKG_VERSION");
-    let title = format!(" {version} · Clean system. No surprises.");
+    let title = format!(" {version}. Clean system. No surprises.");
     let mut parts = vec![vec![vec![bold("purgd"), dim(title)], vec![dim(about)]]];
     parts.extend(HELP.split("\n\n").enumerate().map(|(i, part)| {
         let name = if i == 1 { green } else { plain };

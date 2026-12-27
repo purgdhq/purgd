@@ -45,7 +45,9 @@ pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
     rows.extend(shown.flat_map(|run| row(run, &history, screen)));
     if runs.len() > limit {
         let more = runs.len() - limit;
-        rows.push(vec![dim(format!("and {more} older · purgd history -v"))]);
+        rows.push(vec![dim(format!(
+            "{more} older. To see them all: purgd history -v"
+        ))]);
     }
     screen.show(&[vec![head], chart(&history), rows, vec![note]]);
     Ok(true)
@@ -97,7 +99,14 @@ fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
         names => names.join(", "),
     };
     if let Some(error) = &run.error {
-        names += &format!(" · {error}");
+        // What to do next only helped at the time.
+        let reason = error
+            .split(". ")
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.');
+        let (first, rest) = reason.split_at(reason.chars().next().map_or(0, char::len_utf8));
+        names += &format!(", {}{rest}", first.to_lowercase());
     }
     let line = columns(dim(when), what, bold(size(run.bytes)));
     screen.beside(line, 13, plain(format!("  {names}")))

@@ -11,6 +11,7 @@ use purgd_core::platform::Home;
 use purgd_core::store::{Action, Store};
 use purgd_core::trash::{Trash, TrashError as Why, TrashItem};
 use purgd_fixtures::Fixture;
+use rusqlite::Connection;
 
 const DATE: SystemTime = SystemTime::UNIX_EPOCH;
 
@@ -312,4 +313,21 @@ fn everything_is_logged() {
         assert_eq!(action.path, x);
         assert!(action.time > 1_700_000_000);
     }
+}
+
+#[test]
+fn what_could_not_be_logged_still_counts_as_done() {
+    let fixture = Fixture::new().file("me/x", 1, DATE);
+    let (home, store) = (home(&fixture), store(&fixture));
+    let trash = Trash::new(&home, &[]);
+    let db = Connection::open(fixture.root().join("log/purgd.db")).unwrap();
+    let fail = "CREATE TRIGGER broken BEFORE INSERT ON actions WHEN NEW.result = 'done'
+        BEGIN SELECT RAISE(ABORT, 'broken'); END";
+    db.execute_batch(fail).unwrap();
+    let moved = put(&trash, &store, &home.path.join("x")).unwrap();
+    assert_eq!((&*moved.result, moved.bytes), ("done", 4096));
+    assert!(moved.unlogged.is_some() && !home.path.join("x").exists());
+    let restored = trash.restore(&store, &only(trash.list().unwrap())).unwrap();
+    assert!(restored.unlogged.is_some() && home.path.join("x").exists());
+    assert_eq!(store.actions().unwrap()[0].result, "started");
 }

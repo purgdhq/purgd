@@ -1,14 +1,26 @@
 //! The command itself, with every folder it could use in a temp folder. Only commands
 //! that don't scan, as that would read the whole computer.
 
+use std::fs::File;
+use std::io::Read;
+use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Output};
+use std::time::SystemTime;
 
 use purgd_fixtures::Fixture;
+use rustix::process::{Pid, Signal, kill_process};
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{LocalModes, tcgetattr};
+
+fn command(home: &Fixture, words: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_purgd"));
+    command.args(words).env_clear();
+    command.env("HOME", home.root()).env("TMPDIR", home.root());
+    command
+}
 
 fn purgd(home: &Fixture, words: &[&str], config: Option<&str>) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_purgd"));
-    let command = command.args(words).env_clear();
-    command.env("HOME", home.root()).env("TMPDIR", home.root());
+    let mut command = command(home, words);
     command.envs(config.map(|config| ("XDG_CONFIG_HOME", config)));
     command.output().unwrap()
 }
@@ -47,4 +59,44 @@ fn failures_have_an_exit_code() {
         "{text}"
     );
     assert!(purgd(&home, &["--help"], None).status.success());
+}
+
+#[test]
+fn signals_leave_the_terminal_as_it_was() {
+    let now = SystemTime::now();
+    let home = Fixture::new()
+        .file(".local/share/Trash/files/x", 1, now)
+        .dir(".local/share/Trash/info");
+    for signal in [Signal::TERM, Signal::HUP] {
+        let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&ours).unwrap();
+        unlockpt(&ours).unwrap();
+        let path = ptsname(&ours, Vec::new()).unwrap().into_string().unwrap();
+        let theirs = File::options().read(true).write(true).open(path).unwrap();
+        let before = tcgetattr(&theirs).unwrap();
+        let mut command = command(&home, &["trash"]);
+        command.stdin(theirs.try_clone().unwrap());
+        let mut child = command.stdout(theirs.try_clone().unwrap()).spawn().unwrap();
+
+        let (mut ours, mut shown) = (File::from(ours), String::new());
+        let mut read = |shown: &mut String, end: &str| {
+            while !shown.contains(end) {
+                let mut bytes = [0; 4096];
+                let length = ours.read(&mut bytes).unwrap();
+                shown.push_str(&String::from_utf8_lossy(&bytes[..length]));
+            }
+        };
+        read(&mut shown, "q leave");
+        assert!(
+            !tcgetattr(&theirs)
+                .unwrap()
+                .local_modes
+                .contains(LocalModes::ECHO)
+        );
+        kill_process(Pid::from_child(&child), signal).unwrap();
+        assert_eq!(child.wait().unwrap().signal(), Some(signal.as_raw()));
+        assert_eq!(tcgetattr(&theirs).unwrap().local_modes, before.local_modes);
+        shown.clear();
+        read(&mut shown, "\x1b[?25h");
+    }
 }

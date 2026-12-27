@@ -2,11 +2,19 @@
 //! finish what it is doing and leave the terminal as it was.
 
 use std::io::{IsTerminal, Stdin, Write, stdin, stdout};
+use std::sync::{Mutex, Once};
+use std::thread;
 use std::time::Duration;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::getpgrp;
 use rustix::termios::{LocalModes, OptionalActions, Termios, tcgetattr, tcgetpgrp, tcsetattr};
+use signal_hook::consts::{SIGHUP, SIGTERM};
+use signal_hook::iterator::Signals;
+use signal_hook::low_level::emulate_default_handler;
+
+/// How the terminal was, while keys are read.
+static BEFORE: Mutex<Option<Termios>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -23,7 +31,6 @@ pub enum Key {
 /// Reads keys until this is dropped.
 pub struct Keys {
     stdin: Stdin,
-    before: Termios,
 }
 
 impl Keys {
@@ -39,9 +46,13 @@ impl Keys {
         let before = tcgetattr(&stdin).ok()?;
         let mut single = before.clone();
         single.local_modes -= LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG;
-        tcsetattr(&stdin, OptionalActions::Now, &single).ok()?;
+        static WATCH: Once = Once::new();
+        WATCH.call_once(watch_signals);
+        *BEFORE.lock().ok()? = Some(before);
+        let keys = Self { stdin };
+        tcsetattr(&keys.stdin, OptionalActions::Now, &single).ok()?;
         show_cursor(false);
-        Some(Self { stdin, before })
+        Some(keys)
     }
 
     /// Waits for a key, at most this long.
@@ -83,9 +94,32 @@ impl Keys {
 
 impl Drop for Keys {
     fn drop(&mut self) {
-        let _ = tcsetattr(&self.stdin, OptionalActions::Now, &self.before);
+        if let Ok(mut before) = BEFORE.lock() {
+            restore(&mut before);
+        }
+    }
+}
+
+fn restore(before: &mut Option<Termios>) {
+    if let Some(before) = before.take() {
+        let _ = tcsetattr(stdin(), OptionalActions::Now, &before);
         show_cursor(true);
     }
+}
+
+/// These end purgd without dropping anything.
+fn watch_signals() {
+    let Ok(mut signals) = Signals::new([SIGTERM, SIGHUP]) else {
+        return;
+    };
+    thread::spawn(move || {
+        for signal in signals.forever() {
+            // Held until the end, so that nothing changes the terminal again.
+            let mut before = BEFORE.lock().unwrap_or_else(|error| error.into_inner());
+            restore(&mut before);
+            let _ = emulate_default_handler(signal);
+        }
+    });
 }
 
 fn show_cursor(is_shown: bool) {

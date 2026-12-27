@@ -10,6 +10,8 @@ clap = { version = "4", features = ["derive"] }
 purgd-core.workspace = true
 rustix = { version = "1.1.7", features = ["event", "process", "termios"] }
 serde_json = "1.0.150"
+signal-hook = { version = "=0.4.6", default-features = false, features = ["iterator"] }
 
 [dev-dependencies]
 purgd-fixtures.workspace = true
+rustix = { version = "1.1.7", features = ["pty"] }

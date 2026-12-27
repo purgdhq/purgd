@@ -82,6 +82,9 @@ pub struct Action {
     pub result: String,
     /// What it was, for a `clean`.
     pub item: Option<String>,
+    /// Why the log doesn't say that this was done.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unlogged: Option<String>,
     /// The same for everything that was done together.
     #[serde(skip)]
     pub run: i64,
@@ -97,6 +100,7 @@ impl Action {
             bytes,
             result: result.to_owned(),
             item: None,
+            unlogged: None,
             run: 0,
         }
     }
@@ -333,6 +337,7 @@ impl Store {
                 bytes: number(row, 4)?,
                 result: row.get(5)?,
                 item: row.get(6)?,
+                unlogged: None,
                 run: row.get(7)?,
             })
         })?;

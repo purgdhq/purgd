@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 use std::{env, iter, mem, thread};
 
+use purgd_core::store::Action;
+
 use crate::Options;
 use crate::keys::{Key, Keys};
 
@@ -70,7 +72,7 @@ macro_rules! styles {
 // colour of what it does.
 styles! {
     Plain "" plain, Bold "1" bold, Dim "2" dim, Green "32" green, Yellow "33" yellow,
-    Red "31" red, Label "1;7" label, Button "1;7", Caution "1;7;33", Danger "1;7;31",
+    Red "31" red, Hint "1;32" hint, Label "1;7" label, Button "1;7", Caution "1;7;33", Danger "1;7;31",
 }
 
 /// A list where the user ticks entries, with buttons.
@@ -232,6 +234,39 @@ impl Screen {
         line.push(Span(style, " ".repeat(space) + &first));
         let more = lines.map(|text| vec![plain(" ".repeat(indent)), Span(style, text)]);
         iter::once(line).chain(more).collect()
+    }
+
+    /// The end of a screen: what to do next, with one command.
+    pub fn hint(&self, title: &str, command: &str, text: &str) -> Vec<Line> {
+        if self.options.quiet {
+            return Vec::new();
+        }
+        let bar = if self.is_fancy { "┃ " } else { "" };
+        let text = match text.split_once(". ") {
+            Some((first, _)) if !self.is_wide() => format!("   {first}."),
+            _ => format!("   {text}"),
+        };
+        let title = vec![hint(format!("{bar}{title}"))];
+        vec![Vec::new(), title, vec![hint(bar), bold(command), dim(text)]]
+    }
+
+    pub fn advise(&mut self, title: &str, command: &str, text: &str) {
+        let lines = self.hint(title, command, text);
+        lines.into_iter().for_each(|line| self.print(line));
+    }
+
+    pub fn warn(&mut self, text: impl Into<String>) {
+        self.print([yellow("!  "), plain(text)]);
+    }
+
+    /// Says which of these were done, but are not in the log.
+    pub fn warn_unlogged(&mut self, results: &[Action]) {
+        for action in results {
+            if let Some(why) = &action.unlogged {
+                let path = self.tidy(&action.path);
+                self.warn(format!("{path}: done, but its log entry is missing. {why}"));
+            }
+        }
     }
 
     /// Shows parts with an empty line before each. The first line of the first part is

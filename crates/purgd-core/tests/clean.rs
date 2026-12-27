@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
@@ -162,6 +162,18 @@ fn what_a_tool_cleans_is_left_to_the_user() {
     assert!(setup.apply(&plan).is_empty());
 }
 
+/// Another program that has this open.
+fn hold(path: &Path) -> Child {
+    let file = File::open(path).unwrap();
+    let mut program = Command::new("sleep");
+    program.arg("60").stdin(file).spawn().unwrap()
+}
+
+fn stop(program: &mut Child) {
+    program.kill().unwrap();
+    program.wait().unwrap();
+}
+
 #[test]
 fn an_inner_finding_is_not_taken_along() {
     let rules = "[[entry]]\nname = 'Inner'\npath = '~/.npm/_npx/mine'\nwhat = 'x'\nif-removed = 'x'\n\
@@ -186,12 +198,17 @@ fn an_inner_finding_is_not_taken_along() {
     let both = setup.plan("me/.npm/_npx !me/.npm/_npx/mine");
     assert!(both.items.iter().all(|item| item.step == Step::Ready));
     // The inner one is in use, so the outer one stays as well.
-    let open = File::open(inner.join("a")).unwrap();
+    let mut program = hold(&inner.join("a"));
     let results = setup.apply(&both);
-    assert!(results[0].as_ref().unwrap_err().starts_with("In use by "));
+    assert!(
+        results[0]
+            .as_ref()
+            .unwrap_err()
+            .starts_with("In use by sleep.")
+    );
     let error = results[1].as_ref().unwrap_err();
     assert!(error.ends_with("is inside and has to stay."), "{error}");
-    drop(open);
+    stop(&mut program);
     assert!(setup.apply(&both).iter().all(Result::is_ok));
     assert!(!setup.path("me/.npm/_npx").exists());
 }
@@ -249,13 +266,13 @@ fn set_mode(path: &Path, mode: u32) {
 fn what_is_in_use_stays_and_the_rest_moves() {
     let setup = Setup::new("me/.cache/pip/a/b me/.npm/_cacache/a me/env/pyvenv.cfg", "");
     let plan = setup.plan("me/.cache/pip me/.npm/_cacache !me/env");
-    let _open = File::open(setup.path("me/.cache/pip/a/b")).unwrap();
+    let mut other = hold(&setup.path("me/.cache/pip/a/b"));
     let mut program = Command::new("sleep");
     let folder = setup.path("me/env");
     let mut program = program.arg("60").current_dir(folder).spawn().unwrap();
     let results = setup.apply(&plan);
-    program.kill().unwrap();
-    program.wait().unwrap();
+    stop(&mut program);
+    stop(&mut other);
     let errors: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors.contains(&&"In use by sleep. Close it, then run again.".to_owned()));

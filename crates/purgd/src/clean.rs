@@ -14,7 +14,7 @@ use serde_json::json;
 use crate::Outcome;
 use crate::keys::Key;
 use crate::rules::mistake;
-use crate::scan::{go_on, look, of, took, unchecked};
+use crate::scan::{all_tidy, go_on, look, of, took, unchecked};
 use crate::screen::{
     Line, Pick, Screen, Style, bold, count, dim, green, label, plain, quote, size, turn, yellow,
 };
@@ -139,7 +139,7 @@ fn move_all(plan: &Plan, engine: &Engine, screen: &mut Screen) -> Result<Vec<Act
         // One mark for each, as long as that fits.
         let cells = all.min(20);
         let full = done * cells / all.max(1);
-        let text = format!("  {done} of {all} · checking each one again first");
+        let text = format!("  {done} of {all}, each checked again first");
         let start = [green(spinner), plain(" Moving to the Trash  ")];
         let marks = [green("▪".repeat(full)), dim("▫".repeat(cells - full))];
         vec![[&start[..], &marks[..], &[dim(text)]].concat()]
@@ -223,7 +223,9 @@ impl View<'_> {
         }
         if self.left.len() > 3 {
             let more = self.left.len() - 3;
-            lines.push(vec![dim(format!("   and {more} more · purgd scan --all"))]);
+            lines.push(vec![dim(format!(
+                "   {more} more. To see them all: purgd scan --all"
+            ))]);
         }
         lines.extend(unchecked(self.report));
         if lines.len() == 1 {
@@ -247,9 +249,9 @@ impl View<'_> {
         let question = [
             plain("Move "),
             items,
-            plain(" · "),
+            plain(", "),
             bytes,
-            plain(" to the Trash?"),
+            plain(", to the Trash?"),
         ];
         let buttons = [(Style::Danger, "Move to Trash"), (Style::Button, "Cancel")];
         let mut lines = screen.lay_out(&self.plan(pick, screen));
@@ -263,7 +265,7 @@ impl View<'_> {
         if self.is_all && self.left.is_empty() {
             match screen.options.json {
                 true => screen.json(&json!({ "moved_bytes": 0, "moved": [], "left": [] })),
-                false => screen.print([plain("Nothing to clean.")]),
+                false => all_tidy(screen),
             }
             return Ok(true);
         }
@@ -285,7 +287,7 @@ impl View<'_> {
                 return Err(Failure::new(title, next));
             }
             let bytes = size(self.report.items[*item].finding.freed);
-            let place = format!("   {} · {bytes}", self.path(*item, screen));
+            let place = format!("   {}, {bytes}", self.path(*item, screen));
             let title = vec![yellow("!  "), bold(title)];
             parts.push(vec![
                 title,
@@ -327,7 +329,7 @@ impl View<'_> {
         let is_quiet = screen.options.quiet;
         if is_quick && !is_quiet {
             let picked = count(self.ready.len() + self.left.len(), "item");
-            let picked = picked + " · Needs a look is never included";
+            let picked = picked + ". Needs a look is never included";
             let checked = format!("{} ready, {} left out", moved.len(), left.len());
             for (name, rest) in [
                 ("Scanned", took(self.report)),
@@ -344,7 +346,7 @@ impl View<'_> {
         } else {
             let text = bold(format!("Moved {} to the Trash", size(bytes)));
             let hint = if is_quick {
-                " · restore any of it with purgd trash"
+                ". Restore any of it with purgd trash."
             } else {
                 ""
             };
@@ -357,20 +359,14 @@ impl View<'_> {
         if ready.count() > results.len() {
             notes.push("Stopped. The rest stays where it was.".to_owned());
         }
-        for note in notes {
-            screen.print([yellow("!  "), plain(note)]);
-        }
+        notes.into_iter().for_each(|note| screen.warn(note));
+        screen.warn_unlogged(results);
         if plan.may_free_more && !is_quiet {
             let text = "Some of this shares space with other files; more may be freed.";
             screen.print([dim(text)]);
         }
         if !is_quick && !moved.is_empty() {
-            let see = [green("purgd trash"), dim("  see or restore it    ")];
-            let free = [
-                green("purgd trash delete"),
-                dim("  free the space for good"),
-            ];
-            screen.show(&[vec![[see, free].concat()]]);
+            screen.advise("Changed your mind?", "purgd trash", "Bring anything back.");
         }
         Ok(!moved.is_empty())
     }

@@ -41,7 +41,7 @@ pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
     } else {
         dim("not there yet")
     };
-    let head = vec![label("Your rules"), dim(format!("  {shown} · ")), state];
+    let head = vec![label("Your rules"), dim(format!("  {shown}  ")), state];
     let list = match rules.is_empty() {
         true => vec![vec![plain("You have no rules.")]],
         false => rules.iter().map(|rule| row(rule, screen)).collect(),
@@ -87,7 +87,7 @@ fn row(rule: &Rule, screen: &Screen) -> Line {
         _ => format!("{covers}{}, {}", count(items, "item"), size(bytes)),
     };
     let path = plain(screen.tidy(rule.path.as_ref())).left(34);
-    vec![what.left(11), path, dim(format!("  {when} · {covers}"))]
+    vec![what.left(11), path, dim(format!("  {when}, {covers}"))]
 }
 
 /// Shows the line with the mistake.

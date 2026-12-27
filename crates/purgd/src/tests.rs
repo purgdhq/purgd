@@ -5,7 +5,9 @@ use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::process::Command;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use clap::Parser;
@@ -137,7 +139,8 @@ impl Shown {
             .filter(|line| !line.contains("Couldn't look inside"));
         let lines = lines.map(|line| {
             let words: Vec<_> = line.split_whitespace().collect();
-            let is_unit = |i: usize| matches!(words.get(i), Some(&("kB" | "MB" | "s")));
+            let is_unit =
+                |i: usize| matches!(words.get(i), Some(&("kB" | "MB" | "MB." | "MB?" | "s")));
             let words = words
                 .iter()
                 .enumerate()
@@ -183,11 +186,12 @@ Biggest safe items
 # MB npm cache ~/.npm/_cacache
 # MB pip cache ~/.cache/pip
 # MB Yarn cache ~/.cache/yarn
-and 1 more · purgd scan --all
+1 more. To see them all: purgd scan --all
 
-Next: purgd clean");
+Ready to free # MB?
+purgd clean See the plan first. Nothing moves until you say yes.");
     demo.plain("scan --all").has(&[
-        "and 1 small item · ",
+        "1 small item, ",
         "Rust build output   ~/dev/old-app/target\n",
     ]);
     assert_eq!(demo.plain("scan -q").text.lines().count(), 3);
@@ -235,7 +239,8 @@ Last changed today
 Size Inside Last changed
 # MB a today
 
-If you don't need it: purgd clean --review old-app");
+Want it gone?
+purgd clean --review old-app It asks before it moves anything.");
     // Nothing small is left out here.
     demo.plain("explain old-app -v").has(&["    4 MB  a "]);
     fs::create_dir(demo.path(".cache/uv")).unwrap();
@@ -321,28 +326,51 @@ fn yes_never_takes_review_items() {
     let all = demo.plain("clean --yes");
     assert!(
         all.has(&[
-            "4 items · Needs a look is never included",
-            "Moved 7 MB to the Trash"
+            "4 items. Needs a look is never included",
+            "Moved 7 MB to the Trash. Restore any of it with purgd trash.\n"
         ])
         .is_done
     );
     assert!(demo.path("dev/old-app/target/a").exists() && demo.path("Downloads/a.iso").exists());
     assert!(!demo.path(".npm/_cacache").exists());
-    demo.plain("clean --yes").has(&["Nothing to clean."]);
+    demo.plain("clean --yes")
+        .is("All tidy.\npurgd scan Check again any time.");
     assert!(Cli::try_parse_from(["purgd", "clean", "--yes", "--review", "old-app"]).is_err());
 }
 
 #[test]
 fn what_is_in_use_stays() {
     let demo = Demo::new();
-    let _open = File::open(demo.path(".cache/pip/a")).unwrap();
+    // purgd's own files are never in the way, so another program opens it.
+    let file = File::open(demo.path(".cache/pip/a")).unwrap();
+    demo.plain("explain pip").has(&["Want it gone?"]);
+    let mut other = Command::new("sleep").arg("60").stdin(file).spawn().unwrap();
     demo.refuses(
         "clean pip --yes",
-        &["Not moved: ", " using it.", "run the same command again"],
+        &[
+            "Not moved: sleep is using it.",
+            "run the same command again",
+        ],
     );
     demo.plain("clean --yes")
         .has(&["~/.cache/pip left as is. In use by "]);
     assert!(demo.path(".cache/pip/a").exists() && !demo.path(".npm/_cacache").exists());
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+#[test]
+fn trash_counts_each_item_once_and_says_when_it_stopped() {
+    let demo = Demo::new();
+    demo.plain("clean --yes");
+    let words = "trash delete pip pip-cache ~/.cache/pip";
+    demo.show(words, Some(100), &[YES])
+        .has(&["Delete 2 MB for good"]);
+    demo.engine.stop.store(true, Ordering::Relaxed);
+    let text = "Stopped. 0 items done, 2 items left in the Trash.";
+    demo.refuses("trash restore pip yarn", &[text]);
+    demo.engine.stop.store(false, Ordering::Relaxed);
+    demo.plain("trash").has(&["4 items, 7 MB."]);
 }
 
 #[test]
@@ -359,14 +387,15 @@ fn a_whole_clean() {
     shown.has(&[
         "› [ ]",
         "[ ]     4 MB  Rust build output",
-        "Move 3 items · 4 MB to",
+        "Move 3 items, 4 MB, to",
         "✓ Moved 4 MB",
+        "┃ Changed your mind?\n┃ purgd trash   Bring anything back.\n",
     ]);
     assert!(demo.path(".npm/_cacache/a").exists() && demo.path("dev/old-app/target/a").exists());
     assert!(!demo.path(".cache/pip").exists() && !demo.path(".cache/yarn").exists());
     // Naming it with --review still asks.
     demo.show("clean --review old-app", Some(100), &[YES])
-        .has(&["Move 1 item · 4 MB to"]);
+        .has(&["Move 1 item, 4 MB, to"]);
     assert!(!demo.path("dev/old-app/target").exists());
 
     let one = [SPACE, Key::Char('r'), Key::Escape];
@@ -398,10 +427,13 @@ fn trash_and_history_as_plain_text() {
     demo.plain("history").has(&["Nothing was cleaned yet."]);
     demo.plain("clean pip --yes");
     demo.plain("trash").is("
-Trash 1 item · # MB · still taking space until deleted
+Trash 1 item, # MB. They still take space until deleted.
 
 Size Was at Moved
-# MB ~/.cache/pip pip cache today");
+# MB ~/.cache/pip pip cache today
+
+Free # MB for good?
+purgd trash delete This can't be undone.");
     demo.refuses(
         "trash delete",
         &["Nothing was deleted.", "Run it in a terminal to confirm."],
@@ -421,12 +453,12 @@ fn rules() {
     );
     let shown = demo.plain("rules");
     shown.has(&[
-        "~/.config/purgd/rules.toml · ✓ no mistakes",
+        "~/.config/purgd/rules.toml  ✓ no mistakes",
         "protect    ~/.cache/pip",
     ]);
     shown.has(&[
-        "never cleaned · covers 1 item, 2 MB",
-        "older than 30 days · nothing now",
+        "never cleaned, covers 1 item, 2 MB",
+        "older than 30 days, nothing now",
     ]);
     demo.refuses("clean pip --yes", &[]);
     assert!(demo.path(".cache/pip/a").exists());

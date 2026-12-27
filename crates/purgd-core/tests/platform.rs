@@ -4,6 +4,7 @@ use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::process::Command;
 use std::time::SystemTime;
 
 use purgd_core::platform::{Distro, Family, FileId, OpenFiles, parse_mounts};
@@ -241,7 +242,9 @@ fn files_in_use_from_a_fake_proc() {
     let (open_file, share, stray) = (path("open"), path("share/data"), path("stray"));
     let socket = Path::new("socket:[7]");
 
-    let mut proc = Fixture::new().dir("sys").symlink("self/ns/mnt", "ours");
+    // purgd itself, which can't be read either. It isn't counted or named.
+    let mut proc = Fixture::new().dir("sys").symlink("5/ns/mnt", "ours");
+    proc = proc.symlink("self", "5");
     fs::write(proc.root().join("self/mountinfo"), &mounts).unwrap();
     let fds = [(&*open_file, 1), (&*gone, 1), (&*share, 2), (socket, 9)];
     proc = program(proc, 10, "ours", &mounts, &nfs_map, &fds);
@@ -292,23 +295,26 @@ fn files_in_use_from_a_fake_proc() {
 
 /// The real /proc, because only a kernel can show a truly deleted file.
 #[test]
-fn files_held_by_this_test() {
+fn files_held_by_a_program() {
     let fixture = Fixture::new();
     let path = fixture.root().join("held");
     let mut file = File::create(&path).unwrap();
     file.write_all(&[b'x'; 5000]).unwrap();
     fs::remove_file(&path).unwrap();
+    // This process itself is left out.
+    let open = OpenFiles::current().unwrap();
+    assert!(open.deleted.values().all(|deleted| deleted.path != path));
 
+    let mut program = Command::new("sleep").arg("60").stdin(file).spawn().unwrap();
     let open = OpenFiles::current().unwrap();
     let held = open.deleted.values().find(|d| d.path == path).unwrap();
     assert_eq!(held.size, Some(5000));
-    drop(file);
-
-    for used in [
-        std::env::current_exe().unwrap(),
-        std::env::current_dir().unwrap(),
-    ] {
-        let meta = fs::metadata(&used).unwrap();
+    let exe = format!("/proc/{}/exe", program.id());
+    let used = [exe.into(), std::env::current_dir().unwrap()];
+    let used = used.map(|path: std::path::PathBuf| (fs::metadata(&path).unwrap(), path));
+    program.kill().unwrap();
+    program.wait().unwrap();
+    for (meta, used) in used {
         assert_ne!(users(&open, (meta.dev(), meta.ino())), "", "{used:?}");
     }
 }

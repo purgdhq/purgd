@@ -68,24 +68,21 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
         false => Vec::new(),
     };
     screen.show(&[vec![head], about, shared(&details, screen), inside]);
-    screen.print([]);
 
     let short = quote(&report.short(at, &screen.home));
     match (group, finding.clean) {
         (Group::Safe, Some(_)) => {
-            let clean = green(format!("purgd clean {short}"));
-            let more = "    -v  the biggest folders inside, with their ages";
-            let has_more = screen.is_wide() && !screen.options.verbose;
-            let more = dim(if has_more { more } else { "" });
-            screen.print([clean, dim("  move it to the Trash"), more]);
+            let text = "It goes to the Trash, so you can undo it.";
+            screen.advise("Want it gone?", &format!("purgd clean {short}"), text);
         }
         (Group::Review, Some(Clean::Trash)) if item.reviewed => {
-            screen.done("You looked at it. It's in the plan: purgd clean");
+            let text = "It's in the plan, unticked until you tick it.";
+            screen.advise("You looked at it.", "purgd clean", text);
         }
         (Group::Review, Some(Clean::Trash)) => ask(&found, item, &short, screen)?,
         (Group::Review, Some(Clean::NeverWhole)) => {
             let text = "purgd never cleans all of it. Remove what you don't need yourself.";
-            screen.print([dim(text)]);
+            screen.show(&[vec![vec![dim(text)]]]);
         }
         _ => {}
     }
@@ -95,8 +92,8 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
 /// Asks whether to add a Review item to the next plan.
 fn ask(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(), Failure> {
     if !screen.can_ask {
-        let clean = green(format!("purgd clean --review {short}"));
-        screen.print([plain("If you don't need it: "), clean]);
+        let clean = format!("purgd clean --review {short}");
+        screen.advise("Want it gone?", &clean, "It asks before it moves anything.");
         return Ok(());
     }
     let question = [plain("Add it to your next clean?")];
@@ -145,7 +142,7 @@ fn inside(details: &Details, screen: &Screen) -> Vec<Line> {
     let mut lines = vec![row(dim("Size"), dim("Inside"), "Last changed")];
     // Largest first, so what is left out is at the end.
     let all = screen.options.verbose;
-    let more = if all { "" } else { " · -v to list" };
+    let more = if all { "" } else { ". To list them: -v" };
     let shown = listed(inside.iter().map(|inner| inner.bytes), all);
     let (shown, left) = inside.split_at(shown);
     for inner in shown {

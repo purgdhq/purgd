@@ -334,7 +334,8 @@ impl Engine {
         let store = self.store()?;
         let mut cleaned = HashMap::new();
         for action in store.actions()? {
-            if action.what == "clean" && action.result == "done" {
+            // If it is in the Trash, one that only started was moved too.
+            if action.what == "clean" && matches!(&*action.result, "done" | "started") {
                 let key = (Some(action.path), Some(store.local_time(action.time)?));
                 cleaned.insert(key, action.item);
             }

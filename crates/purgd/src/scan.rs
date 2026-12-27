@@ -31,7 +31,7 @@ pub fn look<'e>(engine: &'e Engine, screen: &mut Screen, save: bool) -> Result<F
     let state = Mutex::new(State::default());
     let picture = |spinner: &str| {
         let state = *state.lock().unwrap();
-        let place = format!("{} · {disk} · {} used", home.display(), size(used));
+        let place = format!("{}, {disk}, {} used", home.display(), size(used));
         steps(state, spinner, &place, used)
     };
     let progress = |progress| {
@@ -96,7 +96,7 @@ fn steps(state: State, spinner: &str, place: &str, used: u64) -> Vec<Line> {
     };
     rest.push(plain(format!("  {percent}%")));
     let done = size(state.bytes);
-    rest.push(dim(format!("  {done} of {} · {files} files", size(used))));
+    rest.push(dim(format!("  {done} of {}, {files} files", size(used))));
     lines.push(step(green(spinner), "Scanning", rest));
     lines.push(later("Explaining what was found"));
     lines
@@ -157,8 +157,8 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     if all {
         parts.push(list(vec![dim("Needs a look")], &review));
     }
-    let about = dim("  Outside your home, so only you can clean it");
-    parts.push(list(vec![label("System"), about], &system));
+    let about = "  These need administrator rights. Run the command shown to clean one.";
+    parts.push(list(vec![label("System"), dim(about)], &system));
     if screen.options.verbose {
         let folders = count(report.unreadable, "folder");
         let text = format!("·  Couldn't read {folders}, so some sizes are too low.");
@@ -167,20 +167,28 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     }
     screen.show(&parts);
 
-    screen.print([]);
     if engine.rules_error().is_some() {
-        let text = " Your rules file has a mistake, so nothing can be cleaned: purgd rules check";
-        screen.print([yellow("!"), plain(text)]);
-    } else if safe.is_empty() && review.is_empty() {
-        screen.print([plain("Nothing to clean.")]);
-    } else if screen.is_wide() && screen.is_fancy {
-        let hint = "   shows the plan first; nothing moves until you say yes";
-        screen.print([green("┃ Next")]);
-        screen.print([green("┃ "), plain("purgd clean"), dim(hint)]);
+        let text = "Nothing can be cleaned until it's fixed.";
+        screen.advise("Your rules file has a mistake.", "purgd rules check", text);
+    } else if !safe.is_empty() {
+        let title = format!("Ready to free {}?", size(report.safe.bytes));
+        let text = "See the plan first. Nothing moves until you say yes.";
+        screen.advise(&title, "purgd clean", text);
+    } else if !review.is_empty() {
+        let title = format!("{} needs a look first.", size(report.review.bytes));
+        screen.advise(
+            &title,
+            "purgd explain <item>",
+            "See what it is, then decide.",
+        );
     } else {
-        screen.print([plain("Next: "), green("purgd clean")]);
+        all_tidy(screen);
     }
     Ok(true)
+}
+
+pub fn all_tidy(screen: &mut Screen) {
+    screen.advise("All tidy.", "purgd scan", "Check again any time.");
 }
 
 /// One line for each group, and one for the Trash.
@@ -209,7 +217,7 @@ fn sums(report: &Report, screen: &Screen) -> Vec<Line> {
     ];
     if report.trash_bytes >= SMALL {
         let trash = size(report.trash_bytes);
-        let text = format!("{trash} in the Trash · empty it with purgd trash");
+        let text = format!("{trash} is in the Trash. To free it: purgd trash");
         lines.push(vec![dim(text)]);
     }
     lines
@@ -245,9 +253,13 @@ fn list(title: Line, report: &Report, items: &[usize], all: bool, screen: &Scree
     let more = match all {
         true => {
             let bytes = left.iter().map(|finding| finding.freed).sum();
-            format!("and {} · {}", count(left.len(), "small item"), size(bytes))
+            format!(
+                "{}, {} in total",
+                count(left.len(), "small item"),
+                size(bytes)
+            )
         }
-        false => format!("and {} more · purgd scan --all", left.len()),
+        false => format!("{} more. To see them all: purgd scan --all", left.len()),
     };
     if !left.is_empty() {
         lines.push(vec![plain(" ".repeat(10)), dim(more)]);

@@ -57,7 +57,7 @@ impl OpenFiles {
         Self::read(Path::new("/proc"))
     }
 
-    /// Reads a folder laid out like `/proc`.
+    /// Reads a folder laid out like `/proc`, without the program that `self` links to.
     pub fn read(proc: &Path) -> Result<Self, PlatformError> {
         let error = |source| PlatformError::Read {
             path: proc.to_owned(),
@@ -66,10 +66,13 @@ impl OpenFiles {
         let own_namespace = fs::read_link(proc.join("self/ns/mnt")).map_err(error)?;
         let own_mounts = parse_mounts(&read_file(&proc.join("self/mountinfo"))?)?;
         let user = fs::metadata(proc.join("self")).map_err(error)?.uid();
+        // What purgd itself has open never stands in the way.
+        let own = fs::read_link(proc.join("self")).unwrap_or_default();
         let mut found = Self::default();
         for entry in fs::read_dir(proc).map_err(error)? {
             let entry = entry.map_err(error)?;
-            if !entry.file_name().as_bytes().iter().all(u8::is_ascii_digit) {
+            let name = entry.file_name();
+            if name == own || !name.as_bytes().iter().all(u8::is_ascii_digit) {
                 continue;
             }
             let dir = entry.path();

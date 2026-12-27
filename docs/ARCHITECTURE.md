@@ -27,7 +27,7 @@ purgd is one engine with thin front ends: today the CLI, later a desktop app. Al
 | `leftovers` | *What do other programs keep?* | What nothing uses any more: old Snap revisions, unused Flatpak runtimes (`leftovers/flatpak.rs`) and old kernels (`leftovers/kernels.rs`). Reads the files of snapd, flatpak and dpkg, runs nothing, and only names the command that removes them. |
 | `clean` | *Remove it safely.* | Builds a plan (ready or refused, with reasons), then checks each item again at the moment it moves. On btrfs and XFS, space shared with other files isn't counted as freed (`clean/fiemap.rs`, the only `unsafe` in purgd). |
 | `trash` | *Remove it, but keep it.* | purgd's own freedesktop Trash: moves with `openat2` and `renameat2`, refuses symlinks anywhere in the path and other drives. Restore and permanent delete act only on items as they were listed. |
-| `store` | *What happened before?* | SQLite in `$XDG_DATA_HOME/purgd`: recent scans, the action log (every move, restore and delete), and remembered reviews. Migrations are `store/N.sql`. |
+| `store` | *What happened before?* | SQLite in `$XDG_DATA_HOME/purgd`: the totals of each scan (never what it found), the action log (every move, restore and delete), and remembered reviews. Migrations are `store/N.sql`. |
 | `engine` | *One door in.* | The single API that front ends call: scan, explain, plan, clean, trash, history, rules. Results serialize to JSON for `--json`. |
 
 ## Where each safety rule is enforced

@@ -31,7 +31,7 @@ pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
         }
         return Ok(true);
     }
-    let rules = look(engine, screen, false)?.rules();
+    let rules = look(engine, screen)?.rules();
     if screen.options.json {
         screen.json(&json!(rules));
         return Ok(true);

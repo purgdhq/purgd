@@ -44,7 +44,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         let title = "Nothing was cleaned: your rules file has a mistake.";
         return mistake(screen, error, title, "purgd clean");
     }
-    let found = look(engine, screen, false)?;
+    let found = look(engine, screen)?;
     let report = found.report();
     let find = |texts: &[String]| -> Result<Vec<usize>, Failure> {
         let texts = texts.iter();

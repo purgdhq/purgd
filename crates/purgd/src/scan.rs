@@ -23,7 +23,7 @@ struct State {
     is_explaining: bool,
 }
 
-pub fn look<'e>(engine: &'e Engine, screen: &mut Screen, save: bool) -> Result<Found<'e>, Failure> {
+pub fn look<'e>(engine: &'e Engine, screen: &mut Screen) -> Result<Found<'e>, Failure> {
     let (disk, used) = engine.used();
     let home = &engine.home.path;
     let state = Mutex::new(State::default());
@@ -44,15 +44,8 @@ pub fn look<'e>(engine: &'e Engine, screen: &mut Screen, save: bool) -> Result<F
             Progress::Explaining => state.is_explaining = true,
         }
     };
-    let (found, saved) = screen.during(&engine.stop, &picture, || {
-        let found = engine.scan(&progress)?;
-        let saved = if save { found.save() } else { Ok(()) };
-        Ok::<_, Failure>((found, saved))
-    })?;
+    let found = screen.during(&engine.stop, &picture, || engine.scan(&progress))?;
     go_on(engine)?;
-    if let Err(error) = saved {
-        eprintln!("! This scan wasn't saved. {} {}", error.error, error.next);
-    }
     Ok(found)
 }
 
@@ -120,8 +113,11 @@ pub fn unchecked(report: &Report) -> Option<Line> {
 }
 
 pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
-    let found = look(engine, screen, true)?;
+    let found = look(engine, screen)?;
     let report = found.report();
+    if let Err(error) = found.save(&report) {
+        eprintln!("! This scan wasn't saved. {} {}", error.error, error.next);
+    }
     if screen.options.json {
         screen.json(&json!(report));
         return Ok(true);

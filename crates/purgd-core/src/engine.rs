@@ -512,10 +512,12 @@ impl Found<'_> {
         }
     }
 
-    /// Keeps this scan for later comparisons.
-    pub fn save(&self) -> Result<()> {
-        self.engine.store()?.save(&self.scan)?;
-        Ok(())
+    /// Keeps the totals, to compare with later.
+    pub fn save(&self, report: &Report) -> Result<()> {
+        let (_, used) = self.engine.used();
+        let (safe, review) = (report.safe.bytes, report.review.bytes);
+        let store = self.engine.store()?;
+        Ok(store.add_scan(used, safe, review, report.kept_bytes)?)
     }
 
     pub fn explain<'f>(&'f self, item: &'f Item) -> Details<'f> {

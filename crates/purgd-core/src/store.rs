@@ -1,59 +1,35 @@
 //! The only thing that purgd writes during a scan.
 
 use std::ffi::OsString;
+use std::fmt;
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
-use std::{env, fmt};
 
 use rusqlite::TransactionBehavior::Immediate;
-use rusqlite::{Connection, ErrorCode, Params, Row, params};
+use rusqlite::{Connection, ErrorCode, Row, params};
 use serde::Serialize;
 
 use crate::assess::Finding;
 use crate::platform::{FileId, Mount, MountKind, mount_holding};
-use crate::walker::{Folder, Scan, Totals, now};
+use crate::walker::now;
 
 /// Add new steps at the end and never change one that was released.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("store/1.sql"),
     include_str!("store/2.sql"),
     include_str!("store/3.sql"),
+    include_str!("store/4.sql"),
 ];
-
-const KEEP: u32 = 10;
-
-/// Folders, files and paths take up nearly all the space. Older scans only keep a row in `scans`.
-const KEEP_DETAILS: u32 = 2;
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
 
 pub struct Store {
     db: Connection,
     run: i64,
-}
-
-#[derive(Debug)]
-pub struct Saved {
-    pub scan: i64,
-    /// The new scan is saved either way.
-    pub pruned: Result<()>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Summary {
-    pub started: i64,
-    pub finished: i64,
-    pub totals: Totals,
-    pub folders: u64,
-    pub large_files: u64,
-    pub projects: u64,
-    pub boundaries: u64,
-    pub subvolumes: u64,
-    pub unreadable: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -98,22 +74,12 @@ impl Action {
 
 #[derive(Debug)]
 pub enum StoreError {
-    NoHome,
     Create { path: PathBuf, source: io::Error },
     Newer,
     Database(rusqlite::Error),
 }
 
 impl Store {
-    pub fn default_path() -> Result<PathBuf> {
-        // The spec says to ignore relative paths.
-        let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from);
-        let data = data.filter(|path| path.is_absolute());
-        let in_home = || Some(env::home_dir()?.join(".local/share"));
-        let data = data.or_else(in_home).ok_or(StoreError::NoHome)?;
-        Ok(data.join("purgd/purgd.db"))
-    }
-
     pub fn open(path: &Path, mounts: &[Mount]) -> Result<Self> {
         let folder = create_private(path).map_err(|source| StoreError::Create {
             path: path.to_owned(),
@@ -126,13 +92,9 @@ impl Store {
         let journal = if on_network { "DELETE" } else { "WAL" };
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
-        // `auto_vacuum` only works if it is set before anything is written. It gives
-        // space back without a copy of the database, which VACUUM needs.
         db.execute_batch(&format!(
-            "PRAGMA auto_vacuum = INCREMENTAL;
-             PRAGMA journal_mode = {journal};
-             PRAGMA temp_store = MEMORY;
-             PRAGMA foreign_keys = ON;"
+            "PRAGMA journal_mode = {journal};
+             PRAGMA temp_store = MEMORY;"
         ))?;
         migrate(&mut db)?;
         let run = SystemTime::UNIX_EPOCH.elapsed();
@@ -140,155 +102,17 @@ impl Store {
         Ok(Self { db, run })
     }
 
-    /// Saves all of a scan or nothing, then removes old scans.
-    pub fn save(&mut self, scan: &Scan) -> Result<Saved> {
-        let id = self.insert(scan)?;
-        let pruned = self.prune(id);
-        Ok(Saved { scan: id, pruned })
-    }
-
-    fn insert(&mut self, scan: &Scan) -> Result<i64> {
-        let tx = self.db.transaction_with_behavior(Immediate)?;
-        let status = if scan.stopped { "stopped" } else { "done" };
-        let unreadable = scan.unreadable.len() + scan.unreadable_sensitive;
-        tx.execute(
-            "INSERT INTO scans (started, finished, status, folders, large_files, projects,
-                boundaries, subvolumes, unreadable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                scan.started,
-                scan.finished,
-                status,
-                scan.folders.len() as i64,
-                scan.large_files.len() as i64,
-                scan.projects.len() as i64,
-                scan.boundaries.len() as i64,
-                scan.subvolumes.len() as i64,
-                unreadable as i64
-            ],
+    /// What a scan added up to. Not what it found: that would be a list of the user's folders.
+    pub fn add_scan(&self, used: u64, safe: u64, review: u64, kept: u64) -> Result<()> {
+        let sizes = [used, safe, review, kept].map(|bytes| bytes as i64);
+        let [used, safe, review, kept] = sizes;
+        self.db.execute(
+            "INSERT INTO scans VALUES (?, ?, ?, ?, ?)",
+            params![now(), used, safe, review, kept],
         )?;
-        let id = tx.last_insert_rowid();
-
-        let folders = (0u32..).zip(&scan.folders).map(|(i, folder)| {
-            let (parent, name) = (folder.parent, folder.name.as_bytes());
-            let (t, newest) = (folder.totals, folder.totals.newest);
-            let (disk, apparent, files) = (t.disk as i64, t.apparent as i64, t.files as i64);
-            let (sensitive, (device, inode)) = (folder.sensitive, signed(folder.id));
-            (
-                id, i, parent, name, disk, apparent, files, newest, sensitive, device, inode,
-            )
-        });
-        insert_all(&tx, "folders VALUES (?,?,?,?,?,?,?,?,?,?,?)", folders)?;
-        let large_files = scan.large_files.iter().map(|file| {
-            let (path, (device, inode)) = (file.path.as_os_str().as_bytes(), signed(file.id));
-            (id, path, file.disk as i64, file.modified, device, inode)
-        });
-        insert_all(&tx, "large_files VALUES (?,?,?,?,?,?)", large_files)?;
-        let projects = scan.projects.iter();
-        let projects = projects.map(|project| (id, project.folder, project.markers.join(" ")));
-        insert_all(&tx, "projects VALUES (?,?,?)", projects)?;
-        for (kind, paths) in [
-            ("boundary", &scan.boundaries),
-            ("subvolume", &scan.subvolumes),
-            ("unreadable", &scan.unreadable),
-        ] {
-            let rows = paths
-                .iter()
-                .map(|path| (id, kind, path.as_os_str().as_bytes()));
-            insert_all(&tx, "paths VALUES (?,?,?)", rows)?;
-        }
-
-        tx.execute(
-            "UPDATE scans SET (disk, apparent, files, newest) =
-                (SELECT ifnull(sum(disk), 0), ifnull(sum(apparent), 0), ifnull(sum(files), 0),
-                    ifnull(max(newest), 0) FROM folders WHERE scan = id AND parent IS NULL)
-             WHERE id = ?",
-            [id],
-        )?;
-        tx.commit()?;
-        Ok(id)
+        Ok(())
     }
 
-    /// Also keeps `saved`, which may be a stopped one.
-    fn prune(&mut self, saved: i64) -> Result<()> {
-        let older_than = |keep| {
-            format!(
-                "(SELECT id FROM scans WHERE id != {saved} AND id NOT IN
-                    (SELECT id FROM scans WHERE status = 'done' ORDER BY id DESC LIMIT {keep}))"
-            )
-        };
-        let old = older_than(KEEP_DETAILS);
-        for table in ["folders", "large_files", "projects", "paths"] {
-            self.db
-                .execute(&format!("DELETE FROM {table} WHERE scan IN {old}"), [])?;
-        }
-        let old = older_than(KEEP);
-        self.db
-            .execute(&format!("DELETE FROM scans WHERE id IN {old}"), [])?;
-        // Frees one page per step.
-        let mut vacuum = self.db.prepare("PRAGMA incremental_vacuum")?;
-        let mut pages = vacuum.query([])?;
-        while pages.next()?.is_some() {}
-        // Until this, the space is only given back in the write-ahead log.
-        Ok(self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?)
-    }
-
-    /// The latest scan that was not stopped early.
-    pub fn latest(&self) -> Result<Option<i64>> {
-        let query = "SELECT max(id) FROM scans WHERE status = 'done'";
-        Ok(self.db.query_row(query, [], |row| row.get(0))?)
-    }
-
-    pub fn summary(&self, scan: i64) -> Result<Summary> {
-        let query = "SELECT disk, apparent, files, newest, started, finished, folders,
-            large_files, projects, boundaries, subvolumes, unreadable FROM scans WHERE id = ?";
-        Ok(self.db.query_row(query, [scan], |row| {
-            Ok(Summary {
-                totals: totals(row)?,
-                started: row.get(4)?,
-                finished: row.get(5)?,
-                folders: number(row, 6)?,
-                large_files: number(row, 7)?,
-                projects: number(row, 8)?,
-                boundaries: number(row, 9)?,
-                subvolumes: number(row, 10)?,
-                unreadable: number(row, 11)?,
-            })
-        })?)
-    }
-
-    /// The roots if `parent` is `None`. Only the latest two scans still have folders.
-    pub fn children(&self, scan: i64, parent: Option<u32>) -> Result<Vec<(u32, Folder)>> {
-        let mut query = self.db.prepare(
-            "SELECT disk, apparent, files, newest, folder, name, sensitive, device, inode
-             FROM folders WHERE scan = ? AND parent IS ? ORDER BY disk DESC, name",
-        )?;
-        let rows = query.query_map(params![scan, parent], |row| {
-            let folder = Folder {
-                name: OsString::from_vec(row.get(5)?).into(),
-                id: (number(row, 7)?, number(row, 8)?),
-                parent,
-                totals: totals(row)?,
-                sensitive: row.get(6)?,
-            };
-            Ok((row.get(4)?, folder))
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    pub fn path(&self, scan: i64, folder: u32) -> Result<PathBuf> {
-        let query = "SELECT parent, name FROM folders WHERE scan = ? AND folder = ?";
-        let mut query = self.db.prepare(query)?;
-        let (mut next, mut names) = (Some(folder), Vec::new());
-        while let Some(folder) = next {
-            let row = query.query_row((scan, folder), |row| Ok((row.get(0)?, row.get(1)?)))?;
-            next = row.0;
-            names.push(OsString::from_vec(row.1));
-        }
-        Ok(names.iter().rev().collect())
-    }
-}
-
-impl Store {
     /// Replaces the action in this row, if there is one. Returns the row.
     pub(crate) fn log(&self, row: Option<i64>, action: &Action) -> Result<i64> {
         self.db.execute(
@@ -384,14 +208,6 @@ fn create_private(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn insert_all(db: &Connection, table: &str, rows: impl Iterator<Item: Params>) -> Result<()> {
-    let mut insert = db.prepare(&format!("INSERT INTO {table}"))?;
-    for row in rows {
-        insert.execute(row)?;
-    }
-    Ok(())
-}
-
 fn migrate(db: &mut Connection) -> Result<()> {
     let version = |db: &Connection| db.query_row("PRAGMA user_version", [], |row| number(row, 0));
     let latest = MIGRATIONS.len() as u64;
@@ -404,6 +220,8 @@ fn migrate(db: &mut Connection) -> Result<()> {
             tx.pragma_update(None, "user_version", step as i64)?;
         }
         tx.commit()?;
+        // Gives back the space of what was dropped. If this fails, new rows use it.
+        let _ = db.execute_batch("VACUUM");
     }
     if version(db)? > latest {
         return Err(StoreError::Newer);
@@ -418,16 +236,6 @@ fn number(row: &Row, column: usize) -> rusqlite::Result<u64> {
 
 fn signed((device, inode): FileId) -> (i64, i64) {
     (device as i64, inode as i64)
-}
-
-/// From the first four columns.
-fn totals(row: &Row) -> rusqlite::Result<Totals> {
-    Ok(Totals {
-        disk: number(row, 0)?,
-        apparent: number(row, 1)?,
-        files: number(row, 2)?,
-        newest: row.get(3)?,
-    })
 }
 
 impl StoreError {
@@ -445,7 +253,6 @@ impl From<rusqlite::Error> for StoreError {
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
-            Self::NoHome => "Can't find your home folder. Set HOME and try again.",
             Self::Newer => "The scan history is from a newer purgd. Update purgd to use it.",
             Self::Create { path, source } => {
                 let path = path.display();

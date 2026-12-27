@@ -10,7 +10,7 @@ use crate::screen::{
 };
 
 pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
-    let found = look(engine, screen, false)?;
+    let found = look(engine, screen)?;
     let report = found.report();
     let at = report.find(text, &screen.home)?;
     let item = &report.items[at];

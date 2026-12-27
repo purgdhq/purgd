@@ -6,7 +6,13 @@
 pub mod assess;
 pub mod catalog;
 pub mod clean;
+pub mod engine;
 pub mod platform;
 pub mod store;
 pub mod trash;
 pub mod walker;
+
+/// Paths don't have to be UTF-8, but JSON does.
+fn lossy<S: serde::Serializer>(path: &std::path::Path, json: S) -> Result<S::Ok, S::Error> {
+    json.serialize_str(&path.to_string_lossy())
+}

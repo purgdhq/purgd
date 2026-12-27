@@ -3,12 +3,13 @@
 //!
 //! Nothing is read from the disk here.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, Verdict};
 use crate::platform::{FileId, OpenFiles};
@@ -39,38 +40,54 @@ pub enum Source {
     Build,
 }
 
-#[derive(Debug)]
+/// In JSON only what helps a person decide.
+#[derive(Debug, Serialize)]
 pub struct Finding<'a> {
+    #[serde(skip)]
     pub about: About,
+    #[serde(serialize_with = "crate::lossy")]
     pub path: PathBuf,
+    #[serde(skip)]
     pub id: FileId,
+    #[serde(skip)]
     pub source: Source,
     /// Explains it: what it is, what happens if it is removed, and so on.
-    pub entry: &'a Entry,
+    #[serde(flatten)]
+    pub entry: Cow<'a, Entry>,
     /// Can be stricter than the entry's. Then `reason` says why.
+    #[serde(skip)]
     pub verdict: Verdict,
     pub reason: Option<String>,
     /// `None` if it must not be cleaned.
+    #[serde(skip)]
     pub clean: Option<Clean>,
     /// The space that is free again if only this is cleaned, and not the findings
     /// inside it.
+    #[serde(rename = "bytes")]
     pub freed: u64,
     /// Files that are gone then. Not those that still have names elsewhere.
+    #[serde(skip)]
     pub files: u64,
     /// When anything inside was last modified, in seconds since 1970.
+    #[serde(rename = "changed")]
     pub newest: i64,
     /// Space of files that also have names outside this finding, so it stays.
+    #[serde(rename = "shared_bytes")]
     pub shared: u64,
     /// Something inside could not be read, so the size is too low.
     pub size_incomplete: bool,
     /// The finding around this one, as an index.
+    #[serde(skip)]
     pub outer: Option<usize>,
+    #[serde(skip)]
     pub user_override: bool,
     /// Something inside must or may have to stay, so it can't be cleaned as a whole.
+    #[serde(skip)]
     pub holds_protected: bool,
     /// Programs that work in this folder or have it open. This doesn't look at the
     /// files inside, and programs of other users can't always be read. So empty
     /// doesn't mean unused: cleaning has to check every file again.
+    #[serde(skip)]
     pub in_use: BTreeSet<String>,
 }
 
@@ -180,8 +197,8 @@ impl<'a> Assessor<'a, '_> {
                 About::File(i) => self.scan.large_files[i].id,
             },
             source,
-            entry,
             verdict: entry.verdict(),
+            entry,
             reason: None,
             clean: None,
             freed: totals.disk,
@@ -202,7 +219,7 @@ impl<'a> Assessor<'a, '_> {
         about: About,
         totals: Totals,
         outer: Option<usize>,
-    ) -> Option<(PathBuf, Source, &'a Entry, bool)> {
+    ) -> Option<(PathBuf, Source, Cow<'a, Entry>, bool)> {
         let scan = self.scan;
         let (name, parent, is_sensitive) = match about {
             About::Folder(i) => {
@@ -247,13 +264,14 @@ impl<'a> Assessor<'a, '_> {
             } else {
                 Source::BuiltIn
             };
-            return Some((path, source, found.entry, found.user_override));
+            let entry = found.entry.at(&path);
+            return Some((path, source, entry, found.user_override));
         }
         if is_sensitive {
-            return Some((path, Source::BuiltIn, &PRIVATE, false));
+            return Some((path, Source::BuiltIn, Cow::Borrowed(&*PRIVATE), false));
         }
         let entry = build.filter(|_| !is_covered)?;
-        Some((path, Source::Build, entry, false))
+        Some((path, Source::Build, Cow::Borrowed(entry), false))
     }
 
     /// Whether what a rule says about age and size is true. Nothing has to be true
@@ -358,7 +376,7 @@ impl<'a> Assessor<'a, '_> {
             } else {
                 if kept.is_empty() {
                     // Not in the scan. It could be a small file, or not exist.
-                    let rules = self.catalog.kept_inside(&finding.path, finding.entry);
+                    let rules = self.catalog.kept_inside(&finding.path, &finding.entry);
                     kept.extend(rules.iter().map(|rule| rule.name.clone()));
                 }
                 finding.holds_protected = !kept.is_empty();

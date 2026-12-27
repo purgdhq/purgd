@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
 use common::walk;
@@ -17,6 +18,8 @@ use purgd_core::store::{Action, Store};
 use purgd_core::trash::Trash;
 use purgd_core::walker::{Folder, Scan, Totals};
 use purgd_fixtures::Fixture;
+
+static RUN: AtomicBool = AtomicBool::new(false);
 
 /// A home in `me`, with its Trash in `me/data` and its cache in `cache`.
 struct Setup {
@@ -72,10 +75,17 @@ impl Setup {
         let store = Store::open(&self.path("log/purgd.db"), &[]).unwrap();
         let mut seen = Vec::new();
         let trash = Trash::new(&self.home, &[]);
-        let results = apply(plan, &self.catalog, &trash, &store, &mut |item, result| {
-            assert_eq!(item.path.exists(), result.is_err());
-            seen.push(item.path.clone());
-        });
+        let results = apply(
+            plan,
+            &self.catalog,
+            &trash,
+            &store,
+            &RUN,
+            &mut |item, result| {
+                assert_eq!(item.path.exists(), result.is_err());
+                seen.push(item.path.clone());
+            },
+        );
         assert_eq!(seen.len(), results.len());
         results
     }
@@ -221,7 +231,7 @@ fn everything_is_checked_again_before_it_moves() {
         change(&setup, &path);
         let store = Store::open(&setup.path("log/purgd.db"), &[]).unwrap();
         let trash = Trash::new(&setup.home, &[]);
-        let results = apply(&plan, &setup.catalog, &trash, &store, &mut |_, _| {});
+        let results = apply(&plan, &setup.catalog, &trash, &store, &RUN, &mut |_, _| {});
         let error = results[0].as_ref().unwrap_err();
         assert!(error.starts_with(reason), "{error}");
         assert!(trash.list().unwrap().is_empty());
@@ -248,7 +258,7 @@ fn what_is_in_use_stays_and_the_rest_moves() {
     program.wait().unwrap();
     let errors: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
     assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(errors.contains(&&"In use by sleep; close them and try again.".to_owned()));
+    assert!(errors.contains(&&"In use by sleep. Close it, then run again.".to_owned()));
 
     let moved: Vec<_> = results.into_iter().flatten().collect();
     assert_eq!(

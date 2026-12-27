@@ -3,8 +3,8 @@
 
 use std::cmp::Reverse;
 use std::ffi::OsString;
-use std::iter;
 use std::path::Path;
+use std::{fmt, iter};
 
 use serde::Deserialize;
 
@@ -68,7 +68,24 @@ impl TryFrom<String> for Pattern {
     }
 }
 
+impl fmt::Display for Pattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.parts.iter().try_for_each(|part| match part {
+            Part::Names(names) => write!(f, "/{}", names[0].display()),
+            Part::Like(text) => write!(f, "/{text}"),
+            Part::One => f.write_str("/*"),
+            Part::Any => f.write_str("/**"),
+        })
+    }
+}
+
 impl Pattern {
+    /// Whether at most one path matches.
+    pub(crate) fn is_exact(&self) -> bool {
+        let mut parts = self.parts.iter();
+        parts.all(|part| matches!(part, Part::Names(names) if names.len() == 1))
+    }
+
     /// This pattern with one more part, which is any of these names.
     pub(super) fn join(&self, names: &[String]) -> Self {
         let mut joined = self.clone();

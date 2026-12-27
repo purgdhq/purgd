@@ -108,7 +108,22 @@ fn built_in_entries_are_complete() {
         assert!(entry["comes-back"].is_bool(), "{path}");
         let verdict = entry["verdict"].as_str().unwrap();
         let is_safe_if = verdict == "safe-if";
-        assert_eq!(entry.contains_key("condition"), is_safe_if, "{path}");
+        let is_asking = verdict == "review" && entry.contains_key("condition");
+        assert_eq!(
+            entry.contains_key("condition"),
+            is_safe_if || is_asking,
+            "{path}"
+        );
+        let start = if is_asking {
+            "Only you know whether "
+        } else {
+            "Only when "
+        };
+        let condition = entry.get("condition").and_then(|text| text.as_str());
+        assert!(
+            condition.is_none_or(|text| text.starts_with(start)),
+            "{path}"
+        );
         let is_tool = entry.get("clean") == Some(&"tool".into());
         assert_eq!(entry.contains_key("tool-command"), is_tool, "{path}");
         // purgd can only move things to the Trash inside a home.

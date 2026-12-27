@@ -2,14 +2,16 @@
 
 mod pattern;
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
 use crate::assess::Build;
@@ -21,7 +23,8 @@ pub use pattern::Pattern;
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
     Safe,
-    /// Safe under the entry's condition.
+    /// Safe while no program uses it, which is checked right before it moves. A
+    /// condition that only the user can judge makes it Review.
     SafeIf,
     Review,
     Keep,
@@ -35,33 +38,42 @@ pub enum Clean {
     Trash,
     /// The user has to run `tool_command`. purgd never does.
     Tool,
+    /// Only things inside it, never all of it.
+    NeverWhole,
 }
 
 /// One known location. A user's rule only needs a path, and a verdict or
 /// `protect`.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields, default)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, default)]
+#[serde(rename_all(deserialize = "kebab-case"))]
 pub struct Entry {
     pub name: String,
+    #[serde(skip_serializing)]
     pub path: Pattern,
+    #[serde(skip_serializing)]
     verdict: Option<Verdict>,
     pub what: String,
     pub if_removed: String,
     pub comes_back: bool,
     pub condition: Option<String>,
+    #[serde(skip_serializing)]
     pub clean: Clean,
     pub tool_command: Option<String>,
+    #[serde(skip_serializing)]
     pub families: Option<Vec<Family>>,
     /// The name in `user-dirs.dirs` that says where it really is.
+    #[serde(skip_serializing)]
     user_dir: Option<String>,
     /// Only for user rules, like the two below.
+    #[serde(skip_serializing)]
     protect: bool,
     pub older_than_days: Option<u32>,
     pub larger_than: Option<Size>,
 }
 
 /// A number of bytes, written like `500 MB`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String")]
 pub struct Size(pub u64);
 
@@ -77,7 +89,7 @@ struct Sensitive {
 #[serde(deny_unknown_fields)]
 pub(crate) struct BuiltIn {
     sensitive: Vec<Sensitive>,
-    entry: Vec<Entry>,
+    pub entry: Vec<Entry>,
     pub build: Vec<Build>,
 }
 
@@ -115,7 +127,32 @@ pub struct Catalog {
     rules: Vec<Entry>,
     /// Where the rules are, to read them again.
     rules_path: Option<PathBuf>,
-    rules_error: Option<String>,
+    rules_error: Option<RulesError>,
+}
+
+/// What is wrong with the user's rules.
+#[derive(Clone, Debug, Serialize)]
+pub struct RulesError {
+    #[serde(serialize_with = "crate::lossy")]
+    pub path: PathBuf,
+    pub line: Option<usize>,
+    /// That line, and which bytes of it are wrong.
+    pub text: String,
+    pub wrong: Range<usize>,
+    pub message: String,
+}
+
+impl std::fmt::Display for RulesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let line = self
+            .line
+            .map_or(String::new(), |line| format!(", line {line}"));
+        let (path, message) = (self.path.display(), &self.message);
+        write!(
+            f,
+            "Your rules can't be used, so nothing is cleaned until this is fixed. {path}{line}: {message}."
+        )
+    }
 }
 
 #[derive(Debug)]
@@ -136,6 +173,27 @@ impl Entry {
         let verdict = if self.protect { None } else { self.verdict };
         // Without a verdict it can only be a rule that protects.
         verdict.unwrap_or(Verdict::Protected)
+    }
+
+    /// Says which app it is about, if that is only known from the path: `App web cache`
+    /// becomes `Slack web cache`.
+    pub(crate) fn at(&self, path: &Path) -> Cow<'_, Self> {
+        let place = self.path.parts.iter().position(|part| *part == Part::One);
+        // The first part of a path is `/`.
+        let app = place.and_then(|place| path.iter().nth(place + 1));
+        let Some((app, kind)) = app.zip(self.name.strip_prefix("App ")) else {
+            return Cow::Borrowed(self);
+        };
+        let app = app.to_string_lossy();
+        let mut letters = app.chars();
+        let first = letters.next().into_iter().flat_map(char::to_uppercase);
+        let app: String = first.chain(letters).collect();
+        let condition = self.condition.as_ref();
+        Cow::Owned(Self {
+            name: format!("{app} {kind}"),
+            condition: condition.map(|text| text.replace("the app", &app)),
+            ..self.clone()
+        })
     }
 }
 
@@ -198,34 +256,50 @@ impl Catalog {
 
     /// While there is one, scanning is fine but nothing may be cleaned: the rules
     /// that aren't used could protect it.
-    pub fn rules_error(&self) -> Option<&str> {
-        self.rules_error.as_deref()
+    pub fn rules_error(&self) -> Option<&RulesError> {
+        self.rules_error.as_ref()
     }
 
-    fn read_rules(&self, path: &Path) -> Result<Vec<Entry>, String> {
-        let error = |line: Option<usize>, message: &str| {
-            let line = line.map_or(String::new(), |line| format!(", line {line}"));
-            let path = path.display();
-            format!(
-                "Your rules can't be used, so nothing is cleaned until this is fixed. {path}{line}: {message}."
-            )
+    fn read_rules(&self, path: &Path) -> Result<Vec<Entry>, RulesError> {
+        let unreadable = |e: std::io::Error| RulesError {
+            path: path.to_owned(),
+            line: None,
+            text: String::new(),
+            wrong: 0..0,
+            message: e.to_string(),
         };
         let text = match fs::read_to_string(path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            result => result.map_err(|e| error(None, &e.to_string()))?,
+            result => result.map_err(unreadable)?,
         };
-        let line = |start: usize| Some(text[..start].matches('\n').count() + 1);
+        let line = |at: usize| text[..at].matches('\n').count() + 1;
+        let error = |span: Range<usize>, message: &str| {
+            let start = text[..span.start].rfind('\n').map_or(0, |at| at + 1);
+            let shown = text[start..].lines().next().unwrap_or_default();
+            let end = |at: usize| (at - start).min(shown.len());
+            let is_days = shown.trim_start().starts_with("older-than-days");
+            RulesError {
+                path: path.to_owned(),
+                line: Some(line(span.start)),
+                text: shown.to_owned(),
+                wrong: end(span.start)..end(span.end),
+                message: match is_days && message.starts_with("invalid") {
+                    true => "older-than-days takes a number of days, like 30".to_owned(),
+                    false => message.to_owned(),
+                },
+            }
+        };
         let rules: Rules = toml::from_str(&text)
-            .map_err(|e| error(e.span().and_then(|span| line(span.start)), e.message()))?;
+            .map_err(|e| error(e.span().unwrap_or(text.len()..text.len()), e.message()))?;
         let checked = rules.entry.into_iter().map(|rule| {
-            let start = rule.span().start;
+            let span = rule.span();
             let mut rule = self.check(rule.into_inner());
-            if let (Ok(rule), Some(line)) = (&mut rule, line(start))
+            if let Ok(rule) = &mut rule
                 && rule.name.is_empty()
             {
-                rule.name = format!("Your rule on line {line}");
+                rule.name = format!("Your rule on line {}", line(span.start));
             }
-            rule.map_err(|message| error(line(start), &message))
+            rule.map_err(|message| error(span, &message))
         });
         checked.collect()
     }
@@ -245,6 +319,10 @@ impl Catalog {
         if rule.verdict == Some(Verdict::SafeIf) && rule.condition.is_none() {
             return Err("a rule with the verdict safe-if needs a condition".into());
         }
+        if rule.verdict == Some(Verdict::SafeIf) {
+            // purgd can't check what the user wrote there.
+            rule.verdict = Some(Verdict::Review);
+        }
         let clash = protected(&self.built_in)
             .find(|entry| rule.path.is_inside(&entry.path) || rule.path.can_hold(&entry.path));
         match clash.filter(|_| rule.verdict() != Verdict::Protected) {
@@ -254,6 +332,10 @@ impl Catalog {
             )),
             None => Ok(rule),
         }
+    }
+
+    pub(crate) fn rules(&self) -> &[Entry] {
+        &self.rules
     }
 
     /// The entry for a path. `None` if it is unknown, and then it must never be

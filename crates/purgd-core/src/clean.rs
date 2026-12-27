@@ -8,6 +8,7 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustix::fs::{FsWord, OFlags};
 
@@ -77,14 +78,7 @@ pub fn plan(
             stays[outer] = Some(&finding.path);
         }
         if is_selected {
-            items.push(PlanItem {
-                path: finding.path.clone(),
-                id: finding.id,
-                bytes: finding.freed,
-                files: finding.files,
-                entry: finding.entry.clone(),
-                step,
-            });
+            items.push(plan_item(finding, step));
         }
     }
     let is_ready = |item: &&mut PlanItem| item.step == Step::Ready;
@@ -102,6 +96,17 @@ pub fn plan(
         bytes: assessment.freed(ready).saturating_sub(all),
         may_free_more: all > 0,
         unchecked: assessment.unchecked.clone(),
+    }
+}
+
+pub(crate) fn plan_item(finding: &Finding, step: Step) -> PlanItem {
+    PlanItem {
+        path: finding.path.clone(),
+        id: finding.id,
+        bytes: finding.freed,
+        files: finding.files,
+        entry: finding.entry.clone().into_owned(),
+        step,
     }
 }
 
@@ -151,13 +156,15 @@ fn open_quietly(path: &Path) -> io::Result<File> {
 
 fn next_step(finding: &Finding, catalog: &Catalog, is_confirmed: bool) -> Step {
     let reason = if let Some(error) = catalog.rules_error() {
-        error
+        &error.to_string()
     } else if let Some(reason) = &finding.reason {
         reason
     } else if finding.clean.is_none() {
-        return Step::Refused(must_stay(finding.entry));
+        return Step::Refused(must_stay(&finding.entry));
     } else if finding.clean == Some(Clean::Tool) {
         return Step::Run(finding.entry.tool_command.clone().unwrap_or_default());
+    } else if finding.clean == Some(Clean::NeverWhole) {
+        "purgd never cleans all of it, as only you know what you need in there. Remove what you don't need yourself."
     } else if !finding.path.starts_with(&catalog.home) {
         "It's outside your home folder, and purgd can't clean there yet."
     } else if finding.size_incomplete {
@@ -175,28 +182,41 @@ fn must_stay(entry: &Entry) -> String {
 }
 
 /// Moves everything that is ready to the Trash, and calls `on_item` after each. An item
-/// that fails a check stays where it is.
+/// that fails a check stays where it is. Once `stop` is set, so does the rest.
 pub fn apply(
     plan: &Plan,
     catalog: &Catalog,
     trash: &Trash,
     store: &Store,
+    stop: &AtomicBool,
     on_item: &mut dyn FnMut(&PlanItem, &Result<Action, String>),
 ) -> Vec<Result<Action, String>> {
     let mut stayed: Vec<&Path> = Vec::new();
     let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
+    let ready = ready.take_while(|_| !stop.load(Ordering::Relaxed));
     let results = ready.map(|item| {
+        let refuse = |error: String| {
+            // It stays either way, so it doesn't matter if this can't be logged.
+            let mut action = Action::new("clean", &item.path, item.bytes, &error);
+            action.item = Some(item.entry.name.clone());
+            let _ = store.log(None, &action);
+            error
+        };
         // Otherwise it would move along with the one around it.
         let inner = stayed.iter().find(|inner| inner.starts_with(&item.path));
         let result = match inner {
             Some(inner) => Err(format!("{} is inside and has to stay.", inner.display())),
-            None => check(item, &catalog.reloaded()).and_then(|()| {
-                let moved = trash.trash(store, &item.path, item.id);
-                moved.map_err(|error| error.to_string())
-            }),
+            None => check(item, &catalog.reloaded()),
         };
+        let result = result.map_err(refuse).and_then(|()| {
+            let moved = trash.trash(store, &item.path, item.id, &item.entry.name);
+            moved.map_err(|error| error.to_string())
+        });
         if result.is_err() {
             stayed.push(&item.path);
+        } else {
+            // One that stays behind only matters if the same comes back unchanged.
+            let _ = store.remove_reviewed(&item.path);
         }
         on_item(item, &result);
         result
@@ -208,9 +228,8 @@ pub fn apply(
 /// drives, and anything else that is at this path now.
 fn check(item: &PlanItem, catalog: &Catalog) -> Result<(), String> {
     let path = &item.path;
-    let meta = fs::symlink_metadata(path).map_err(|_| TrashError::Gone.to_string())?;
     if let Some(error) = catalog.rules_error() {
-        return Err(error.to_owned());
+        return Err(error.to_string());
     }
     let entry = catalog.find(path).map(|found| found.entry);
     let stays = entry.filter(|e| matches!(e.verdict(), Verdict::Keep | Verdict::Protected));
@@ -219,7 +238,15 @@ fn check(item: &PlanItem, catalog: &Catalog) -> Result<(), String> {
         return Err(must_stay(entry));
     }
 
-    let open = OpenFiles::current().map_err(|error| error.to_string())?;
+    check_unused(
+        path,
+        &OpenFiles::current().map_err(|error| error.to_string())?,
+    )
+}
+
+/// Whether no program has this or something inside it open.
+pub(crate) fn check_unused(path: &Path, open: &OpenFiles) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|_| TrashError::Gone.to_string())?;
     let mut programs = BTreeSet::new();
     let mut look = |_: &Path, meta: &Metadata| {
         programs.extend(open.in_use.get(&id_of(meta)).into_iter().flatten())
@@ -229,9 +256,10 @@ fn check(item: &PlanItem, catalog: &Catalog) -> Result<(), String> {
     if programs.is_empty() {
         return Ok(());
     }
+    let them = if programs.len() > 1 { "them" } else { "it" };
     let names: Vec<_> = programs.into_iter().map(String::as_str).collect();
     let names = names.join(", ");
-    Err(format!("In use by {names}; close them and try again."))
+    Err(format!("In use by {names}. Close {them}, then run again."))
 }
 
 /// Looks at something and all that is in it. Never follows symlinks,

@@ -46,33 +46,33 @@ marker = "Cargo.toml"
 folders = ["target"]
 [build.entry]
 name = "Rust build output"
-verdict = "safe-if"
+verdict = "review"
 what = "What Cargo built for this project"
 if-removed = "The next build starts from nothing, which can take a while"
 comes-back = true
-condition = "Rebuild or reinstall when you next work on it"
+condition = "Only you know whether you still work on this project"
 
 [[build]]
 marker = "package.json"
 folders = ["node_modules"]
 [build.entry]
 name = "JavaScript packages"
-verdict = "safe-if"
+verdict = "review"
 what = "Packages that this project uses"
 if-removed = "The project does not run until you install them again"
 comes-back = true
-condition = "Rebuild or reinstall when you next work on it"
+condition = "Only you know whether you still work on this project"
 
 [[build]]
 marker = "package.json"
 folders = [".next", ".nuxt", ".svelte-kit", ".parcel-cache", ".turbo"]
 [build.entry]
 name = "JavaScript build output"
-verdict = "safe-if"
+verdict = "review"
 what = "What the build tools of this project made"
 if-removed = "The next build starts from nothing, which can take a while"
 comes-back = true
-condition = "Rebuild or reinstall when you next work on it"
+condition = "Only you know whether you still work on this project"
 
 [[build]]
 marker = "pyproject.toml"
@@ -99,33 +99,33 @@ marker = "pyproject.toml"
 folders = ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]
 [build.entry]
 name = "Python tool caches"
-verdict = "safe-if"
+verdict = "review"
 what = "What Python and its tools remember about this project"
 if-removed = "The next run is a little slower"
 comes-back = true
-condition = "Rebuild or reinstall when you next work on it"
+condition = "Only you know whether you still work on this project"
 
 [[build]]
 marker = "pom.xml"
 folders = ["target"]
 [build.entry]
 name = "Maven build output"
-verdict = "safe-if"
+verdict = "review"
 what = "What Maven built for this project"
 if-removed = "The next build starts from nothing, which can take a while"
 comes-back = true
-condition = "Rebuild or reinstall when you next work on it"
+condition = "Only you know whether you still work on this project"
 
 [[build]]
 marker = "build.gradle"
 folders = ["build", ".gradle"]
 [build.entry]
 name = "Gradle build output"
-verdict = "safe-if"
+verdict = "review"
 what = "What Gradle built for this project"
 if-removed = "The next build starts from nothing, which can take a while"
 comes-back = true
-condition = "Rebuild or reinstall when you next work on it"
+condition = "Only you know whether you still work on this project"
 
 # ---- System: package managers ----
 
@@ -261,11 +261,11 @@ comes-back = false
 [[entry]]
 name = "System log"
 path = "/var/log/journal"
-verdict = "safe-if"
+verdict = "review"
 what = "Messages from the system and its services"
 if-removed = "You can't look up older problems any more"
 comes-back = false
-condition = "Only if you don't need older messages to look into a problem"
+condition = "Only you know whether you need older messages to look into a problem"
 clean = "tool"
 tool-command = "sudo journalctl --vacuum-size=500M"
 
@@ -420,10 +420,10 @@ comes-back = false
 name = "uv cache"
 path = "~/.cache/uv"
 verdict = "safe-if"
-what = "Python packages and versions that uv downloaded"
-if-removed = "Downloaded again when needed. Projects share files with this cache, so you may get back less space than shown"
+what = "Packages uv downloaded, kept to install faster next time"
+if-removed = "uv downloads them again when it needs them"
 comes-back = true
-condition = "Only when uv isn't running, and no project uses uv with links to its cache"
+condition = "Only when uv isn't running"
 
 [[entry]]
 name = "pip cache"
@@ -540,7 +540,7 @@ verdict = "safe-if"
 what = "Packages that conda downloaded"
 if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
-condition = "Only when conda isn't running, and no environment uses links to it"
+condition = "Only when conda isn't running"
 
 [[entry]]
 name = "Anaconda packages"
@@ -549,7 +549,7 @@ verdict = "safe-if"
 what = "Packages that conda downloaded"
 if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
-condition = "Only when conda isn't running, and no environment uses links to it"
+condition = "Only when conda isn't running"
 
 [[entry]]
 name = "Miniforge packages"
@@ -558,7 +558,7 @@ verdict = "safe-if"
 what = "Packages that conda downloaded"
 if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
-condition = "Only when conda isn't running, and no environment uses links to it"
+condition = "Only when conda isn't running"
 
 [[entry]]
 name = "Mambaforge packages"
@@ -567,7 +567,7 @@ verdict = "safe-if"
 what = "Packages that conda downloaded"
 if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
-condition = "Only when conda isn't running, and no environment uses links to it"
+condition = "Only when conda isn't running"
 
 [[entry]]
 name = "conda packages"
@@ -576,7 +576,7 @@ verdict = "safe-if"
 what = "Packages that conda downloaded"
 if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
-condition = "Only when conda isn't running, and no environment uses links to it"
+condition = "Only when conda isn't running"
 
 # ---- Developer tools: installed versions ----
 
@@ -689,11 +689,11 @@ comes-back = true
 [[entry]]
 name = "File search index"
 path = "~/.cache/tracker3"
-verdict = "safe-if"
+verdict = "review"
 what = "What GNOME uses to find your files"
 if-removed = "Search misses files until the index is made again"
 comes-back = true
-condition = "Only if search may be incomplete for a while"
+condition = "Only you know whether search may be incomplete for a while"
 
 [[entry]]
 name = "GNOME Software cache"
@@ -730,7 +730,7 @@ comes-back = true
 [[entry]]
 name = "Trash"
 path = "~/.local/share/Trash"
-verdict = "review"
+verdict = "keep"
 what = "Files you moved to the Trash"
 if-removed = "They are gone for good"
 comes-back = false
@@ -744,7 +744,7 @@ verdict = "safe-if"
 what = "Parts of websites you visited"
 if-removed = "Websites load slower once"
 comes-back = true
-condition = "Close Helium first"
+condition = "Only when Helium isn't running"
 
 [[entry]]
 name = "Firefox cache"
@@ -753,7 +753,7 @@ verdict = "safe-if"
 what = "Parts of websites you visited"
 if-removed = "Websites load slower once"
 comes-back = true
-condition = "Close Firefox first"
+condition = "Only when Firefox isn't running"
 
 [[entry]]
 name = "Chrome cache"
@@ -762,7 +762,7 @@ verdict = "safe-if"
 what = "Parts of websites you visited"
 if-removed = "Websites load slower once"
 comes-back = true
-condition = "Close Chrome first"
+condition = "Only when Chrome isn't running"
 
 [[entry]]
 name = "Spotify cache"
@@ -803,7 +803,7 @@ verdict = "safe-if"
 what = "Pictures, videos and files from your chats"
 if-removed = "Downloaded again when you open them"
 comes-back = true
-condition = "Close Telegram first"
+condition = "Only when Telegram isn't running"
 
 [[entry]]
 name = "App web cache"
@@ -812,7 +812,7 @@ verdict = "safe-if"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 [[entry]]
 name = "App code cache"
@@ -821,7 +821,7 @@ verdict = "safe-if"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 [[entry]]
 name = "App graphics cache"
@@ -830,7 +830,7 @@ verdict = "safe-if"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 [[entry]]
 name = "App graphics cache"
@@ -839,7 +839,7 @@ verdict = "safe-if"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 [[entry]]
 name = "App graphics cache"
@@ -848,7 +848,7 @@ verdict = "safe-if"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 [[entry]]
 name = "App graphics cache"
@@ -857,7 +857,7 @@ verdict = "safe-if"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 [[entry]]
 name = "App graphics cache"
@@ -866,7 +866,7 @@ verdict = "safe-if"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 [[entry]]
 name = "App graphics cache"
@@ -875,7 +875,7 @@ verdict = "safe-if"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 [[entry]]
 name = "App code cache"
@@ -884,7 +884,7 @@ verdict = "safe-if"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 [[entry]]
 name = "App web cache"
@@ -893,7 +893,7 @@ verdict = "safe-if"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 [[entry]]
 name = "App code cache"
@@ -902,7 +902,7 @@ verdict = "safe-if"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 [[entry]]
 name = "App crash reports"
@@ -911,7 +911,7 @@ verdict = "safe-if"
 what = "Reports about times that an app crashed"
 if-removed = "The reports can't be sent to developers any more"
 comes-back = false
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 [[entry]]
 name = "App logs"
@@ -920,7 +920,7 @@ verdict = "safe-if"
 what = "Messages that an app wrote down"
 if-removed = "You can't look up older problems of the app any more"
 comes-back = false
-condition = "Close the app first"
+condition = "Only when the app isn't running"
 
 # ---- Editors and coding assistants ----
 
@@ -931,7 +931,7 @@ verdict = "safe-if"
 what = "Coding agents that Zed downloaded"
 if-removed = "Downloaded again when needed"
 comes-back = true
-condition = "Close Zed first"
+condition = "Only when Zed isn't running"
 
 [[entry]]
 name = "Zed language support"
@@ -940,7 +940,7 @@ verdict = "safe-if"
 what = "Language servers that Zed downloaded"
 if-removed = "Code completion doesn't work until they are downloaded again"
 comes-back = true
-condition = "Close Zed first"
+condition = "Only when Zed isn't running"
 
 [[entry]]
 name = "Node.js for Zed"
@@ -949,7 +949,7 @@ verdict = "safe-if"
 what = "The Node.js that Zed extensions use"
 if-removed = "Downloaded again when needed"
 comes-back = true
-condition = "Close Zed first"
+condition = "Only when Zed isn't running"
 
 [[entry]]
 name = "Copilot for Zed"
@@ -958,7 +958,7 @@ verdict = "safe-if"
 what = "The Copilot that Zed downloaded"
 if-removed = "Downloaded again when needed"
 comes-back = true
-condition = "Close Zed first"
+condition = "Only when Zed isn't running"
 
 [[entry]]
 name = "Zed extensions"
@@ -1023,7 +1023,7 @@ verdict = "safe-if"
 what = "Files that Codex uses while it works"
 if-removed = "Made again when needed"
 comes-back = true
-condition = "Close Codex first"
+condition = "Only when Codex isn't running"
 
 [[entry]]
 name = "Codex cache"
@@ -1032,7 +1032,7 @@ verdict = "safe-if"
 what = "Files that Codex keeps to work faster"
 if-removed = "Made again when needed"
 comes-back = true
-condition = "Close Codex first"
+condition = "Only when Codex isn't running"
 
 [[entry]]
 name = "Codex tools"
@@ -1041,7 +1041,7 @@ verdict = "safe-if"
 what = "Programs that Codex downloaded to run code"
 if-removed = "Downloaded again when needed"
 comes-back = true
-condition = "Close Codex first"
+condition = "Only when Codex isn't running"
 
 [[entry]]
 name = "VS Code extensions"
@@ -1074,7 +1074,7 @@ verdict = "safe-if"
 what = "Files that Copilot keeps to work faster"
 if-removed = "Downloaded again when needed"
 comes-back = true
-condition = "Close programs that use Copilot first"
+condition = "Only when no program that uses Copilot is running"
 
 [[entry]]
 name = "JetBrains cache"
@@ -1083,7 +1083,7 @@ verdict = "safe-if"
 what = "Indexes and caches of IntelliJ, PyCharm and others"
 if-removed = "Projects are indexed again, which takes a while"
 comes-back = true
-condition = "Close your JetBrains programs first"
+condition = "Only when no JetBrains program is running"
 
 # ---- AI models ----
 
@@ -1202,6 +1202,7 @@ verdict = "review"
 what = "Files you downloaded"
 if-removed = "You have to find and download them again"
 comes-back = false
+clean = "never-whole"
 
 [[entry]]
 name = "AppImages"

@@ -1,0 +1,473 @@
+//! What people see, on a home in a temp folder. Without any mounts only that home is
+//! scanned, and purgd's own files and the Trash are in there too.
+
+use std::cell::RefCell;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::SystemTime;
+
+use clap::Parser;
+use purgd_core::engine::Engine;
+use purgd_core::platform::Home;
+use purgd_fixtures::Fixture;
+use serde_json::Value;
+
+use crate::keys::Key;
+use crate::screen::{Screen, plain, quote, shorten, size, width_of};
+use crate::{Cli, fail, help, obey};
+
+const YES: Key = Key::Enter;
+const SPACE: Key = Key::Char(' ');
+
+#[derive(Clone, Default)]
+struct Output(Rc<RefCell<Vec<u8>>>);
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Demo {
+    fixture: Fixture,
+    engine: Engine,
+}
+
+/// What a command showed, without colours, and whether it worked. If it failed, the
+/// reason comes last.
+struct Shown {
+    text: String,
+    is_done: bool,
+}
+
+impl Demo {
+    fn new() -> Self {
+        let now = SystemTime::now();
+        let fixture = Fixture::new()
+            .file("me/.npm/_cacache/a", 3_000_000, now)
+            .file("me/.cache/pip/a", 2_000_000, now)
+            .file("me/.cache/yarn/a", 1_100_000, now)
+            .file("me/.cache/thumbnails/a", 500_000, now)
+            .file("me/dev/old-app/Cargo.toml", 10, now)
+            .file("me/dev/old-app/target/a", 4_000_000, now)
+            .file("me/Downloads/a.iso", 1_500_000, now)
+            .file("me/Documents/a", 9_000_000, now);
+        let engine = Self::engine(&fixture);
+        Self { fixture, engine }
+    }
+
+    fn with_rules(rules: &str) -> Self {
+        let demo = Self::new();
+        fs::create_dir_all(demo.path(".config/purgd")).unwrap();
+        fs::write(demo.path(".config/purgd/rules.toml"), rules).unwrap();
+        let engine = Self::engine(&demo.fixture);
+        Self { engine, ..demo }
+    }
+
+    fn engine(fixture: &Fixture) -> Engine {
+        Engine::new(Home::new(fixture.root().join("me")), Vec::new()).unwrap()
+    }
+
+    fn path(&self, inside: &str) -> PathBuf {
+        self.fixture.root().join("me").join(inside)
+    }
+
+    /// As if this was typed. With keys, there is a terminal.
+    fn show(&self, words: &str, columns: Option<usize>, keys: &[Key]) -> Shown {
+        let output = Output::default();
+        let is_fancy = columns.is_some();
+        let mut screen = Screen::new(Box::new(output.clone()), columns.unwrap_or(80), is_fancy);
+        screen.can_ask = !keys.is_empty();
+        screen.pressed = keys.iter().copied().collect();
+        let words = ["purgd"].into_iter().chain(words.split_whitespace());
+        let cli = Cli::try_parse_from(words).unwrap();
+        screen.options = cli.options;
+        let result = obey(&cli.command.unwrap(), &self.engine, &mut screen);
+        assert!(screen.pressed.is_empty(), "not all keys were used");
+        let is_done = result.unwrap_or_else(|failure| {
+            // Plain ones go to stderr.
+            screen.is_fancy = true;
+            fail(&failure, &mut screen);
+            false
+        });
+        let text = String::from_utf8(output.0.take()).unwrap();
+        Shown {
+            text: without_codes(&text),
+            is_done,
+        }
+    }
+
+    fn plain(&self, words: &str) -> Shown {
+        self.show(words, None, &[])
+    }
+
+    #[track_caller]
+    fn refuses(&self, words: &str, texts: &[&str]) {
+        assert!(!self.plain(words).has(texts).is_done, "{words}");
+    }
+
+    fn json(&self, words: &str) -> (Value, bool) {
+        let shown = self.plain(&format!("{words} --json"));
+        (serde_json::from_str(&shown.text).unwrap(), shown.is_done)
+    }
+}
+
+impl Shown {
+    #[track_caller]
+    fn has(&self, texts: &[&str]) -> &Self {
+        for text in texts {
+            assert!(self.text.contains(text), "no {text:?} in:\n{}", self.text);
+        }
+        self
+    }
+
+    /// Compares all of it, without what depends on the computer: exact sizes, times and
+    /// which programs are running.
+    #[track_caller]
+    fn is(&self, expected: &str) {
+        let lines = self
+            .text
+            .lines()
+            .filter(|line| !line.contains("Couldn't look inside"));
+        let lines = lines.map(|line| {
+            let words: Vec<_> = line.split_whitespace().collect();
+            let is_unit = |i: usize| matches!(words.get(i), Some(&("kB" | "MB" | "s")));
+            let words = words
+                .iter()
+                .enumerate()
+                .map(|(i, word)| match word.parse::<f64>() {
+                    Ok(_) if is_unit(i + 1) => "#",
+                    _ if word.len() == 5 && word.as_bytes()[2] == b':' => "#",
+                    _ => word,
+                });
+            words.collect::<Vec<_>>().join(" ")
+        });
+        let lines = lines.collect::<Vec<_>>().join("\n");
+        assert_eq!(lines.trim(), expected.trim(), "\n{}", self.text);
+    }
+}
+
+fn without_codes(text: &str) -> String {
+    let codes = text.split("\x1b[").enumerate().map(|(i, part)| match i {
+        0 => part,
+        _ => {
+            part.trim_start_matches(|c: char| !c.is_ascii_alphabetic())
+                .split_at(1)
+                .1
+        }
+    });
+    codes.collect()
+}
+
+#[test]
+fn scan() {
+    let demo = Demo::new();
+    let shown = demo.plain("scan");
+    shown
+        .has(&["\n    3 MB  npm cache    ~/.npm/_cacache\n"])
+        .is("
+✓ Scanned # MB in # s
+
+Your home folder
+Safe to clean # MB 4 items
+Needs a look # MB 2 items
+Kept # MB
+
+Biggest safe items
+# MB npm cache ~/.npm/_cacache
+# MB pip cache ~/.cache/pip
+# MB Yarn cache ~/.cache/yarn
+and 1 more · purgd scan --all
+
+Next: purgd clean");
+    demo.plain("scan --all").has(&[
+        "and 1 small item · ",
+        "Rust build output   ~/dev/old-app/target\n",
+    ]);
+    assert_eq!(demo.plain("scan -q").text.lines().count(), 3);
+    demo.plain("scan /srv/x")
+        .has(&["purgd always scans everything, not one folder."]);
+}
+
+#[test]
+fn lines_fit_and_fold() {
+    let demo = Demo::new();
+    for (columns, is_folded) in [(60, true), (80, true), (90, false), (200, false)] {
+        for words in ["scan --all", "explain pip", "clean", "history", "rules"] {
+            let shown = demo.show(
+                words,
+                Some(columns),
+                &[Key::Escape][..usize::from(words == "clean")],
+            );
+            let wide = shown.text.lines().find(|line| width_of(line) > columns);
+            assert_eq!(wide, None, "{words} at {columns}");
+        }
+        let text = demo.show("scan", Some(columns), &[]).text;
+        assert_eq!(
+            text.contains("npm cache    ~/.npm/_cacache"),
+            !is_folded,
+            "{text}"
+        );
+        assert_eq!(text.contains("until you say yes"), !is_folded, "{text}");
+        assert!(text.contains("~/.npm/_cacache"), "{text}");
+    }
+    demo.show("scan", Some(59), &[])
+        .has(&["npm cache    ~/.npm/_cacache"]);
+}
+
+#[test]
+fn explain() {
+    let demo = Demo::new();
+    demo.plain("explain old-app").is("
+Rust build output ● Needs a look # MB
+
+Where ~/dev/old-app/target
+What it is What Cargo built for this project.
+Why ask Only you know whether you still work on this project.
+If removed The next build starts from nothing, which can take a while.
+Comes back Yes, as you use it.
+Last changed today
+
+Size Inside Last changed
+# MB a today
+
+If you don't need it: purgd clean --review old-app");
+    fs::create_dir(demo.path(".cache/uv")).unwrap();
+    let texts = ["● Safe", "Only when", "✓ Not in use now", "purgd clean uv"];
+    demo.plain("explain uv").has(&texts);
+    demo.plain("explain downloads")
+        .has(&["purgd never cleans all of it."]);
+    demo.refuses(
+        "explain nothing-like-it",
+        &["To see what it knows: purgd scan --all"],
+    );
+}
+
+#[test]
+fn json_has_exact_bytes() {
+    let demo = Demo::new();
+    let (scan, _) = demo.json("scan");
+    let items = scan["items"].as_array().unwrap().iter();
+    let safe = items.filter(|item| item["group"] == "safe");
+    let bytes: u64 = safe.map(|item| item["bytes"].as_u64().unwrap()).sum();
+    assert!(
+        bytes >= 6_600_000 && scan["safe"]["bytes"] == bytes,
+        "{scan}"
+    );
+    let (explained, _) = demo.json("explain pip");
+    assert_eq!(explained["path"], demo.path(".cache/pip").to_str().unwrap());
+
+    let (refused, is_done) = demo.json("clean");
+    assert_eq!(
+        refused["next"],
+        "Add --yes to clean Safe items without asking."
+    );
+    assert!(!is_done && demo.path(".cache/pip/a").exists());
+    let (cleaned, is_done) = demo.json("clean pip --yes");
+    assert!(is_done && !demo.path(".cache/pip/a").exists());
+    assert_eq!(cleaned["moved_bytes"], explained["bytes"]);
+    assert_eq!(cleaned["left"], Value::Array(Vec::new()));
+
+    assert_eq!(demo.json("trash").0[0]["name"], "pip cache");
+    let (refused, is_done) = demo.json("trash delete");
+    assert_eq!(refused["error"], "Nothing was deleted.");
+    assert!(!is_done && demo.json("trash").0[0]["name"] == "pip cache");
+    assert_eq!(
+        demo.json("history").0["runs"][0]["bytes"],
+        explained["bytes"]
+    );
+    assert_eq!(demo.json("rules").0, Value::Array(Vec::new()));
+    assert_eq!(demo.json("rules check").0["error"], Value::Null);
+}
+
+#[test]
+fn clean_without_a_terminal_only_shows_the_plan() {
+    let demo = Demo::new();
+    let shown = demo.plain("clean");
+    assert!(!shown.is_done && demo.path(".npm/_cacache/a").exists());
+    shown.is("
+Plan
+
+[✓] # MB npm cache ~/.npm/_cacache
+[✓] # MB pip cache ~/.cache/pip
+[✓] # MB Yarn cache ~/.cache/yarn
+[✓] # kB Thumbnails ~/.cache/thumbnails
+
+Not included
+! ~/dev/old-app/target Needs a look first: purgd explain old-app
+! ~/Downloads purgd never cleans all of it.
+
+
+✕ Nothing was moved.
+Add --yes to clean Safe items without asking.");
+}
+
+#[test]
+fn yes_never_takes_review_items() {
+    let demo = Demo::new();
+    // Not even after the user looked at it.
+    demo.show("explain old-app", Some(100), &[YES])
+        .has(&["Added. It'll be in the plan"]);
+    demo.refuses(
+        "clean old-app --yes",
+        &["Not moved", "purgd explain old-app"],
+    );
+    let all = demo.plain("clean --yes");
+    assert!(
+        all.has(&[
+            "4 items · Needs a look is never included",
+            "Moved 7 MB to the Trash"
+        ])
+        .is_done
+    );
+    assert!(demo.path("dev/old-app/target/a").exists() && demo.path("Downloads/a.iso").exists());
+    assert!(!demo.path(".npm/_cacache").exists());
+    demo.plain("clean --yes").has(&["Nothing to clean."]);
+    assert!(Cli::try_parse_from(["purgd", "clean", "--yes", "--review", "old-app"]).is_err());
+}
+
+#[test]
+fn what_is_in_use_stays() {
+    let demo = Demo::new();
+    let _open = File::open(demo.path(".cache/pip/a")).unwrap();
+    demo.refuses(
+        "clean pip --yes",
+        &["Not moved: ", " using it.", "run the same command again"],
+    );
+    demo.plain("clean --yes")
+        .has(&["~/.cache/pip left as is. In use by "]);
+    assert!(demo.path(".cache/pip/a").exists() && !demo.path(".npm/_cacache").exists());
+}
+
+#[test]
+fn a_whole_clean() {
+    let demo = Demo::new();
+    demo.show("explain old-app", Some(100), &[YES]);
+    for keys in [&[Key::Escape][..], &[Key::Right, YES], &[Key::Interrupt]] {
+        demo.show("clean", Some(100), keys)
+            .has(&["Nothing was moved."]);
+        assert!(demo.path(".npm/_cacache/a").exists());
+    }
+    // Without npm. What was looked at is last, and not ticked.
+    let shown = demo.show("clean", Some(100), &[SPACE, YES]);
+    shown.has(&[
+        "› [ ]",
+        "[ ]     4 MB  Rust build output",
+        "Move 3 items · 4 MB to",
+        "✓ Moved 4 MB",
+    ]);
+    assert!(demo.path(".npm/_cacache/a").exists() && demo.path("dev/old-app/target/a").exists());
+    assert!(!demo.path(".cache/pip").exists() && !demo.path(".cache/yarn").exists());
+    // Naming it with --review still asks.
+    demo.show("clean --review old-app", Some(100), &[YES])
+        .has(&["Move 1 item · 4 MB to"]);
+    assert!(!demo.path("dev/old-app/target").exists());
+
+    let one = [SPACE, Key::Char('r'), Key::Escape];
+    demo.show("trash", Some(100), &one)
+        .has(&["Restore 1", "✓ Restored "]);
+    demo.plain("trash restore pip")
+        .has(&["✓ Restored 2 MB to where it was."]);
+    assert!(demo.path(".cache/pip/a").exists());
+    // Enter alone keeps them.
+    demo.show("trash delete", Some(100), &[YES])
+        .has(&["Delete for good?", "Nothing was deleted."]);
+    let shown = demo.show("trash delete", Some(100), &[Key::Left, YES]);
+    shown.has(&["Deleted for good. ", " is free now."]);
+    for item in ["~/.cache/yarn", "~/.cache/thumbnails"] {
+        let has_path = shown.text.contains(&format!("  {item}\n"));
+        assert_ne!(has_path, demo.path(&item[2..]).exists(), "{}", shown.text);
+    }
+    demo.plain("trash").has(&["The Trash is empty."]);
+    let runs = demo.json("history").0;
+    for (i, what) in ["delete", "restore", "restore", "clean", "clean"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(runs["runs"][i]["what"], *what);
+    }
+}
+
+#[test]
+fn trash_and_history_as_plain_text() {
+    let demo = Demo::new();
+    demo.plain("trash").is("The Trash is empty.");
+    demo.plain("history").has(&["Nothing was cleaned yet."]);
+    demo.plain("clean pip --yes");
+    demo.plain("trash").is("
+Trash 1 item · # MB · still taking space until deleted
+
+Size Was at Moved
+# MB ~/.cache/pip pip cache today");
+    demo.refuses(
+        "trash delete",
+        &["Nothing was deleted.", "Run it in a terminal to confirm."],
+    );
+    demo.plain("trash").has(&["1 item"]);
+    let line = "Moved to Trash          2 MB  pip cache
+";
+    demo.plain("history")
+        .has(&[line, "Space counts as freed only when it leaves the Trash."]);
+}
+
+#[test]
+fn rules() {
+    let demo = Demo::with_rules(
+        "[[entry]]\npath = '~/.cache/pip'\nprotect = true\n
+        [[entry]]\npath = '~/dev/logs'\nverdict = 'safe'\nolder-than-days = 30\n",
+    );
+    let shown = demo.plain("rules");
+    shown.has(&[
+        "~/.config/purgd/rules.toml · ✓ no mistakes",
+        "protect    ~/.cache/pip",
+    ]);
+    shown.has(&[
+        "never cleaned · covers 1 item, 2 MB",
+        "older than 30 days · nothing now",
+    ]);
+    demo.refuses("clean pip --yes", &[]);
+    assert!(demo.path(".cache/pip/a").exists());
+
+    let demo = Demo::with_rules("[[entry]]\npaht = '~/x'\n");
+    for words in ["rules", "rules check", "clean", "clean --yes"] {
+        demo.refuses(
+            words,
+            &["rules.toml, line 2", "2  paht = '~/x'", "Fix that line"],
+        );
+        let (json, is_done) = demo.json(words);
+        assert!(!is_done && json["next"].as_str().unwrap().starts_with("Fix that line"));
+    }
+    assert!(demo.path(".npm/_cacache/a").exists());
+    demo.plain("scan").has(&["Your rules file has a mistake"]);
+}
+
+#[test]
+fn text_on_the_screen() {
+    let output = Output::default();
+    let mut screen = Screen::new(Box::new(output.clone()), 80, false);
+    // File names can't control the terminal.
+    screen.print([plain("a\x1b[2Jb\nc\u{202e}d")]);
+    assert_eq!(output.0.take(), b"a?[2Jb?c?d\n");
+    help(&mut screen);
+    let text = String::from_utf8(output.0.take()).unwrap();
+    assert!(
+        text.contains("\npurgd ") && text.contains("\nFirst time here\n"),
+        "{text}"
+    );
+    for (bytes, text) in [(999_600, "1 MB"), (99_960_000_000, "100 GB")] {
+        assert_eq!(size(bytes), text);
+    }
+    assert_eq!(
+        shorten("~/.var/app/org.example/cache", 15),
+        "~/.var/…e/cache"
+    );
+    assert_eq!(shorten("日本語日本語", 6), "日…語");
+    assert_eq!((width_of("日本e\u{301}"), &*shorten("abc", 0)), (5, ""));
+    assert_eq!((&*quote("~/a-b"), &*quote("it's")), ("~/a-b", r"'it'\''s'"));
+}

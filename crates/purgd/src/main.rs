@@ -1,495 +1,207 @@
-use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashSet};
-use std::env;
-use std::error::Error;
-use std::ffi::OsString;
-use std::fs;
-use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
-use std::path::{self, Path, PathBuf};
-use std::process::ExitCode;
-use std::sync::atomic::AtomicBool;
-use std::time::Instant;
+//! The purgd command. Everything that matters happens in `purgd_core::engine`; this
+//! only reads arguments and shows results.
 
-use clap::{Parser, Subcommand};
-use purgd_core::assess::{Finding, assess};
-use purgd_core::catalog::{Catalog, Verdict};
-use purgd_core::clean::{Step, apply, plan};
-use purgd_core::platform::{Distro, Home, MountKind, OpenFiles, PlatformError, current_mounts};
-use purgd_core::store::Store;
-use purgd_core::trash::Trash;
-use purgd_core::walker::{Scan, Walk, user_homes};
+mod clean;
+mod explain;
+mod history;
+mod keys;
+mod rules;
+mod scan;
+mod screen;
+#[cfg(test)]
+mod tests;
+mod trash;
+
+use std::env;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Args, Parser, Subcommand};
+use purgd_core::engine::{Engine, Failure};
+use purgd_core::platform::{Home, current_mounts};
+use serde_json::json;
+
+use screen::{Line, Screen, bold, dim, green, label, plain, red};
+
+/// Whether it worked. If not, the user was told already.
+type Outcome = Result<bool, Failure>;
 
 #[derive(Parser)]
-#[command(version, about, arg_required_else_help = true)]
+#[command(version, about, disable_help_subcommand = true)]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
+    #[command(flatten)]
+    options: Options,
+}
+
+#[derive(Args, Default)]
+struct Options {
+    /// More detail
+    #[arg(short, long, global = true, conflicts_with = "quiet")]
+    verbose: bool,
+    /// Only the result
+    #[arg(short, long, global = true)]
+    quiet: bool,
+    /// For scripts; exact bytes
+    #[arg(long, global = true)]
+    json: bool,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show what purgd sees, for troubleshooting
-    #[command(hide = true, subcommand)]
-    Debug(Debug),
-}
-
-#[derive(Subcommand)]
-enum Debug {
-    /// Show the distro, mounted filesystems and open files
-    Platform,
-    /// Measure a folder, or the whole system
-    Walk { path: Option<PathBuf> },
-    /// Measure the whole system and save the result
-    Store,
-    /// Measure the whole system and show what may be cleaned
-    Assess,
-    /// Check the user's rules, and show what purgd knows about paths
+    /// What takes space, grouped by how safe it is
+    Scan {
+        /// List every item
+        #[arg(long)]
+        all: bool,
+        #[arg(hide = true)]
+        path: Option<PathBuf>,
+    },
+    /// Details for one item
+    Explain {
+        /// Its name or path from `purgd scan --all`
+        item: String,
+    },
+    /// Plan, confirm, move to the Trash
+    Clean(clean::CleanArgs),
+    /// See, restore or delete what is in the Trash
+    Trash {
+        #[command(subcommand)]
+        command: Option<trash::TrashCommand>,
+    },
+    /// What was cleaned, and when
+    History,
+    /// Your own rules: protect folders, set ages
     Rules {
-        /// Read rules from this file instead
-        #[arg(long)]
-        rules: Option<PathBuf>,
-        paths: Vec<PathBuf>,
+        #[command(subcommand)]
+        command: Option<RulesCommand>,
     },
-    /// Try cleaning in the temp folder
-    Clean {
-        /// Only show the plan
-        #[arg(long)]
-        dry_run: bool,
-        /// Also clean what needs a look first
-        #[arg(long)]
-        review: bool,
-        /// Also accept paths inside this folder
-        #[arg(long)]
-        allow: Option<PathBuf>,
-        #[arg(required = true)]
-        paths: Vec<PathBuf>,
-    },
-    /// Try the Trash
-    #[command(subcommand)]
-    Trash(DebugTrash),
 }
 
 #[derive(Subcommand)]
-enum DebugTrash {
-    /// Show what is in the Trash
-    List,
-    /// Move something in the temp folder to the Trash
-    Put {
-        path: PathBuf,
-        /// Also accept paths inside this folder
-        #[arg(long)]
-        allow: Option<PathBuf>,
-    },
-    /// Move something back to where it was
-    Restore { name: OsString },
+enum RulesCommand {
+    /// Look for mistakes
+    Check,
 }
 
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
-        Command::Debug(Debug::Platform) => debug_platform(),
-        Command::Debug(Debug::Walk { path }) => debug_walk(path),
-        Command::Debug(Debug::Store) => debug_store(),
-        Command::Debug(Debug::Assess) => debug_assess(),
-        Command::Debug(Debug::Rules { rules, paths }) => debug_rules(rules, &paths),
-        Command::Debug(Debug::Clean {
-            dry_run,
-            review,
-            allow,
-            paths,
-        }) => debug_clean(dry_run, review, allow, &paths),
-        Command::Debug(Debug::Trash(command)) => debug_trash(command),
+    let mut screen = Screen::stdout();
+    let words: Vec<_> = env::args_os().skip(1).collect();
+    if matches!(&words[..], [word] if word == "-h" || word == "--help" || word == "help") {
+        help(&mut screen);
+        return ExitCode::SUCCESS;
+    }
+    screen.options.json = words.iter().any(|word| word == "--json");
+    let result = match Cli::try_parse() {
+        Err(error) if screen.options.json && error.use_stderr() => {
+            let text = error.to_string();
+            let text = text.lines().next().unwrap_or_default();
+            let text = text.trim_start_matches("error: ");
+            Err(Failure::new(text, "To see how it works: purgd --help"))
+        }
+        Err(error) => error.exit(),
+        Ok(cli) => run(cli, &mut screen),
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("{error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn debug_platform() -> Result<(), Box<dyn Error>> {
-    let distro = Distro::current()?;
-    println!("Distro: {} ({:?})", distro.pretty_name, distro.family);
-
-    println!("\nMounts:");
-    for mount in current_mounts()? {
-        print!(
-            "  {:<10} {:<16} {}",
-            format!("{:?}", mount.kind),
-            mount.fs_type,
-            mount.mount_point.display()
-        );
-        match mount.duplicate_of {
-            Some(original) => println!("  (same files as {})", original.display()),
-            None => println!(),
-        }
-    }
-
-    let open = OpenFiles::current()?;
-    println!("\nFiles in use:");
-    println!("  {} files and folders", open.in_use.len());
-    let sizes: Vec<u64> = open.deleted.values().filter_map(|file| file.size).collect();
-    println!(
-        "  {} deleted but still in use ({} bytes, plus {} files of unknown size)",
-        open.deleted.len(),
-        sizes.iter().sum::<u64>(),
-        open.deleted.len() - sizes.len()
-    );
-    println!(
-        "  {} programs read in full, {} not",
-        open.read, open.incomplete
-    );
-    Ok(())
-}
-
-fn debug_rules(rules: Option<PathBuf>, paths: &[PathBuf]) -> Result<(), Box<dyn Error>> {
-    let home = Home::current().ok_or("Can't find your home folder. Set HOME and try again.")?;
-    let rules = rules.unwrap_or_else(|| home.config().join("purgd/rules.toml"));
-    let mut catalog = Catalog::new(&home, Distro::current()?.family);
-    catalog.load_rules(&rules);
-    match catalog.rules_error() {
-        Some(error) => println!("Rules: {error}"),
-        None if rules.exists() => println!("Rules: {} is fine", rules.display()),
-        None => println!("Rules: none, there is no {}", rules.display()),
-    }
-    for path in paths {
-        let path = path::absolute(path)?;
-        println!("\n{}", path.display());
-        let Some(found) = catalog.find(&path) else {
-            println!("  Not known, so never offered for cleaning");
-            continue;
-        };
-        let (entry, verdict) = (found.entry, found.entry.verdict());
-        let source = if found.is_user_rule {
-            "your rule"
-        } else {
-            "built in"
-        };
-        let by = if verdict == Verdict::Protected {
-            "protected by"
-        } else {
-            "from"
-        };
-        println!("  {verdict:?}, {by} {:?} ({source})", entry.name);
-        println!("  Folder: {}", found.folder.display());
-        println!("  What it is: {}", entry.what);
-        println!("  If removed: {}", entry.if_removed);
-        if let Some(condition) = &entry.condition {
-            println!("  Condition: {condition}");
-        }
-        if let Some(command) = &entry.tool_command {
-            println!("  Clean it yourself with: {command}");
-        }
-        if found.user_override {
-            println!("  Your rule calls this safe, but purgd doesn't");
-        }
-        if found.holds_protected && verdict != Verdict::Protected {
-            println!("  Something inside is protected");
-        }
-    }
-    Ok(())
-}
-
-fn debug_assess() -> Result<(), Box<dyn Error>> {
-    let home = Home::current().ok_or("Can't find your home folder. Set HOME and try again.")?;
-    let mut catalog = Catalog::new(&home, Distro::current()?.family);
-    catalog.load_rules(&home.config().join("purgd/rules.toml"));
-    if let Some(error) = catalog.rules_error() {
-        println!("Rules: {error}");
-    }
-    let scan = walk(None)?;
-    let start = Instant::now();
-    let open = OpenFiles::current()?;
-    let read = start.elapsed();
-    let assessment = assess(&scan, &catalog, &open);
-    println!(
-        "\rOpen files: {read:.2?}, assessment: {:.2?}",
-        start.elapsed() - read
-    );
-
-    let findings = &assessment.findings;
-    let mut largest: Vec<_> = findings.iter().enumerate().collect();
-    largest.sort_by_key(|(_, finding)| Reverse(finding.freed));
-    for verdict in [
-        Verdict::Safe,
-        Verdict::SafeIf,
-        Verdict::Review,
-        Verdict::Keep,
-        Verdict::Protected,
-    ] {
-        let group = largest.iter().filter(|(_, f)| f.verdict == verdict);
-        let group: Vec<_> = group.collect();
-        let bytes = assessment.freed(group.iter().map(|(i, _)| *i));
-        println!("\n{verdict:?}: {} findings, {bytes} bytes", group.len());
-        // An unknown size can be a large one.
-        let shown = |(place, (_, finding)): &(usize, &&(usize, &Finding))| {
-            *place < 15 || finding.size_incomplete
-        };
-        for (_, (i, finding)) in group.iter().enumerate().filter(shown) {
-            let idle = (scan.finished - finding.newest) / (24 * 60 * 60);
-            let (path, name) = (finding.path.display(), &finding.entry.name);
-            println!("  {:>15}  {path}", finding.freed);
-            if finding.shared > 0 {
-                let others = assessment.shared_with(*i);
-                let name = |other: &Option<usize>| match other {
-                    Some(other) => findings[*other].path.display().to_string(),
-                    None => "other folders".to_owned(),
-                };
-                let mut names: Vec<_> = others.iter().take(3).map(name).collect();
-                if others.len() > 3 {
-                    names.push(format!("{} more", others.len() - 3));
-                }
-                let names = names.join(", ");
-                println!(
-                    "{:19}{} bytes are shared with {names} and stay",
-                    "", finding.shared
-                );
-            }
-            if finding.size_incomplete {
-                println!("{:19}size unknown (needs root)", "");
-            }
-            println!(
-                "{:19}{name} ({:?}), idle for {idle} days",
-                "", finding.source
-            );
-            let condition = finding
-                .entry
-                .condition
-                .iter()
-                .filter(|_| finding.clean.is_some());
-            for text in condition.chain(&finding.reason) {
-                println!("{:19}{text}", "");
-            }
-            if !finding.in_use.is_empty() {
-                println!("{:19}In use by {:?}", "", finding.in_use);
-            }
-        }
-    }
-    println!("\n{} findings", findings.len());
-    if open.incomplete > 0 {
-        println!("{} programs could not be checked", open.incomplete);
-    }
-    Ok(())
-}
-
-/// These commands are for trying things, so they don't touch anything else.
-fn check_allowed(path: &Path, allow: Option<PathBuf>) -> Result<(), &'static str> {
-    let mut allowed = [Some(env::temp_dir()), allow].into_iter().flatten();
-    if allowed.any(|folder| path.starts_with(folder)) {
-        return Ok(());
-    }
-    Err("Only for the temp folder. Use --allow for another one.")
-}
-
-fn debug_clean(
-    dry_run: bool,
-    review: bool,
-    allow: Option<PathBuf>,
-    paths: &[PathBuf],
-) -> Result<(), Box<dyn Error>> {
-    for path in paths {
-        check_allowed(path, allow.clone())?;
-    }
-    let home = Home::current().ok_or("Can't find your home folder. Set HOME and try again.")?;
-    let mut catalog = Catalog::new(&home, Distro::current()?.family);
-    catalog.load_rules(&home.config().join("purgd/rules.toml"));
-    let scan = walk(Some(home.path.clone()))?;
-    let assessment = assess(&scan, &catalog, &OpenFiles::current()?);
-    let mut selection = HashSet::new();
-    for path in paths {
-        let found = assessment.findings.iter().position(|f| f.path == *path);
-        selection.insert(found.ok_or_else(|| format!("Nothing known at {}.", path.display()))?);
-    }
-    let confirmed = if review {
-        selection.clone()
-    } else {
-        HashSet::new()
-    };
-    let plan = plan(&assessment, &catalog, &selection, &confirmed);
-    println!();
-    for item in &plan.items {
-        println!("{:>15}  {}", item.bytes, item.path.display());
-        println!("{:17}{:?}", "", item.step);
-        if let Some(condition) = &item.entry.condition {
-            println!("{:17}{condition}", "");
-        }
-    }
-    let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
-    let ready = ready.count();
-    if plan.may_free_more {
-        println!("Some of this shares space with other files; more may be freed.");
-    }
-    if !plan.unchecked.is_empty() {
-        let names = Vec::from_iter(plan.unchecked.iter().map(String::as_str));
-        println!("Not checked whether these use it: {}.", names.join(", "));
-    }
-    if dry_run || ready == 0 {
-        println!("{ready} items ready, {} bytes", plan.bytes);
-        return Ok(());
-    }
-    print!(
-        "Move {ready} items ({} bytes) to the Trash? [y/N] ",
-        plan.bytes
-    );
-    io::stdout().flush()?;
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    if answer.trim() != "y" {
-        return Ok(());
-    }
-    let mounts = current_mounts()?;
-    let store = Store::open(&Store::default_path()?, &mounts)?;
-    let trash = Trash::new(&home, &mounts);
-    apply(&plan, &catalog, &trash, &store, &mut |item, result| {
-        let path = item.path.display();
-        match result {
-            Ok(action) => println!("Moved {} bytes: {path}", action.bytes),
-            Err(error) => println!("Stays: {path}. {error}"),
-        }
+    let is_done = result.unwrap_or_else(|failure| {
+        fail(&failure, &mut screen);
+        false
     });
-    Ok(())
+    // What was written is not complete, for example because the disk is full.
+    ExitCode::from(u8::from(!is_done || screen.is_broken))
 }
 
-fn debug_trash(command: DebugTrash) -> Result<(), Box<dyn Error>> {
-    let home = Home::current().ok_or("Can't find your home folder. Set HOME and try again.")?;
-    let mounts = current_mounts()?;
-    let store = Store::open(&Store::default_path()?, &mounts)?;
-    let trash = Trash::new(&home, &mounts);
-    match command {
-        DebugTrash::List => {
-            for item in trash.list()? {
-                let (name, bytes) = (item.name.display(), item.bytes);
-                let deleted = item.deleted.as_deref().unwrap_or("unknown time");
-                match (&item.original, item.id) {
-                    (Some(path), Some(_)) => {
-                        println!("{bytes:>15}  {deleted}  {name}, was {}", path.display());
-                    }
-                    (_, None) => println!("{:>15}  {name}: its files are gone", ""),
-                    (None, _) => println!("{bytes:>15}  {name}: nobody knows where it was"),
-                }
-            }
-        }
-        DebugTrash::Put { path, allow } => {
-            let path = path::absolute(path)?;
-            check_allowed(&path, allow)?;
-            let meta = fs::symlink_metadata(&path)?;
-            let moved = trash.trash(&store, &path, (meta.dev(), meta.ino()))?;
-            let name = moved.name.unwrap_or_default();
-            println!("Moved {} bytes, as {}", moved.bytes, name.display());
-        }
-        DebugTrash::Restore { name } => {
-            let items = trash.list()?;
-            let found: Vec<_> = items.iter().filter(|item| item.name == name).collect();
-            let [item] = found[..] else {
-                return Err(format!("{} items have this name.", found.len()).into());
-            };
-            trash.restore(&store, item)?;
-        }
-    }
-    Ok(())
-}
-
-/// Walks a folder, or all roots.
-fn walk(path: Option<PathBuf>) -> Result<Scan, PlatformError> {
-    let mounts = current_mounts()?;
-    let roots = match path {
-        Some(path) => vec![path.canonicalize().unwrap_or(path)],
-        // A set, as mounts can be stacked on one mount point.
-        None => BTreeSet::from_iter(
-            mounts
-                .iter()
-                .filter(|m| m.kind == MountKind::Root && m.duplicate_of.is_none())
-                .map(|m| m.mount_point.clone()),
-        )
-        .into_iter()
-        .collect(),
+fn run(cli: Cli, screen: &mut Screen) -> Outcome {
+    let Some(command) = &cli.command else {
+        help(screen);
+        return Ok(true);
     };
-    let scan = Walk {
-        roots: &roots,
-        mounts: &mounts,
-        homes: &user_homes(&mounts),
-        stop: &AtomicBool::new(false),
-        progress: &|totals| eprint!("\r{} files", totals.files),
-    }
-    .run();
-    Ok(scan)
+    let home = Home::current()
+        .ok_or_else(|| Failure::new("Can't find your home folder.", "Set HOME and try again."))?;
+    screen.options = cli.options;
+    obey(command, &Engine::new(home, current_mounts()?)?, screen)
 }
 
-fn debug_store() -> Result<(), Box<dyn Error>> {
-    let path = Store::default_path()?;
-    let mut store = Store::open(&path, &current_mounts()?)?;
-    let scan = walk(None)?;
-    let start = Instant::now();
-    let saved = store.save(&scan)?;
-    println!("\rSaved in {:.2?}", start.elapsed());
-    if let Err(error) = saved.pruned {
-        println!("Old scans could not be removed: {error}");
+fn obey(command: &Command, engine: &Engine, screen: &mut Screen) -> Outcome {
+    screen.home.clone_from(&engine.home.path);
+    match command {
+        Command::Scan { all, path } => match path {
+            Some(path) => Err(engine.not_scanned(path)),
+            None => scan::scan(engine, screen, *all),
+        },
+        Command::Explain { item } => explain::explain(engine, screen, item),
+        Command::Clean(args) => clean::clean(engine, screen, args),
+        Command::Trash { command } => trash::trash(engine, screen, command.as_ref()),
+        Command::History => history::history(engine, screen),
+        Command::Rules { command } => rules::rules(engine, screen, command.is_some()),
     }
-    let size = fs::metadata(&path)?.len();
-    println!("{}: {size} bytes", path.display());
-    let latest = store.latest()?.ok_or("There is no finished scan.")?;
-    println!("Scan {latest}: {:#?}", store.summary(latest)?);
-
-    let roots = store.children(latest, None)?;
-    let (top, _) = roots
-        .iter()
-        .find(|(_, root)| *root.name == *"/")
-        .ok_or("/ was not scanned.")?;
-    println!("Largest folders in /:");
-    for (i, folder) in store.children(latest, Some(*top))?.iter().take(10) {
-        println!(
-            "  {:>15}  {}",
-            folder.totals.disk,
-            store.path(latest, *i)?.display()
-        );
-    }
-    Ok(())
 }
 
-fn debug_walk(path: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
-    let start = Instant::now();
-    let scan = walk(path)?;
-    let time = start.elapsed();
-    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
-    let memory = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
-
-    println!(
-        "\rTime: {time:.2?}, peak memory: {}",
-        memory.unwrap_or("?").trim()
-    );
-    for (root, folder) in (0..).zip(&scan.folders).filter(|(_, f)| f.parent.is_none()) {
-        let totals = folder.totals;
-        println!(
-            "{}: {} bytes on disk, {} apparent, {} files",
-            scan.path(root).display(),
-            totals.disk,
-            totals.apparent,
-            totals.files
+fn fail(failure: &Failure, screen: &mut Screen) {
+    if screen.options.json {
+        return screen.json(&json!(failure));
+    }
+    if !screen.is_fancy {
+        return eprintln!(
+            "{}",
+            format!("{}\n{}", failure.error, failure.next).trim_end()
         );
     }
-    println!(
-        "{} folders, {} large files, {} projects, {} unreadable, {} unreadable in sensitive folders",
-        scan.folders.len(),
-        scan.large_files.len(),
-        scan.projects.len(),
-        scan.unreadable.len(),
-        scan.unreadable_sensitive
+    let error = vec![red("✕  "), bold(&failure.error)];
+    let next = vec![plain("   "), plain(&failure.next)];
+    screen.show(&[vec![error, next]]);
+}
+
+/// What a command or option does, below headings.
+const HELP: &str = "\
+Commands
+scan                         what takes space, grouped by how safe it is
+explain <item>               details for one item
+clean [item…]                plan, confirm, move to the Trash
+clean --yes                  move all Safe items without asking
+trash                        see, restore or delete what purgd moved
+history                      what was cleaned, and when
+rules                        your own rules: protect folders, set ages
+
+Options
+-v, -q                       more detail, or only the result
+--json                       for scripts; exact bytes
+
+Nothing is deleted without asking. purgd works offline and sends nothing anywhere.";
+
+const STEPS: [[&str; 2]; 3] = [
+    ["1  purgd scan", "see what takes space; changes nothing"],
+    [
+        "2  purgd explain <item>",
+        "what it is, and what happens if it goes",
+    ],
+    [
+        "3  purgd clean",
+        "shows the plan, then asks before moving anything",
+    ],
+];
+
+/// For people who are here for the first time, or want to know what else there is.
+fn help(screen: &mut Screen) {
+    let about =
+        "Finds what takes space, explains each item, and moves only what you choose to the Trash.";
+    let title = concat!(
+        " ",
+        env!("CARGO_PKG_VERSION"),
+        " · Clean system. No surprises."
     );
-    println!("\nLargest folders:");
-    let mut largest: Vec<_> = (0..).zip(&scan.folders).collect();
-    largest.sort_by_key(|(_, folder)| Reverse(folder.totals.disk));
-    for (i, folder) in largest.iter().take(10) {
-        println!("  {:>15}  {}", folder.totals.disk, scan.path(*i).display());
-    }
-    println!("\nNot entered:");
-    for boundary in &scan.boundaries {
-        println!("  {}", boundary.display());
-    }
-    println!("\nBtrfs subvolumes that are not mounted, so not counted:");
-    for subvolume in &scan.subvolumes {
-        println!("  {}", subvolume.display());
-    }
-    Ok(())
+    let steps = STEPS.map(|[name, text]| vec![green(name).left(29), dim(text)]);
+    let mut parts = vec![
+        vec![vec![bold("purgd"), dim(title)], vec![dim(about)]],
+        vec![vec![label("First time here")]],
+        steps.to_vec(),
+    ];
+    parts.extend(HELP.split("\n\n").map(|part| {
+        let lines = part.lines().map(|line| match line.split_once("   ") {
+            Some((name, text)) => vec![plain(name).left(29), dim(text.trim_start())],
+            None => vec![dim(line)],
+        });
+        lines.collect::<Vec<Line>>()
+    }));
+    screen.show(&parts);
 }

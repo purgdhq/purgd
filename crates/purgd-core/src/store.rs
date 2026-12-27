@@ -7,18 +7,24 @@ use std::io::{self, ErrorKind};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use std::{env, fmt};
 
 use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{Connection, ErrorCode, Params, Row, params};
+use serde::Serialize;
 
+use crate::assess::Finding;
 use crate::platform::{FileId, Mount, MountKind, mount_holding};
-use crate::walker::{Folder, Scan, Totals};
+use crate::walker::{Folder, Scan, Totals, now};
 
 /// One step per version of the database. Add new steps at the end and never
 /// change one that was released.
-const MIGRATIONS: [&str; 2] = [include_str!("store/1.sql"), include_str!("store/2.sql")];
+const MIGRATIONS: [&str; 3] = [
+    include_str!("store/1.sql"),
+    include_str!("store/2.sql"),
+    include_str!("store/3.sql"),
+];
 
 /// How many finished scans are kept.
 const KEEP: u32 = 10;
@@ -31,6 +37,8 @@ type Result<T, E = StoreError> = std::result::Result<T, E>;
 
 pub struct Store {
     db: Connection,
+    /// Tells what was done together.
+    run: i64,
 }
 
 #[derive(Debug)]
@@ -56,20 +64,42 @@ pub struct Summary {
 }
 
 /// Something that was done to files, or refused.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Action {
     /// In seconds since 1970.
     pub time: i64,
     /// `clean` (moved to the Trash), `restore` or `delete`.
     pub what: String,
     /// Where it was before it was in the Trash.
+    #[serde(serialize_with = "crate::lossy")]
     pub path: PathBuf,
     /// Its name in the Trash.
+    #[serde(skip)]
     pub name: Option<OsString>,
     /// Only those of a `delete` are free again.
     pub bytes: u64,
     /// `done`, or why not.
     pub result: String,
+    /// What it was, for a `clean`.
+    pub item: Option<String>,
+    /// The same for everything that was done together.
+    #[serde(skip)]
+    pub run: i64,
+}
+
+impl Action {
+    pub(crate) fn new(what: &str, path: &Path, bytes: u64, result: &str) -> Self {
+        Self {
+            time: now(),
+            what: what.to_owned(),
+            path: path.to_owned(),
+            name: None,
+            bytes,
+            result: result.to_owned(),
+            item: None,
+            run: 0,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -113,7 +143,9 @@ impl Store {
              PRAGMA foreign_keys = ON;"
         ))?;
         migrate(&mut db)?;
-        Ok(Self { db })
+        let run = SystemTime::UNIX_EPOCH.elapsed();
+        let run = run.map_or(0, |time| time.as_nanos() as i64);
+        Ok(Self { db, run })
     }
 
     /// Saves all of a scan or nothing, then removes old scans.
@@ -270,8 +302,8 @@ impl Store {
     /// Adds an action, or replaces the one in this row. Returns the row.
     pub(crate) fn log(&self, row: Option<i64>, action: &Action) -> Result<i64> {
         self.db.execute(
-            "INSERT OR REPLACE INTO actions (id, time, what, path, name, bytes, result)
-                VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO actions (id, time, what, path, name, bytes, result, item, run)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 row,
                 action.time,
@@ -280,6 +312,8 @@ impl Store {
                 action.name.as_ref().map(|name| name.as_bytes()),
                 action.bytes as i64,
                 action.result,
+                action.item,
+                self.run,
             ],
         )?;
         Ok(self.db.last_insert_rowid())
@@ -287,7 +321,8 @@ impl Store {
 
     /// Everything that was done, oldest first.
     pub fn actions(&self) -> Result<Vec<Action>> {
-        let query = "SELECT time, what, path, name, bytes, result FROM actions ORDER BY id";
+        let query =
+            "SELECT time, what, path, name, bytes, result, item, run FROM actions ORDER BY id";
         let mut query = self.db.prepare(query)?;
         let rows = query.query_map([], |row| {
             Ok(Action {
@@ -297,15 +332,49 @@ impl Store {
                 name: row.get::<_, Option<_>>(3)?.map(OsString::from_vec),
                 bytes: number(row, 4)?,
                 result: row.get(5)?,
+                item: row.get(6)?,
+                run: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Remembers that the user looked at this, until it changes or is cleaned.
+    pub fn add_reviewed(&self, finding: &Finding) -> Result<()> {
+        let (device, inode) = signed(finding.id);
+        let path = finding.path.as_os_str().as_bytes();
+        self.db.execute(
+            "INSERT OR REPLACE INTO reviewed VALUES (?, ?, ?, ?, ?)",
+            params![path, device, inode, finding.freed as i64, finding.newest],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_reviewed(&self, finding: &Finding) -> Result<bool> {
+        let (device, inode) = signed(finding.id);
+        let path = finding.path.as_os_str().as_bytes();
+        let query = "SELECT count(*) FROM reviewed WHERE (path, device, inode, bytes, newest) = (?, ?, ?, ?, ?)";
+        let values = params![path, device, inode, finding.freed as i64, finding.newest];
+        Ok(self.db.query_row(query, values, |row| row.get(0))?)
+    }
+
+    pub(crate) fn remove_reviewed(&self, path: &Path) -> Result<()> {
+        let path = path.as_os_str().as_bytes();
+        self.db
+            .execute("DELETE FROM reviewed WHERE path = ?", [path])?;
+        Ok(())
     }
 
     /// `2026-12-31T23:59:59` in the user's time zone. Rust itself only knows UTC.
     pub(crate) fn local_time(&self, time: i64) -> Result<String> {
         let query = "SELECT strftime('%Y-%m-%dT%H:%M:%S', ?, 'unixepoch', 'localtime')";
         Ok(self.db.query_row(query, [time], |row| row.get(0))?)
+    }
+
+    /// The other way around. `None` if it isn't a time.
+    pub(crate) fn unix_time(&self, local: &str) -> Option<i64> {
+        let query = "SELECT CAST(strftime('%s', ?, 'utc') AS INTEGER)";
+        self.db.query_row(query, [local], |row| row.get(0)).ok()?
     }
 }
 

@@ -23,7 +23,7 @@ use rustix::io::Errno;
 
 use crate::platform::{FileId, Home, Mount};
 use crate::store::{Action, Store, StoreError};
-use crate::walker::{Scan, Walk, now};
+use crate::walker::{Scan, Walk};
 
 /// For looking things up in a folder, which needs no right to list it.
 const LOOK_UP: OFlags = OFlags::PATH.union(OFlags::DIRECTORY);
@@ -92,9 +92,10 @@ impl<'a> Trash<'a> {
     }
 
     /// Moves a file or folder to the Trash, if it still is the one with this `id`. Its
-    /// space is not free yet.
-    pub fn trash(&self, store: &Store, path: &Path, id: FileId) -> Result<Action> {
+    /// space is not free yet. `item` says what it is, for the log.
+    pub fn trash(&self, store: &Store, path: &Path, id: FileId, item: &str) -> Result<Action> {
         logged(store, "clean", path, |action| {
+            action.item = Some(item.to_owned());
             let (parent, name) = split(path)?;
             if path.starts_with(&self.path) || self.path.starts_with(path) {
                 return Err(TrashError::InTrash);
@@ -305,14 +306,7 @@ fn logged(
     path: &Path,
     act: impl FnOnce(&mut Action) -> Result<()>,
 ) -> Result<Action> {
-    let mut action = Action {
-        time: now(),
-        what: what.to_owned(),
-        path: path.to_owned(),
-        name: None,
-        bytes: 0,
-        result: "started".to_owned(),
-    };
+    let mut action = Action::new(what, path, 0, "started");
     let row = match store.log(None, &action) {
         Ok(row) => Some(row),
         // Deleting makes room for the log.

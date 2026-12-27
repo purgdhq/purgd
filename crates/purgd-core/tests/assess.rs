@@ -148,15 +148,15 @@ fn build_output_belongs_to_the_innermost_project() {
         .into_iter()
         .filter(|f| f.2 == Source::Build);
     let builds: Vec<_> = builds.map(|(path, verdict, _)| (path, verdict)).collect();
-    use Verdict::{Review, SafeIf};
+    use Verdict::Review;
     let expected = [
         ("py/.tox", Review),
         ("py/.venv", Review),
-        ("py/__pycache__", SafeIf),
-        ("rust/target", SafeIf),
-        ("web/node_modules", SafeIf),
-        ("web/packages/ui/.next", SafeIf),
-        ("web/packages/ui/node_modules", SafeIf),
+        ("py/__pycache__", Review),
+        ("rust/target", Review),
+        ("web/node_modules", Review),
+        ("web/packages/ui/.next", Review),
+        ("web/packages/ui/node_modules", Review),
     ];
     assert_eq!(builds, expected);
     let target = find(&findings, fixture.root().join("me/rust/target"));
@@ -167,7 +167,6 @@ fn build_output_belongs_to_the_innermost_project() {
 #[test]
 fn every_build_folder_in_the_catalog_is_found() {
     let file: toml::Table = include_str!("../catalog.toml").parse().unwrap();
-    use Verdict::{Review, SafeIf};
     for build in file["build"].as_array().unwrap() {
         let marker = build["marker"].as_str().unwrap();
         for folder in build["folders"].as_array().unwrap() {
@@ -180,8 +179,7 @@ fn every_build_folder_in_the_catalog_is_found() {
             let name = entry["name"].as_str().unwrap();
             assert_eq!(findings[0].entry.name, name, "{marker} {folder}");
             let is_environment = matches!(folder, "." | ".venv" | ".tox");
-            let expected = if is_environment { Review } else { SafeIf };
-            assert_eq!(findings[0].verdict, expected, "{folder}");
+            assert_eq!(findings[0].verdict, Verdict::Review, "{folder}");
             assert_eq!(entry.get("condition").is_none(), is_environment, "{folder}");
         }
     }
@@ -299,7 +297,7 @@ fn environments_are_found_anywhere_in_the_home() {
         (".virtualenvs/x", Review, Build),
         ("Documents", Protected, BuiltIn),
         ("code/env", Review, Build),
-        ("rust/target", SafeIf, Build),
+        ("rust/target", Review, Build),
     ];
     assert_eq!(list(&scan, &findings), expected);
 }

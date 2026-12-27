@@ -96,6 +96,6 @@ Users can add their own rules on top of the built-in catalog, e.g. "my `~/scratc
 - A user rule never runs a command; it only selects files for the same Trash-based cleaning.
 
 ### Where they live
-- `~/.config/purgd/rules.toml`, or in `$XDG_CONFIG_HOME` if that is set (TOML, decided), editable by hand, by `purgd rules add/list/remove`, and later in the app.
+- `~/.config/purgd/rules.toml`, or in `$XDG_CONFIG_HOME` if that is set (TOML, decided), edited by hand; `purgd rules` shows them and `purgd rules check` finds mistakes. purgd never opens an editor itself (rule 7).
 - Same format as the built-in catalog, so a good user rule can be contributed upstream.
 - `purgd rules test <rule>` shows what a rule would match before it is saved.

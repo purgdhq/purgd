@@ -15,7 +15,7 @@ A disk cleaner for Linux that explains before it cleans.
 
 </div>
 
-> **Early development.** purgd works and is tested, but there is no release yet. Please don't use it on data you can't afford to lose until the first one.
+> **0.1, for testers.** purgd works and is tested, but it hasn't met many real machines yet. Cleaning only moves things to the Trash, so you can undo it. Please [report anything odd](https://github.com/purgdhq/purgd/issues/new/choose).
 
 ## Why purgd
 
@@ -93,7 +93,7 @@ How each rule is enforced and tested is in [docs/ARCHITECTURE.md](docs/ARCHITECT
 
 ## Install
 
-From the first release on, one command installs purgd for your user, with no sudo:
+One command installs purgd for your user, with no sudo:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/purgdhq/purgd/main/install.sh | sh

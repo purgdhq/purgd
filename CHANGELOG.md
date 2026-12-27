@@ -4,7 +4,9 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
-Nothing is released yet. Work so far:
+## [0.1.0] - 2026-12-27
+
+The first release, for testers.
 
 ### Added
 
@@ -17,3 +19,7 @@ Nothing is released yet. Work so far:
 - Flatpak runtimes that no app needs, the same way.
 - Old kernels on Debian and Ubuntu, never the running one or the two newest.
 - The `purgd` command: `scan`, `explain`, `clean` (with `--yes` for Safe items only), `trash`, `history` and `rules`, with `--json`, `-v` and `-q`, plain output when piped, and layouts that fit narrow terminals.
+- A one-line installer that checks the download against its checksum and needs no sudo.
+
+[Unreleased]: https://github.com/purgdhq/purgd/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/purgdhq/purgd/releases/tag/v0.1.0

@@ -286,13 +286,19 @@ impl Engine {
         progress(Progress::Explaining);
 
         let mut assessment = assess(&scan, &self.catalog, &open);
+        // In tests, never the real ones.
+        homes.retain(|home| home.path.starts_with(&self.root));
         let places = Places {
             root: &self.root,
+            home: &self.home,
             homes: &homes,
             mounts: &self.mounts,
         };
         let snaps = leftovers::old_snaps(&places, &scan, &self.catalog, &open);
-        assessment.findings.extend(snaps);
+        let runtimes = leftovers::unused_runtimes(&places, &scan, &self.catalog);
+        assessment
+            .findings
+            .extend(snaps.into_iter().chain(runtimes));
         Ok(Found {
             engine: self,
             scan,
@@ -317,7 +323,7 @@ impl Engine {
             },
             group: match finding.verdict {
                 Verdict::Keep | Verdict::Protected => Group::Kept,
-                _ if inside.is_none() => Group::System,
+                _ if inside.is_none() || finding.source == Source::Leftover => Group::System,
                 Verdict::Review => Group::Review,
                 Verdict::Safe | Verdict::SafeIf => Group::Safe,
             },

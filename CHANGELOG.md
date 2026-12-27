@@ -14,4 +14,5 @@ Nothing is released yet. Work so far:
 - purgd's own freedesktop Trash, with restore and permanent delete, and a log of every action.
 - Cleaning plans with a check of every item again at the moment it moves.
 - Older Snap versions that nothing uses any more, with their size and the command that removes them.
+- Flatpak runtimes that no app needs, the same way.
 - The `purgd` command: `scan`, `explain`, `clean` (with `--yes` for Safe items only), `trash`, `history` and `rules`, with `--json`, `-v` and `-q`, plain output when piped, and layouts that fit narrow terminals.

@@ -43,6 +43,7 @@ fn find(
     let scan = walk(std::slice::from_ref(&root), &homes, &[]);
     let places = Places {
         root: &root,
+        home: &homes[0],
         homes: &homes,
         mounts,
     };

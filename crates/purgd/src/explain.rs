@@ -26,7 +26,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
         Group::Safe => green("● Safe"),
         Group::Review => yellow("● Needs a look"),
         Group::Kept => dim("● Kept"),
-        Group::System => dim("● Outside your home"),
+        Group::System => dim("● System"),
     };
     let (name, bytes) = (label(&entry.name), bold(size(finding.freed)));
     let used = name.width() + state.width() + 4;

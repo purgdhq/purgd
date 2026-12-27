@@ -566,6 +566,29 @@ fn what_other_programs_keep_comes_with_its_command() {
         &["Run this yourself", command],
     );
     assert!(demo.fixture.root().join(snap).exists());
+
+    // The user's own are in the home, but purgd can't clean them there either.
+    let flatpak = demo.path(".local/share/flatpak");
+    let runtime = flatpak.join("runtime/org.gnome.Platform/x86_64/47");
+    fs::create_dir_all(runtime.join("c1")).unwrap();
+    fs::create_dir_all(flatpak.join("repo")).unwrap();
+    fs::write(flatpak.join("repo/config"), "").unwrap();
+    fs::write(runtime.join("c1/metadata"), "[Runtime]\n").unwrap();
+    fs::write(runtime.join("c1/lib"), vec![1; 3_000_000]).unwrap();
+    std::os::unix::fs::symlink("c1", runtime.join("active")).unwrap();
+    let command = "flatpak uninstall --unused --user";
+    let row = format!("    3 MB  Unused Flatpak runtimes   {command}\n");
+    demo.plain("scan").has(&["System  purgd can't", &row]);
+    demo.plain("explain unused-flatpak-runtimes").has(&[
+        "Unused Flatpak runtimes  ● System",
+        "No app you have uses these: org.gnome.Platform",
+        &format!("\nWant it gone?\n{command}   Run it yourself.\n"),
+    ]);
+    demo.refuses(
+        "clean unused-flatpak-runtimes --yes",
+        &["Run this yourself", command],
+    );
+    assert!(runtime.exists());
 }
 
 #[test]

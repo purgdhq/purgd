@@ -1288,7 +1288,7 @@ comes-back = false
 
 # ---- Older versions that other programs keep ----
 #
-# Found by src/leftovers.rs, which fills in <App>, <name> and <revision>.
+# Found by src/leftovers.rs, which fills in what is in <>.
 
 [leftover.snap]
 name = "Older <App> snap"
@@ -1298,3 +1298,12 @@ if-removed = "You can't go back to it, or to the app data saved with it. snapd m
 comes-back = false
 clean = "tool"
 tool-command = "sudo snap remove <name> --revision <revision>"
+
+[leftover.flatpak]
+name = "Unused Flatpak runtimes"
+verdict = "safe"
+what = "Parts that Flatpak apps share. No app you have uses these: <runtimes>"
+if-removed = "Flatpak downloads them again if a new app needs them"
+comes-back = false
+clean = "tool"
+tool-command = "flatpak uninstall --unused <installation>"

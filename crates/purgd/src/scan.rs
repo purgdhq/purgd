@@ -2,6 +2,7 @@ use std::cmp::Reverse;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
+use purgd_core::catalog::Verdict;
 use purgd_core::engine::{Engine, Failure, Found, Group, Progress, Report, Sum};
 use serde_json::json;
 
@@ -69,7 +70,8 @@ fn steps(state: State, spinner: &str, place: &str, used: u64) -> Vec<Line> {
         start.into_iter().chain(rest).collect::<Line>()
     };
     let later = |name: &str| vec![dim("·  "), dim(name)];
-    let mut lines = vec![step(green("✓"), "Found your home folder", vec![dim(place)])];
+    let found = step(green("✓"), "Found your home folder", vec![dim(place)]);
+    let mut lines = vec![Vec::new(), found];
     let Some(programs) = state.programs else {
         lines.push(step(green(spinner), "Checking running programs", vec![]));
         lines.extend([later("Scanning"), later("Explaining what was found")]);
@@ -131,6 +133,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     }
     let groups = [Group::Safe, Group::Review, Group::System];
     let [safe, review, system] = groups.map(|group| of(&report, group));
+    screen.print([]);
     screen.done(format!("Scanned {}", took(&report)));
     let title = match all {
         true => "Safe items",
@@ -231,7 +234,12 @@ fn list(title: Line, report: &Report, items: &[usize], all: bool, screen: &Scree
         let place = entry.tool_command.clone();
         let place = place.unwrap_or_else(|| screen.short(&finding.path));
         let size = plain(size(finding.freed)).right(8);
-        let line = vec![size, plain("  "), plain(&entry.name).tab(NAME)];
+        let mut name = entry.name.clone();
+        // The others that need a look have their own list.
+        if entry.tool_command.is_some() && finding.verdict == Verdict::Review {
+            name += ", needs a look";
+        }
+        let line = vec![size, plain("  "), plain(name).tab(NAME)];
         lines.extend(screen.beside(line, 10, dim(place)));
     }
     let more = match all {

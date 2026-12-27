@@ -101,6 +101,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
             let next = "Add --yes to clean Safe items without asking.";
             return Err(Failure::new("Nothing was moved.", next));
         }
+        screen.print([]);
         screen.done(format!("Scanned {}", took(&report)));
         screen.done("Checked what each item is and who uses it");
         let picture = |pick: &Pick, screen: &Screen| view.picture(pick, screen);
@@ -328,6 +329,7 @@ impl View<'_> {
         }
         let is_quiet = screen.options.quiet;
         if is_quick && !is_quiet {
+            screen.print([]);
             let picked = count(self.ready.len() + self.left.len(), "item");
             let picked = picked + ". Needs a look is never included";
             let checked = format!("{} ready, {} left out", moved.len(), left.len());

@@ -2,18 +2,24 @@
 //! command that removes them. No command is run.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::assess::{Finding, Source};
-use crate::catalog::{BUILT_IN, Catalog, capital};
+use crate::catalog::{BUILT_IN, Catalog, Entry, capital};
 use crate::platform::{FileId, Home, Mount, OpenFiles, device_number, id_of};
 use crate::walker::Scan;
 
+mod flatpak;
+pub use flatpak::unused_runtimes;
+
 pub struct Places<'a> {
     pub root: &'a Path,
+    /// Of the user who runs purgd.
+    pub home: &'a Home,
+    /// Of all users, also this one.
     pub homes: &'a [Home],
     pub mounts: &'a [Mount],
 }
@@ -41,34 +47,14 @@ pub fn old_snaps(
         if data.iter().any(|folder| catalog.user_keeps(folder)) {
             return None;
         }
-        let (data, newest) = size_of(&data, scan)?;
-        let fill = |text: &str| {
-            let text = text.replace("<App>", &capital(name));
-            text.replace("<name>", name).replace("<revision>", revision)
-        };
-        let mut entry = BUILT_IN.leftover.snap.clone();
-        entry.name = fill(&entry.name);
-        entry.what = fill(&entry.what);
-        entry.tool_command = entry.tool_command.as_deref().map(fill);
-        Some(Finding {
-            about: None,
-            path: file.path(),
-            id: id_of(&meta),
-            source: Source::Leftover,
-            verdict: entry.verdict(),
-            clean: Some(entry.clean),
-            entry: Cow::Owned(entry),
-            reason: None,
-            freed: meta.blocks() * 512 + data,
-            files: 1,
-            newest: newest.max(meta.mtime()),
-            shared: 0,
-            size_incomplete: false,
-            outer: None,
-            user_override: false,
-            holds_protected: false,
-            in_use: open.in_use.get(&id_of(&meta)).cloned().unwrap_or_default(),
-        })
+        let data = Inside::of(&data, scan)?;
+        let app = capital(name);
+        let texts = [("<App>", &*app), ("<name>", name), ("<revision>", revision)];
+        let entry = filled(&BUILT_IN.leftover.snap, &texts);
+        let (id, size) = (id_of(&meta), meta.blocks() * 512 + data.disk);
+        let mut found = finding(entry, file.path(), id, size, data.newest.max(meta.mtime()));
+        found.in_use = open.in_use.get(&id).cloned().unwrap_or_default();
+        Some(found)
     });
     old.collect()
 }
@@ -110,31 +96,96 @@ fn is_plain(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(is_fine)
 }
 
-/// Only what could be read is counted. `None` if there is private data in them.
-fn size_of(folders: &HashSet<PathBuf>, scan: &Scan) -> Option<(u64, i64)> {
-    let metas = folders
-        .iter()
-        .filter_map(|path| fs::symlink_metadata(path).ok());
-    let ids: HashSet<FileId> = metas
-        .filter(|meta| meta.is_dir())
-        .map(|m| id_of(&m))
-        .collect();
-    let (mut size, mut newest) = (0, 0);
-    if ids.is_empty() {
-        return Some((size, newest));
+fn filled(entry: &Entry, texts: &[(&str, &str)]) -> Entry {
+    let fill = |text: &str| {
+        let texts = texts.iter();
+        texts.fold(text.to_owned(), |text, (name, value)| {
+            text.replace(name, value)
+        })
+    };
+    let mut entry = entry.clone();
+    entry.name = fill(&entry.name);
+    entry.what = fill(&entry.what);
+    entry.tool_command = entry.tool_command.as_deref().map(fill);
+    entry
+}
+
+fn finding(entry: Entry, path: PathBuf, id: FileId, freed: u64, newest: i64) -> Finding<'static> {
+    Finding {
+        about: None,
+        path,
+        id,
+        source: Source::Leftover,
+        verdict: entry.verdict(),
+        clean: Some(entry.clean),
+        entry: Cow::Owned(entry),
+        reason: None,
+        freed,
+        files: 1,
+        newest,
+        shared: 0,
+        size_incomplete: false,
+        outer: None,
+        user_override: false,
+        holds_protected: false,
+        in_use: BTreeSet::new(),
     }
-    // Parents come first.
-    let mut inside = vec![false; scan.folders.len()];
-    for (i, folder) in scan.folders.iter().enumerate() {
-        let is_top = ids.contains(&folder.id);
-        inside[i] = is_top || folder.parent.is_some_and(|parent| inside[parent as usize]);
-        if inside[i] && folder.sensitive {
-            return None;
+}
+
+struct Inside {
+    /// For each folder of the scan.
+    folders: Vec<bool>,
+    disk: u64,
+    newest: i64,
+}
+
+impl Inside {
+    /// Only what could be read is counted. `None` if there is private data in them.
+    fn of(paths: &HashSet<PathBuf>, scan: &Scan) -> Option<Self> {
+        let metas = paths
+            .iter()
+            .filter_map(|path| fs::symlink_metadata(path).ok());
+        let folders = metas.filter(|meta| meta.is_dir());
+        let ids: HashSet<FileId> = folders.map(|meta| id_of(&meta)).collect();
+        let (mut disk, mut newest) = (0, 0);
+        // Parents come first.
+        let mut folders = vec![false; scan.folders.len()];
+        for (i, folder) in scan.folders.iter().enumerate() {
+            let is_top = ids.contains(&folder.id);
+            folders[i] = is_top || folder.parent.is_some_and(|parent| folders[parent as usize]);
+            if folders[i] && folder.sensitive {
+                return None;
+            }
+            if is_top {
+                disk += folder.totals.disk;
+                newest = newest.max(folder.totals.newest);
+            }
         }
-        if is_top {
-            size += folder.totals.disk;
-            newest = newest.max(folder.totals.newest);
-        }
+        Some(Self {
+            folders,
+            disk,
+            newest,
+        })
     }
-    Some((size, newest))
+
+    /// Without files that have a name anywhere else, except in the store.
+    fn alone_with(&self, store: &Self, scan: &Scan) -> u64 {
+        let (mut more, mut less) = (0, 0);
+        for (_, link) in scan.links() {
+            let names: Vec<_> = scan
+                .folders_of(link)
+                .map(|folder| folder as usize)
+                .collect();
+            // It is in the total of the folder with the first name.
+            less += if self.folders[names[0]] { link.disk } else { 0 };
+            let is_here = names.iter().any(|name| self.folders[*name]);
+            let is_only_here = names
+                .iter()
+                .all(|name| self.folders[*name] || store.folders[*name]);
+            if is_here && is_only_here && link.missing == 0 {
+                more += link.disk;
+            }
+        }
+        (self.disk + more).saturating_sub(less)
+    }
 }

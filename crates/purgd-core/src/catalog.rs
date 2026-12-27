@@ -92,6 +92,7 @@ pub(crate) struct BuiltIn {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Leftovers {
     pub snap: Entry,
+    pub flatpak: Entry,
 }
 
 #[derive(Deserialize)]

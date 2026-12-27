@@ -16,12 +16,12 @@ What purgd does today, what comes next, and the decisions that shape it. Plans c
 - One exact size per item, including space shared through btrfs or XFS copies.
 - purgd's own freedesktop Trash in the home folder, with restore, delete for good, and a log of every action.
 - Cleaning plans, with every item checked again at the moment it moves.
+- What other programs leave behind: old Snap revisions, unused Flatpak runtimes and old kernels, each with the command that removes it.
 - The `purgd` command: `scan`, `explain`, `clean`, `trash`, `history` and `rules`, with `--json`.
 
 ## Next
 
 1. **More locations.** One small change each, in this order:
-   - old Snap revisions, unused Flatpak runtimes and old kernels;
    - hidden space explained: reserved blocks, swap, deleted files still held open, btrfs and Timeshift snapshots;
    - clutter: forgotten installers, AppImages and ISOs in Downloads, empty folders, broken links, exact duplicates, and similar photos last;
    - unused apps (deb, Snap, Flatpak) and what they leave behind;

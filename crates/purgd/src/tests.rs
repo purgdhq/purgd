@@ -706,6 +706,21 @@ fn every_screen_is_spaced_the_same_and_ends_with_one_hint() {
 }
 
 #[test]
+fn tiny_windows_are_no_problem() {
+    let demo = Demo::new();
+    for columns in 0..6 {
+        for words in ["scan", "explain npm", "history", "rules"] {
+            assert!(demo.show(words, Some(columns), &[]).is_done, "{words}");
+        }
+        demo.show("clean", Some(columns), &[Key::Escape]);
+    }
+    demo.plain("clean pip --yes");
+    for columns in 0..6 {
+        demo.show("trash", Some(columns), &[Key::Escape]);
+    }
+}
+
+#[test]
 fn a_plan_that_is_too_long_scrolls_in_the_same_columns() {
     // Only the last one has a long name.
     let rule = |i| {

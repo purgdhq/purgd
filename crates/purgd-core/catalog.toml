@@ -608,7 +608,7 @@ comes-back = true
 name = "Tools from pipx"
 path = "~/.local/share/pipx"
 verdict = "keep"
-what = "Programs you installed with pipx tool install"
+what = "Programs you installed with pipx install"
 if-removed = "Those commands stop working"
 comes-back = true
 
@@ -616,7 +616,7 @@ comes-back = true
 name = "Tools from pipx"
 path = "~/.local/pipx"
 verdict = "keep"
-what = "Programs you installed with pipx tool install"
+what = "Programs you installed with pipx install"
 if-removed = "Those commands stop working"
 comes-back = true
 

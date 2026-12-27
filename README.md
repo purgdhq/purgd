@@ -123,7 +123,7 @@ cargo build --release
 ## Roadmap
 
 - [x] Scanning, explaining and cleaning in the terminal
-- [ ] More locations: old Snap versions, unused Flatpak runtimes, old kernels
+- [x] More locations: old Snap versions, unused Flatpak runtimes, old kernels
 - [ ] First release for testers
 - [ ] System items through a safe, read-only helper
 - [ ] A desktop app

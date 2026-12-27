@@ -206,7 +206,7 @@ impl Screen {
     }
 
     pub fn inner(&self) -> usize {
-        self.width - 4
+        self.width.saturating_sub(4)
     }
 
     pub fn is_wide(&self) -> bool {
@@ -450,7 +450,7 @@ impl Screen {
         let up = "\x1b[A".repeat(mem::replace(&mut self.live, lines.len()));
         let lines = lines
             .iter()
-            .map(|line| self.paint(&clip(line, self.width - 1)) + "\n");
+            .map(|line| self.paint(&clip(line, self.width.saturating_sub(1))) + "\n");
         let text = format!("{up}\r\x1b[J{}", lines.collect::<String>());
         self.write(&text);
     }

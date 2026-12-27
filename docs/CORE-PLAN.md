@@ -17,6 +17,7 @@
 ## 2. Walker: "what is on the disk?"
 - Parallel walk per root, never follows symlinks, counts hardlinks once, sizes sensitive folders without listing them.
 - Streams results out as it goes (folder sizes, large files, project markers) and reports progress events.
+- Don't compare mountinfo device numbers with `stat` ones: on btrfs they differ.
 - **Done when:** totals match the prototype on fixtures and on your disk, in under 10 s and 150 MB.
 
 ## 3. Store: "remember it"
@@ -39,6 +40,7 @@
 - A **plan** object listing exact items, sizes and conditions. `apply` re-checks each item, then moves it.
 - Own Trash implementation: directory handles, no-follow, atomic rename, per-drive Trash folders. Trash list, restore, delete, empty.
 - Every action written to the log; space counted as freed only after the Trash is emptied.
+- "In use" must also check each program's executable and mapped files (`/proc/PID/exe`, `maps`), not only open files. Programs of other users can't be read without the helper, so say "not checked" rather than "not in use".
 - **Done when:** symlink-swap, `..`, other-filesystem, open-file and protected-path tests all refuse.
 
 ## 7. Engine API: "one door in"

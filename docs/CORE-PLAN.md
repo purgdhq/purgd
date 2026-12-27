@@ -34,7 +34,13 @@
 
 ## 5. Assessment: "is it safe?"
 - Turns matches into findings: verdict, risk, reasons, "comes back?", exclusive size.
-- Extras: projects and build output, app leftovers, duplicates, old kernels, hidden-space breakdown.
+- 5a: catalog findings and build output in projects, with exact (non-overlapping) sizes.
+- 5b, one small task each, in this order (from ASSESSMENT.md §5 and RESEARCH.md):
+  - old Snap revisions; unused Flatpak runtimes; old kernels;
+  - hidden space explained: reserved blocks, swap, deleted-but-open files, btrfs/Timeshift snapshots;
+  - clutter: forgotten Downloads (installers, AppImages, ISOs), empty folders, broken links, exact duplicates; similar photos last;
+  - unused apps (deb, snap, flatpak) with their leftovers.
+- Catalog data still to add: AI models (Ollama, Hugging Face, LM Studio), conda envs, Podman user storage, rotated logs (`/var/log/*.gz`).
 - A folder the walker marked sensitive counts as Protected whatever the catalog says (the catalog compares path text; the walker knows identity).
 - **Done when:** findings on fixture trees match the prototype's, item by item.
 
@@ -52,7 +58,7 @@
 - **Done when:** every operation is reachable as a function and as JSON.
 
 ## 8. CLI
-- `scan`, `explain`, `clean` (preview, then confirm; `--yes` covers Safe items only), `trash`, `rules`, `history`; `--json` everywhere.
+- `scan`, `explain`, `clean` (always a preview plan first, then confirm; `--yes` is the one-step "tidy up" and covers Safe items only), `trash`, `rules`, `history`; `--json` everywhere.
 - **Done when:** you can do a full clean from the terminal with no prototype.
 
 ## 9. Schedules

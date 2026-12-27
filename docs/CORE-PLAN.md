@@ -17,6 +17,7 @@
 ## 2. Walker: "what is on the disk?"
 - Parallel walk per root, never follows symlinks, counts hardlinks once, sizes sensitive folders without listing them.
 - Streams results out as it goes (folder sizes, large files, project markers) and reports progress events.
+- Testing "stay on one filesystem": a no-root test walks `/dev` (which has `/dev/pts` and `/dev/shm` mounted inside it); a CI-only test with sudo builds real nested mounts in a temp folder.
 - Don't compare mountinfo device numbers with `stat` ones: on btrfs they differ.
 - **Done when:** totals match the prototype on fixtures and on your disk, in under 10 s and 150 MB.
 

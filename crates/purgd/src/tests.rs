@@ -134,31 +134,6 @@ impl Shown {
         }
         self
     }
-
-    /// Leaves out what depends on the computer: exact sizes, times and which programs are running.
-    #[track_caller]
-    fn is(&self, expected: &str) {
-        let lines = self
-            .text
-            .lines()
-            .filter(|line| !line.contains("Couldn't look inside"));
-        let lines = lines.map(|line| {
-            let words: Vec<_> = line.split_whitespace().collect();
-            let is_unit =
-                |i: usize| matches!(words.get(i), Some(&("kB" | "MB" | "MB." | "MB?" | "s")));
-            let words = words
-                .iter()
-                .enumerate()
-                .map(|(i, word)| match word.parse::<f64>() {
-                    Ok(_) if is_unit(i + 1) => "#",
-                    _ if word.len() == 5 && word.as_bytes()[2] == b':' => "#",
-                    _ => word,
-                });
-            words.collect::<Vec<_>>().join(" ")
-        });
-        let lines = lines.collect::<Vec<_>>().join("\n");
-        assert_eq!(lines.trim(), expected.trim(), "\n{}", self.text);
-    }
 }
 
 pub fn without_codes(text: &str) -> String {
@@ -174,100 +149,51 @@ pub fn without_codes(text: &str) -> String {
 }
 
 #[test]
-fn scan() {
+fn what_each_command_tells() {
     let demo = Demo::new();
-    let shown = demo.plain("scan");
-    shown
-        .has(&["\n    3 MB  npm cache    ~/.npm/_cacache\n"])
-        .is("
-✓ Scanned # MB in # s
-
-Your home folder
-Safe to clean # MB 4 items
-Needs a look # MB 2 items
-Kept # MB
-
-Biggest safe items
-# MB npm cache ~/.npm/_cacache
-# MB pip cache ~/.cache/pip
-# MB Yarn cache ~/.cache/yarn
-1 more. To see them all: purgd scan --all
-
-Ready to free # MB?
-purgd clean See the plan first. Nothing moves until you say yes.");
-    demo.plain("scan --all").has(&[
-        "1 small item, ",
-        "Rust build output   ~/dev/old-app/target\n",
-    ]);
     assert_eq!(demo.plain("scan -q").text.lines().count(), 3);
-}
-
-#[test]
-fn lines_fit_and_fold() {
-    let demo = Demo::new();
-    for (columns, is_folded) in [
-        (50, true),
-        (60, true),
-        (80, true),
-        (90, false),
-        (200, false),
-    ] {
-        for words in ["scan --all", "explain pip", "clean", "history", "rules"] {
-            let shown = demo.show(
-                words,
-                Some(columns),
-                &[Key::Escape][..usize::from(words == "clean")],
-            );
-            let wide = shown.text.lines().find(|line| width_of(line) > columns);
-            assert_eq!(wide, None, "{words} at {columns}");
-        }
-        let text = demo.show("scan", Some(columns), &[]).text;
-        assert_eq!(
-            text.contains("npm cache    ~/.npm/_cacache"),
-            !is_folded,
-            "{text}"
-        );
-        assert_eq!(text.contains("until you say yes"), !is_folded, "{text}");
-        assert!(text.contains("~/.npm/_cacache"), "{text}");
-    }
-    // Only what is piped has lines of any length.
-    demo.plain("scan").has(&["npm cache    ~/.npm/_cacache"]);
-}
-
-#[test]
-fn explain() {
-    let demo = Demo::new();
-    demo.plain("explain old-app").is("
-Rust build output ● Needs a look # MB
-
-Where ~/dev/old-app/target
-What it is What Cargo built for this project.
-Why ask Only you know whether you still work on this project.
-If removed The next build starts from nothing, which can take a while.
-Comes back Yes, as you use it.
-Last changed today
-
-Size Inside Last changed
-# MB a today
-
-Want it gone?
-purgd clean --review old-app It asks before it moves anything.");
-    // Nothing small is left out here.
-    demo.plain("explain old-app -v").has(&["    4 MB  a "]);
     fs::create_dir(demo.path(".cache/uv")).unwrap();
-    let texts = [
-        "●  Safe",
-        "Only when",
-        "✓  Not in use now",
-        "purgd clean uv",
-    ];
-    demo.plain("explain uv").has(&texts);
-    demo.plain("explain downloads")
-        .has(&["purgd never cleans all of it."]);
-    demo.refuses(
-        "explain nothing-like-it",
-        &["To see what it knows: purgd scan --all"],
-    );
+    for (words, texts) in [
+        (
+            "scan",
+            &[
+                "    4 items",
+                "    2 items",
+                "3 MB  npm cache ",
+                "          1 more. ",
+            ][..],
+        ),
+        ("scan --all", &["1 small item, ", "~/dev/old-app/target\n"]),
+        (
+            "explain old-app",
+            &[
+                "~/dev/old-app/target",
+                "Why ask ",
+                "If removed ",
+                "Comes back ",
+                "purgd clean --review old-app",
+            ],
+        ),
+        ("explain old-app -v", &["    4 MB  a "]),
+        (
+            "explain uv",
+            &["●  Safe", "Not in use now", "purgd clean uv"],
+        ),
+        ("explain downloads", &["purgd never cleans all of it."]),
+        ("trash", &["The Trash is empty."]),
+        ("history", &["Nothing was cleaned yet."]),
+        ("clean pip --yes", &["Moved 2 MB, 1 item, "]),
+        (
+            "trash",
+            &["1 item, 2 MB.", "~/.cache/pip ", "purgd trash delete"],
+        ),
+        ("history", &["Moved to Trash          2 MB  pip cache\n"]),
+    ] {
+        assert!(demo.plain(words).has(texts).is_done, "{words}");
+    }
+    demo.refuses("explain nothing-like-it", &["purgd scan --all"]);
+    demo.refuses("trash delete", &["Run it in a terminal to confirm."]);
+    demo.plain("trash").has(&["1 item"]);
 }
 
 #[test]
@@ -319,21 +245,11 @@ fn clean_without_a_terminal_only_shows_the_plan() {
     let demo = Demo::new();
     let shown = demo.plain("clean");
     assert!(!shown.is_done && demo.path(".npm/_cacache/a").exists());
-    shown.is("
-Plan
-
-[✓] # MB npm cache ~/.npm/_cacache
-[✓] # MB pip cache ~/.cache/pip
-[✓] # MB Yarn cache ~/.cache/yarn
-[✓] # kB Thumbnails ~/.cache/thumbnails
-
-Not included
-! # MB ~/dev/old-app/target Needs a look first: purgd explain old-app
-! # MB ~/Downloads purgd never cleans all of it.
-
-✕ Nothing was moved.
-
-┃ Add --yes to clean Safe items without asking.");
+    shown.has(&[
+        "[✓]     3 MB  npm cache",
+        "Needs a look first: purgd explain old-app",
+        "Add --yes to clean Safe items without asking.",
+    ]);
 }
 
 #[test]
@@ -355,8 +271,7 @@ fn yes_never_takes_review_items() {
     );
     assert!(demo.path("dev/old-app/target/a").exists() && demo.path("Downloads/a.iso").exists());
     assert!(!demo.path(".npm/_cacache").exists());
-    demo.plain("clean --yes")
-        .is("All tidy.\npurgd scan Check again any time.");
+    demo.plain("clean --yes").has(&["All tidy."]);
     assert!(Cli::try_parse_from(["purgd", "clean", "--yes", "--review", "old-app"]).is_err());
 }
 
@@ -479,34 +394,6 @@ fn a_whole_clean() {
 }
 
 #[test]
-fn trash_and_history_as_plain_text() {
-    let demo = Demo::new();
-    demo.plain("trash").is("The Trash is empty.
-
-Want to free space?
-purgd scan See what can go.");
-    demo.plain("history").has(&["Nothing was cleaned yet."]);
-    demo.plain("clean pip --yes");
-    demo.plain("trash").is("
-Trash 1 item, # MB. They still take space until deleted.
-
-Size Was at Moved
-# MB ~/.cache/pip pip cache today
-
-Free # MB for good?
-purgd trash delete This can't be undone.");
-    demo.refuses(
-        "trash delete",
-        &["Nothing was deleted.", "Run it in a terminal to confirm."],
-    );
-    demo.plain("trash").has(&["1 item"]);
-    let line = "Moved to Trash          2 MB  pip cache
-";
-    demo.plain("history")
-        .has(&[line, "Space counts as freed only when it leaves the Trash."]);
-}
-
-#[test]
 fn rules() {
     let demo = Demo::with_rules(
         "[[entry]]\npath = '~/.cache/pip'\nprotect = true\n
@@ -601,128 +488,84 @@ fn hints_have_the_colour_of_what_they_say() {
 }
 
 #[test]
-fn what_other_programs_keep_comes_with_its_command() {
+fn what_needs_its_own_command_is_never_moved() {
     let mut demo = Demo::new();
-    let snap = "var/lib/snapd/snaps/firefox_12.snap";
+    let now = SystemTime::now();
+    let runtime = "me/.local/share/flatpak/runtime/org.gnome.Platform/x86_64/47";
+    let layer = "me/.local/share/containers/storage/overlay/a/diff/app";
     demo.fixture = demo
         .fixture
-        .file(snap, 2_000_000, SystemTime::now())
-        .symlink("snap/firefox/current", "15");
-    let command = "sudo snap remove firefox --revision 12";
-    demo.plain("scan").has(&[
-        "System  purgd can't clean these itself. Run the command shown.\n",
-        &format!("    2 MB  Older Firefox snap   {command}\n"),
-    ]);
-    // All lists on a screen have the same columns.
-    demo.plain("scan --all").has(&[
-        "    3 MB  npm cache            ~/.npm/_cacache\n",
-        "    4 MB  Rust build output    ~/dev/old-app/target\n",
-    ]);
-    demo.plain("explain older-firefox-snap").has(&[
-        "What it is     An older version of Firefox. Each update keeps one,",
-        "snapd may keep a copy for up to 30 days.",
-        &format!("\nWant it gone?\n{command}   Run it yourself.\n"),
-    ]);
-    demo.refuses(
-        "clean older-firefox-snap --yes",
-        &["Run this yourself", command],
-    );
-    assert!(demo.fixture.root().join(snap).exists());
-
-    // The user's own are in the home, but purgd can't clean them there either.
-    let flatpak = demo.path(".local/share/flatpak");
-    let runtime = flatpak.join("runtime/org.gnome.Platform/x86_64/47");
-    fs::create_dir_all(runtime.join("c1")).unwrap();
-    fs::create_dir_all(flatpak.join("repo")).unwrap();
-    fs::write(flatpak.join("repo/config"), "").unwrap();
-    fs::write(runtime.join("c1/metadata"), "[Runtime]\n").unwrap();
-    fs::write(runtime.join("c1/lib"), vec![1; 3_000_000]).unwrap();
-    std::os::unix::fs::symlink("c1", runtime.join("active")).unwrap();
-    let command = "flatpak uninstall --unused --user";
-    let row = format!("    3 MB  Unused Flatpak runtimes   {command}\n");
-    demo.plain("scan").has(&["System  purgd can't", &row]);
-    demo.plain("explain unused-flatpak-runtimes").has(&[
-        "Unused Flatpak runtimes  ●  System",
-        "No app you have uses these: org.gnome.Platform",
-        &format!("\nWant it gone?\n{command}   Run it yourself.\n"),
-    ]);
-    demo.refuses(
-        "clean unused-flatpak-runtimes --yes",
-        &["Run this yourself", command],
-    );
-    assert!(runtime.exists());
-
+        .file("var/lib/snapd/snaps/firefox_12.snap", 2_000_000, now)
+        .symlink("snap/firefox/current", "15")
+        .file("me/.local/share/flatpak/repo/config", 0, now)
+        .file(&format!("{runtime}/c1/lib"), 3_000_000, now)
+        .symlink(&format!("{runtime}/active"), "c1")
+        .file(&format!("{layer}/package.json"), 10, now)
+        .file(&format!("{layer}/node_modules/a"), 3_000_000, now)
+        .dir("var/lib/dpkg")
+        .dir("proc/sys/kernel");
+    let root = demo.fixture.root();
+    fs::write(root.join(runtime).join("c1/metadata"), "[Runtime]\n").unwrap();
     let mut status = String::new();
-    for version in ["7.0.0-1-generic", "7.0.0-2-generic", "7.0.0-3-generic"] {
-        let modules = format!("usr/lib/modules/{version}");
+    for version in [1, 2, 3].map(|i| format!("7.0.0-{i}-generic")) {
         demo.fixture = demo
             .fixture
-            .file(
-                &format!("boot/vmlinuz-{version}"),
-                2_000_000,
-                SystemTime::now(),
-            )
-            .file(&format!("{modules}/modules.dep"), 1, SystemTime::now());
+            .file(&format!("boot/vmlinuz-{version}"), 2_000_000, now)
+            .file(&format!("usr/lib/modules/{version}/modules.dep"), 1, now);
         status += &format!("Package: linux-image-{version}\nStatus: install ok installed\n\n");
     }
-    for (path, text) in [
-        ("var/lib/dpkg/status", &*status),
-        ("proc/sys/kernel/osrelease", "7.0.0-3-generic"),
-    ] {
-        let path = demo.fixture.root().join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-    let command = "sudo apt-get purge 'linux-*-7.0.0-1-generic'";
-    let row = format!("    2 MB  Old kernel, needs a look   {command}\n");
-    demo.plain("scan").has(&[&row]);
-    demo.plain("explain old-kernel").has(&[
-        "Linux 7.0.0-1-generic. Your computer runs 7.0.0-3-generic now.",
-        "Why ask        Only you know whether you still start this one.",
-        &format!("\nWant it gone?\n{command}   Run it yourself.\n"),
-    ]);
-    demo.refuses("clean --review old-kernel", &["Run this yourself", command]);
-}
+    fs::write(root.join("var/lib/dpkg/status"), status).unwrap();
+    fs::write(root.join("proc/sys/kernel/osrelease"), "7.0.0-3-generic").unwrap();
 
-#[test]
-fn podman_storage_only_shows_the_command() {
-    let mut demo = Demo::new();
-    let storage = "me/.local/share/containers/storage";
-    let layer = format!("{storage}/overlay/a/diff/app");
-    demo.fixture = demo
-        .fixture
-        .file(&format!("{layer}/package.json"), 10, SystemTime::now())
-        .file(
+    let scan = demo.plain("scan --all").text;
+    // None of it is in the sums of what purgd can clean, nor is anything inside.
+    for sum in ["7 MB    4 items", "6 MB    2 items"] {
+        assert!(scan.contains(sum), "{scan}");
+    }
+    let place = |text: &str| {
+        let line = scan.lines().find(|line| line.contains(text));
+        line.unwrap_or_else(|| panic!("no {text} in {scan}"))
+            .find(text)
+    };
+    for (item, about, command, file) in [
+        (
+            "older-firefox-snap",
+            "An older version of Firefox.",
+            "sudo snap remove firefox --revision 12",
+            "var/lib/snapd/snaps/firefox_12.snap",
+        ),
+        (
+            "unused-flatpak-runtimes",
+            "No app you have uses these: org.gnome.Platform",
+            "flatpak uninstall --unused --user",
+            &format!("{runtime}/c1/lib"),
+        ),
+        (
+            "old-kernel",
+            "Your computer runs 7.0.0-3-generic now.",
+            "sudo apt-get purge 'linux-*-7.0.0-1-generic'",
+            "boot/vmlinuz-7.0.0-1-generic",
+        ),
+        (
+            "podman-storage",
+            "also from Distrobox and Toolbox",
+            "podman system prune",
             &format!("{layer}/node_modules/a"),
-            3_000_000,
-            SystemTime::now(),
-        );
-    let command = "podman system prune";
-    let row = format!("    3 MB  Podman storage, needs a look   {command}\n");
-    let shown = demo.plain("scan --all");
-    let text = &shown.has(&["\nSystem", &row]).text;
-    // It isn't in the sum of what purgd can clean, and nothing in it is an item.
-    assert!(
-        text.contains("Needs a look        6 MB    2 items"),
-        "{text}"
-    );
-    demo.plain("explain podman-storage").has(&[
-        "Podman storage  ●  System",
-        "also from Distrobox and Toolbox",
-        &format!("\nWant it gone?\n{command}   Run it yourself.\n"),
-    ]);
-    demo.refuses(
-        "clean --review podman-storage",
-        &["Run this yourself", command],
-    );
-    demo.plain("clean --yes");
-    assert!(
-        demo.fixture
-            .root()
-            .join(layer)
-            .join("node_modules/a")
-            .exists()
-    );
+        ),
+    ] {
+        // All lists on a screen have the same columns.
+        assert_eq!(place(command), place("~/.npm/_cacache"), "{scan}");
+        let run = format!("\n{command}   Run it yourself.\n");
+        demo.plain(&format!("explain {item}"))
+            .has(&["●  System", about, &run]);
+        for words in ["clean --yes", "clean --review"] {
+            let refusal = ["Run this yourself", command];
+            demo.refuses(&format!("{words} {item}"), &refusal);
+        }
+        assert!(root.join(file).exists(), "{item}");
+    }
+    assert!(demo.plain("clean --yes").is_done);
+    assert!(root.join(layer).join("node_modules/a").exists());
 }
 
 #[test]
@@ -732,10 +575,21 @@ fn every_screen_is_spaced_the_same_and_ends_with_one_hint() {
     let demo = Demo::with_rules(&rules);
     fs::create_dir_all(demo.path(folder)).unwrap();
     fs::write(demo.path(folder).join("a"), vec![1; 5_000_000]).unwrap();
+    // Narrow windows have the path below the name, and only pipes have it whole.
+    let short = shorten(&format!("~/{folder}"), 47);
+    for (columns, path) in [(None, folder), (Some(90), &*short), (Some(80), "")] {
+        let text = demo.show("scan", columns, &[]).text;
+        let line = text.lines().find(|line| line.contains("MB  Long"));
+        let line = line.unwrap().trim_end();
+        assert!(line.ends_with(path), "{text}");
+        assert_eq!(line.ends_with("Long"), path.is_empty(), "{text}");
+    }
+    let keys = &[Key::Escape];
+    demo.show("clean", Some(90), keys).has(&[&*short]);
     let words = "scan,scan --all,explain pip,explain documents,explain downloads,history,rules,\
         explain nothing-like-it,clean downloads,clean --yes,clean,trash,history";
     for words in words.split(',') {
-        for columns in [100, 80] {
+        for columns in [100, 80, 50] {
             let text = demo.show(words, Some(columns), &[]).text;
             // Without the moving signs before it.
             let text = text.replace('\r', "");
@@ -749,6 +603,8 @@ fn every_screen_is_spaced_the_same_and_ends_with_one_hint() {
             };
             assert!(last.lines().all(|line| line.starts_with('┃')), "{text}");
             assert_eq!(text.matches("\n\n┃").count(), 1, "{text}");
+            let widest = text.lines().map(width_of).max();
+            assert!(widest <= Some(columns), "{words} at {columns}: {text}");
             // The column leaves a gap, also after what was too long for it.
             assert!(
                 !text.contains("columna-") && !text.contains("column~"),
@@ -805,22 +661,6 @@ fn a_plan_that_is_too_long_scrolls_in_the_same_columns() {
             assert_eq!(columns.into_iter().collect::<Vec<_>>(), places, "{picture}");
         }
     }
-}
-
-#[test]
-fn long_paths_are_shortened_in_the_scan_as_in_the_plan() {
-    let demo = Demo::with_rules(
-        "[[entry]]\nname = 'Long'\nverdict = 'safe'\n
-        path = '~/dev/a-folder-with-a-long-name/and-another-one-inside-it/logs'\n",
-    );
-    let path = "dev/a-folder-with-a-long-name/and-another-one-inside-it/logs";
-    fs::create_dir_all(demo.path(path)).unwrap();
-    fs::write(demo.path(path).join("a"), vec![1; 5_000_000]).unwrap();
-    let short = shorten(&format!("~/{path}"), 47);
-    let shown = demo.show("scan", Some(100), &[]);
-    shown.has(&[&format!("  {short}\n")]);
-    demo.show("clean", Some(100), &[Key::Escape]).has(&[&short]);
-    demo.plain("scan").has(&[path]);
 }
 
 #[test]

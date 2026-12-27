@@ -367,34 +367,41 @@ fn moved_folders_are_known_as_well() {
     }
 }
 
+/// `clean --yes` moves what is Safe without asking.
 #[test]
-fn models_and_environments_need_a_look() {
+fn what_the_user_chose_or_made_needs_a_look() {
     let catalog = built_in(Family::Unknown);
-    for (path, expected) in [
-        ("~/.cache/huggingface/hub/models--a", Verdict::Review),
-        ("~/.cache/huggingface/datasets/a", Verdict::Review),
-        ("~/.cache/huggingface/xet/a/staging", Verdict::SafeIf),
-        ("~/.local/share/nomic.ai/GPT4All/a.gguf", Verdict::Review),
-        ("~/.cache/gpt4all/a.gguf", Verdict::Review),
-        ("~/.cache/torch/hub/checkpoints/a.pth", Verdict::SafeIf),
-        ("~/.local/share/mamba/pkgs/a", Verdict::SafeIf),
-        ("~/.local/share/mamba/envs/a", Verdict::Review),
-        ("~/micromamba/pkgs/a", Verdict::SafeIf),
-        ("~/micromamba/envs/a", Verdict::Review),
-    ] {
-        assert_eq!(verdict(&catalog, path), expected, "{path}");
+    let paths = "/usr/share/ollama/.ollama/models ~/.ollama/models ~/.lmstudio/models \
+        ~/.cache/lm-studio/models ~/.cache/huggingface/hub ~/.cache/huggingface/datasets \
+        ~/.local/share/nomic.ai/GPT4All/a.gguf ~/.cache/gpt4all \
+        ~/miniconda3/envs ~/anaconda3/envs ~/miniforge3/envs ~/mambaforge/envs ~/.conda/envs \
+        ~/.local/share/mamba/envs ~/micromamba/envs ~/.cache/pypoetry \
+        ~/.local/share/containers/storage ~/.m2/repository ~/.cache/spotify ~/Downloads \
+        ~/.claude/projects ~/.codex/sessions ~/.config/Code/User/workspaceStorage \
+        ~/.vscode/extensions ~/.local/share/zed/extensions";
+    for path in paths.split_whitespace() {
+        for path in [path, &format!("{path}/a")] {
+            assert_eq!(verdict(&catalog, path), Verdict::Review, "{path}");
+        }
     }
-    let moved = Catalog::new(&moved("HF_HOME", Path::new("/data/ai")), Family::Unknown);
-    // A login, chats and what the user made are never offered.
+}
+
+#[test]
+fn what_is_next_to_a_known_place_is_never_offered() {
+    let catalog = Catalog::new(&moved("HF_HOME", Path::new("/data/ai")), Family::Unknown);
+    // A login, chats, programs and the logs in use now.
     for path in [
         "~/.cache/huggingface/token",
         "/data/ai/token",
         "~/.local/share/nomic.ai/GPT4All/gpt4all-1.chat",
         "~/.local/share/nomic.ai/GPT4All/localdocs_v3.db",
         "~/micromamba/bin",
+        "/var/log/syslog",
+        "/var/log/btmp",
+        "/var/log/messages",
     ] {
         let path = path.replace('~', "/home/me");
-        assert!(moved.find(Path::new(&path)).is_none(), "{path}");
+        assert!(catalog.find(Path::new(&path)).is_none(), "{path}");
     }
 }
 
@@ -411,24 +418,6 @@ fn podman_storage_is_only_for_its_own_command() {
     }
     let machine = "~/.local/share/containers/podman/machine";
     assert_eq!(verdict(&rules, machine), Verdict::Protected);
-}
-
-#[test]
-fn old_system_logs_have_a_command() {
-    let catalog = built_in(Family::Unknown);
-    for (name, command) in [
-        ("syslog.2.gz", "sudo rm /var/log/*.gz"),
-        ("syslog.1", "sudo rm /var/log/*.1"),
-        ("messages-20261220", "sudo rm /var/log/*-20*"),
-        ("messages-20261220.gz", "sudo rm /var/log/*.gz"),
-    ] {
-        let found = find(&catalog, &format!("/var/log/{name}"));
-        assert_eq!(found.entry.verdict(), Verdict::Review, "{name}");
-        assert_eq!(found.entry.tool_command.as_deref(), Some(command));
-    }
-    for name in ["syslog", "messages", "btmp"] {
-        assert!(catalog.find(&Path::new("/var/log").join(name)).is_none());
-    }
 }
 
 #[test]

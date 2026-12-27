@@ -13,7 +13,7 @@ These protect users' data. A change that weakens any of them needs an explicit d
 1. **Scanning never changes anything.** No writes, moves, renames, permission changes or deletes during a scan. The only write is purgd's own database.
 2. **Cleaning moves to the Trash**, implemented by purgd itself per the freedesktop Trash spec (no `gio`). Permanent deletion exists only for items already in the Trash, and always asks first.
 3. **Keep and Protected items are never cleaned.** Review items need the user to open and confirm them; `--yes` applies to Safe items only.
-4. **Re-check at the moment of cleaning:** the path still matches the scan, is inside the allowed root, has no symlink anywhere in it, is on the same filesystem, is not a protected location, and no running program has files open in it. Any failed check aborts that item with a plain-language reason.
+4. **Re-check at the moment of cleaning:** the path still matches the scan, is inside the allowed root, has no symlink anywhere in it, is on the same filesystem, is not a protected location, and no program that can be checked has files open in it (programs that can't be checked, such as `systemd --user`, are named in the plan). Any failed check aborts that item with a plain-language reason.
 5. **Never follow symlinks; count hardlinks once; walk each filesystem separately.** Internal system filesystems (`/`, a separate `/home`, btrfs subvolumes) are each scanned as their own root and never double-counted. External, network and container mounts, and virtual filesystems (`/proc`, `/sys`, `/dev`, `/run`), are skipped unless the user opts in per mount.
 6. **Never list the contents of sensitive locations** (`~/.ssh`, `~/.gnupg`, keyrings, browser profiles, password stores). Size only.
 7. **Never execute anything found on disk.** Files are data. No shell interpolation; subprocesses get a fixed argv.
@@ -34,6 +34,7 @@ The CLI and the app must never implement their own cleanup logic; both call core
 ## Code
 
 - Rust stable, edition 2024. `cargo fmt` and `cargo clippy -- -D warnings` must pass.
+- No `unsafe`, except the one isolated module for the FIEMAP ioctl behind a safe function. Any other `unsafe` needs the maintainer's decision.
 - Small, deep modules; no speculative abstraction or config for fixed values.
 - Errors are values with user-facing messages that say what to do next.
 - The catalog is data (one entry per known location), not code paths.

@@ -8,7 +8,7 @@ use super::PlatformError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MountKind {
-    /// An internal local filesystem: the only kind scanned by default.
+    /// `/`, or an internal local filesystem: the only kind scanned by default.
     Root,
     /// Under `/media` or `/run/media`, or on a removable or USB disk other than
     /// the one `/` is on.
@@ -64,75 +64,156 @@ pub fn parse_mounts(text: &[u8]) -> Result<Vec<Mount>, PlatformError> {
 }
 
 /// Turns every `Root` on a removable or USB disk into `External`, wherever it is
-/// mounted. Two exceptions stay `Root`: mounts that share a disk with `/`, so a
-/// system that runs from USB is still scanned, and mounts whose disk can't be
-/// found, such as a zfs pool.
+/// mounted. Mounts that share a disk with `/` stay `Root`, so a system that runs
+/// from USB is still scanned. So do mounts that name no disk, such as zfs pools.
 ///
 /// `sys` and `dev` are folders laid out like `/sys` and `/dev`.
 pub fn mark_removable(mounts: &mut [Mount], sys: &Path, dev: &Path) {
     let (Ok(sys), Ok(dev)) = (sys.canonicalize(), dev.canonicalize()) else {
         return;
     };
-    // By source, not device number: btrfs reports a number no disk has.
-    let disks_of = |mount: &Mount| {
-        let mut disks = BTreeSet::new();
-        if let Some(device) = block_device(&mount.source, &sys, &dev) {
-            add_disks(&device, &mut disks);
-        }
-        disks
+    let finder = DiskFinder {
+        mounts,
+        sys: &sys,
+        dev: &dev,
     };
-    let system_disks: BTreeSet<PathBuf> = mounts
+    let disks: Vec<_> = mounts
         .iter()
-        .filter(|m| m.mount_point == Path::new("/"))
-        .flat_map(disks_of)
+        .map(|mount| finder.disks_of_mount(mount, &mut Vec::new()))
+        .collect();
+    let system_disks: BTreeSet<_> = mounts
+        .iter()
+        .zip(&disks)
+        .filter(|(mount, _)| mount.mount_point == Path::new("/"))
+        .flat_map(|(_, disks)| disks)
         .collect();
 
-    for mount in mounts.iter_mut().filter(|m| m.kind == MountKind::Root) {
-        let disks = disks_of(mount);
-        if disks.is_disjoint(&system_disks) && disks.iter().any(|disk| is_removable(disk, &sys)) {
+    for (mount, disks) in mounts.iter_mut().zip(&disks) {
+        if mount.kind == MountKind::Root
+            && !disks.iter().any(|disk| system_disks.contains(disk))
+            && disks.iter().any(|disk| is_removable(disk, &sys))
+        {
             mount.kind = MountKind::External;
         }
     }
 }
 
-/// The folder in `sys` that describes a mount source such as `/dev/mapper/home`.
-fn block_device(source: &str, sys: &Path, dev: &Path) -> Option<PathBuf> {
-    let node = dev
-        .join(source.strip_prefix("/dev/")?)
-        .canonicalize()
-        .ok()?;
-    // sysfs writes a slash in a device name as `!`.
-    let name = node.strip_prefix(dev).ok()?.to_str()?.replace('/', "!");
-    sys.join("class/block").join(name).canonicalize().ok()
+/// Finds the whole disks that mounts are stored on, as folders in `sys`.
+struct DiskFinder<'a> {
+    mounts: &'a [Mount],
+    sys: &'a Path,
+    dev: &'a Path,
 }
 
-/// Adds the whole disks a device is stored on. LUKS, LVM and RAID devices list
-/// the devices they are built on in `slaves`.
-fn add_disks(device: &Path, disks: &mut BTreeSet<PathBuf>) {
-    let slaves: Vec<PathBuf> = fs::read_dir(device.join("slaves"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|slave| slave.path().canonicalize().ok())
-        .collect();
-    for slave in &slaves {
-        add_disks(slave, disks);
+impl DiskFinder<'_> {
+    /// `above` holds the devices already being looked at, so that disk images
+    /// stored on each other can't go round forever.
+    fn disks_of_mount(&self, mount: &Mount, above: &mut Vec<PathBuf>) -> BTreeSet<PathBuf> {
+        // By source, not device number: btrfs reports a number no disk has.
+        let Some(device) = self.block_device(&mount.source) else {
+            return BTreeSet::new();
+        };
+        let devices = if mount.fs_type == "btrfs" {
+            self.btrfs_devices(device)
+        } else {
+            vec![device]
+        };
+        devices
+            .iter()
+            .flat_map(|device| self.disks_of_device(device, above))
+            .collect()
     }
-    if slaves.is_empty() {
+
+    fn disks_of_device(&self, device: &Path, above: &mut Vec<PathBuf>) -> BTreeSet<PathBuf> {
+        if above.iter().any(|seen| seen == device) {
+            return BTreeSet::new();
+        }
+        above.push(device.to_owned());
+
         // A partition's folder is inside its disk's.
         let is_partition = device.join("partition").exists();
         let disk = device.parent().filter(|_| is_partition).unwrap_or(device);
-        disks.insert(disk.to_owned());
+        // LUKS, LVM and RAID devices list the devices they are built on in `slaves`.
+        let slaves = linked_devices(&device.join("slaves"));
+        let mut disks: BTreeSet<_> = if !slaves.is_empty() {
+            slaves
+                .iter()
+                .flat_map(|slave| self.disks_of_device(slave, above))
+                .collect()
+        } else if let Some(mount) = self.mount_of_disk_image(disk) {
+            self.disks_of_mount(mount, above)
+        } else {
+            BTreeSet::new()
+        };
+        if disks.is_empty() {
+            disks.insert(disk.to_owned());
+        }
+
+        above.pop();
+        disks
+    }
+
+    /// The folder in `sys` that describes a mount source such as `/dev/mapper/home`.
+    fn block_device(&self, source: &str) -> Option<PathBuf> {
+        let node = self.dev.join(source.strip_prefix("/dev/")?);
+        let node = node.canonicalize().ok()?;
+        // sysfs writes a slash in a device name as `!`.
+        let name = node.strip_prefix(self.dev).ok()?.to_str()?;
+        let link = self.sys.join("class/block").join(name.replace('/', "!"));
+        link.canonicalize().ok()
+    }
+
+    /// All devices of the btrfs filesystem that `device` is part of. The mount
+    /// source names only one of them.
+    fn btrfs_devices(&self, device: PathBuf) -> Vec<PathBuf> {
+        fs::read_dir(self.sys.join("fs/btrfs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|filesystem| linked_devices(&filesystem.path().join("devices")))
+            .find(|devices| devices.contains(&device))
+            .unwrap_or_else(|| vec![device])
+    }
+
+    /// The mount that holds the file behind a loop device.
+    fn mount_of_disk_image(&self, disk: &Path) -> Option<&Mount> {
+        let mut file = fs::read(disk.join("loop/backing_file")).ok()?;
+        file.pop_if(|last| *last == b'\n');
+        let file = PathBuf::from(OsString::from_vec(file));
+        // Of mounts stacked on one mount point, `max_by_key` picks the last: the visible one.
+        self.mounts
+            .iter()
+            .filter(|mount| file.starts_with(&mount.mount_point))
+            .max_by_key(|mount| mount.mount_point.as_os_str().len())
     }
 }
 
+/// The devices that the symlinks in a sysfs folder point to.
+fn linked_devices(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|link| link.path().canonicalize().ok())
+        .collect()
+}
+
 fn is_removable(disk: &Path, sys: &Path) -> bool {
-    // USB hard drives often say they are not removable, so look at the path too.
+    let has = |folder: &Path, value: &[u8]| {
+        fs::read(folder.join("removable")).is_ok_and(|text| text.trim_ascii() == value)
+    };
+    // Many USB hard drives say they are not removable, so look at the path too.
     let on_usb = disk.strip_prefix(sys).is_ok_and(|path| {
         path.iter()
             .any(|part| part.as_encoded_bytes().starts_with(b"usb"))
     });
-    on_usb || fs::read(disk.join("removable")).is_ok_and(|text| text.trim_ascii() == b"1")
+    // Thunderbolt and USB4 enclosures are PCI devices. The kernel marks the PCI
+    // device, not the disk, and uses a word instead of a number.
+    let in_enclosure = disk
+        .ancestors()
+        .take_while(|folder| *folder != sys)
+        .any(|folder| has(folder, b"removable"));
+    on_usb || in_enclosure || has(disk, b"1")
 }
 
 /// `id parent major:minor root mount_point options [tag...] - type source super_options`
@@ -195,15 +276,17 @@ fn unescape(field: &[u8]) -> Vec<u8> {
     result
 }
 
-/// The type decides before the place, so an NFS share under `/media` is still
+/// `/` is the system itself, so it is Root even on overlay, as in containers and
+/// live USBs. Otherwise the type decides before the place, so an NFS share under `/media` is still
 /// Network. Unknown types are Virtual: better skipped than scanned by mistake.
 fn classify(mount_point: &Path, fs_type: &str) -> MountKind {
     let under = |folders: &[&str]| folders.iter().any(|f| mount_point.starts_with(f));
     let external = under(&["/media", "/run/media"]);
 
-    if is_network(fs_type) {
+    if mount_point == Path::new("/") {
+        MountKind::Root
+    } else if is_network(fs_type) {
         MountKind::Network
-    // This includes `/` on overlay; revisit if the Fedora/Arch CI containers need it scanned.
     } else if matches!(fs_type, "overlay" | "squashfs")
         || under(&["/var/lib/docker", "/var/lib/containers", "/snap"])
     {

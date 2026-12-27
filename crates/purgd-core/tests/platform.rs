@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -396,59 +397,290 @@ fn system_running_from_a_usb_disk_stays_root() {
     );
 }
 
+/// Kinds of the mounts in `lines` after looking at the fixture's `sys` and `dev`.
+fn kinds(fixture: &Fixture, lines: &[&str]) -> Vec<MountKind> {
+    let mut mounts = parse_mounts(lines.join("\n").as_bytes()).unwrap();
+    let root = fixture.root();
+    mark_removable(&mut mounts, &root.join("sys"), &root.join("dev"));
+    mounts.iter().map(|m| m.kind).collect()
+}
+
+/// Adds a loop device for the disk image `file` to a fake `/sys` and `/dev`.
+fn loop_device(fixture: Fixture, name: &str, file: &str) -> Fixture {
+    let device = format!("sys/devices/virtual/block/{name}");
+    let fixture = fixture
+        .file(&format!("dev/{name}"), 0, SystemTime::now())
+        .dir(&format!("{device}/loop"))
+        .symlink(
+            &format!("sys/class/block/{name}"),
+            format!("../../devices/virtual/block/{name}"),
+        );
+    let device = fixture.root().join(device);
+    fs::write(device.join("removable"), "0\n").unwrap();
+    fs::write(device.join("loop/backing_file"), format!("{file}\n")).unwrap();
+    fixture
+}
+
+#[test]
+fn root_folder_is_root_whatever_its_type() {
+    let mounts = parse_mounts(
+        b"1 0 0:50 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/b\n\
+          2 1 0:51 / /var/lib/x/merged rw - overlay overlay rw\n\
+          3 1 7:0 / /opt/image ro - squashfs /dev/loop0 ro\n",
+    )
+    .unwrap();
+    use MountKind::*;
+    assert_eq!(
+        mounts.iter().map(|m| m.kind).collect::<Vec<_>>(),
+        [Root, Container, Container]
+    );
+}
+
+#[test]
+fn disk_images_belong_to_the_disk_that_holds_them() {
+    use MountKind::*;
+    let mut fixture = Fixture::new();
+    fixture = disk(fixture, "pci0/nvme/nvme0", "nvme0n1", "nvme0n1p2", "0\n");
+    fixture = disk(fixture, "pci0/usb2/2-1/host6", "sdb", "sdb1", "0\n");
+    fixture = loop_device(fixture, "loop0", "/mnt/usb/disk image.img");
+    fixture = loop_device(fixture, "loop1", "/mnt/usb/gone.img (deleted)");
+    fixture = loop_device(fixture, "loop2", "/home/user/disk.img");
+    fixture = loop_device(fixture, "loop3", "/mnt/image/nested.img");
+    fixture = loop_device(fixture, "loop4", "/tmp/disk.img");
+    assert_eq!(
+        kinds(
+            &fixture,
+            &[
+                "1 0 0:1 / / rw - ext4 /dev/nvme0n1p2 rw",
+                "2 0 0:2 / /mnt/usb rw - ext4 /dev/sdb1 rw",
+                "3 0 0:3 / /mnt/image rw - ext4 /dev/loop0 rw",
+                "4 0 0:4 / /mnt/gone rw - ext4 /dev/loop1 rw",
+                "5 0 0:5 / /mnt/internal rw - ext4 /dev/loop2 rw",
+                "6 0 0:6 / /mnt/nested rw - ext4 /dev/loop3 rw",
+                "7 0 0:7 / /tmp rw - tmpfs tmpfs rw",
+                "8 0 0:8 / /mnt/memory rw - ext4 /dev/loop4 rw",
+            ]
+        ),
+        [
+            Root, External, External, External, Root, External, Virtual, Root
+        ]
+    );
+}
+
+#[test]
+fn disk_images_stored_on_each_other_end_and_stay_root() {
+    let mut fixture = Fixture::new();
+    fixture = loop_device(fixture, "loop0", "/mnt/b/a.img");
+    fixture = loop_device(fixture, "loop1", "/mnt/a/b.img");
+    let lines = [
+        "1 0 0:1 / /mnt/a rw - ext4 /dev/loop0 rw",
+        "2 0 0:2 / /mnt/b rw - ext4 /dev/loop1 rw",
+    ];
+    assert_eq!(kinds(&fixture, &lines), [MountKind::Root; 2]);
+}
+
+#[test]
+fn btrfs_uses_all_its_disks() {
+    use MountKind::*;
+    let mut fixture = Fixture::new();
+    fixture = disk(fixture, "pci0/nvme/nvme0", "nvme0n1", "nvme0n1p2", "0\n");
+    fixture = disk(fixture, "pci0/ata1/host1", "sda", "sda1", "0\n");
+    fixture = disk(fixture, "pci0/ata2/host2", "sdb", "sdb1", "0\n");
+    fixture = disk(fixture, "pci0/usb2/2-1/host6", "sdc", "sdc1", "0\n");
+    fixture = fixture.dir("sys/fs/btrfs/features");
+    for (fsid, device) in [("one", "sda1"), ("one", "sdc1"), ("two", "sdb1")] {
+        fixture = fixture.symlink(
+            &format!("sys/fs/btrfs/{fsid}/devices/{device}"),
+            format!("../../../../class/block/{device}"),
+        );
+    }
+    let data = [
+        "2 0 0:2 / /data rw - btrfs /dev/sda1 rw",
+        "3 0 0:3 / /other rw - btrfs /dev/sdb1 rw",
+    ];
+    let nvme = "1 0 0:1 / / rw - ext4 /dev/nvme0n1p2 rw";
+    assert_eq!(
+        kinds(&fixture, &[nvme, data[0], data[1]]),
+        [Root, External, Root]
+    );
+    // The same USB disk is part of the system when `/` is on that filesystem.
+    let system = "1 0 0:2 /@ / rw - btrfs /dev/sda1 rw,subvol=/@";
+    assert_eq!(kinds(&fixture, &[system, data[0]]), [Root, Root]);
+}
+
+#[test]
+fn disks_in_thunderbolt_enclosures_are_external() {
+    use MountKind::*;
+    let mut fixture = Fixture::new();
+    fixture = disk(
+        fixture,
+        "pci0/0:1/0:2/nvme/nvme1",
+        "nvme1n1",
+        "nvme1n1p1",
+        "0\n",
+    );
+    fixture = disk(
+        fixture,
+        "pci0/0:3/nvme/nvme2",
+        "nvme2n1",
+        "nvme2n1p1",
+        "0\n",
+    );
+    let devices = fixture.root().join("sys/devices/pci0");
+    fs::write(devices.join("0:1/removable"), "removable\n").unwrap();
+    fs::write(devices.join("0:3/removable"), "fixed\n").unwrap();
+    let lines = [
+        "1 0 0:1 / /mnt/a rw - ext4 /dev/nvme1n1p1 rw",
+        "2 0 0:2 / /mnt/b rw - ext4 /dev/nvme2n1p1 rw",
+    ];
+    assert_eq!(kinds(&fixture, &lines), [External, Root]);
+}
+
 #[test]
 fn malformed_mount_line_is_an_error() {
     let error = parse_mounts(b"1 0 8:1 / /mnt rw ext4\n").unwrap_err();
     assert!(error.to_string().contains("/mnt rw ext4"), "{error}");
 }
 
+/// Adds a program to a fake proc tree, in the same mount namespace as `self`.
+fn program(fixture: Fixture, pid: &str, name: &str, maps: &str) -> Fixture {
+    let fixture = fixture
+        .dir(&format!("{pid}/fd"))
+        .symlink(&format!("{pid}/ns/mnt"), "mnt:[1]");
+    let dir = fixture.root().join(pid);
+    fs::write(dir.join("comm"), format!("{name}\n")).unwrap();
+    fs::write(dir.join("maps"), maps).unwrap();
+    fixture
+}
+
+fn fake_proc() -> Fixture {
+    Fixture::new().symlink("self/ns/mnt", "mnt:[1]").dir("sys")
+}
+
+fn used_files(open: &OpenFiles) -> Vec<&str> {
+    open.files.keys().map(|p| p.to_str().unwrap()).collect()
+}
+
 #[test]
 fn open_files_from_a_fake_proc() {
-    let now = SystemTime::now();
-    let fixture = Fixture::new()
-        .file("gone (deleted)", 5000, now)
-        .dir("proc/sys")
-        .symlink("proc/10/cwd", "/home/user/project")
-        .symlink("proc/10/fd/0", "/dev/null")
-        .symlink("proc/10/fd/1", "socket:[123]")
-        .symlink("proc/10/fd/2", "/home/user/notes.txt")
-        .symlink("proc/20/cwd", "/home/user/project")
-        .symlink("proc/20/fd/0", "/home/user/notes.txt")
-        .symlink("proc/20/fd/1", "/memfd:buffer (deleted)")
-        .dir("proc/30/fd");
-    let root = fixture.root();
-    let gone = root.join("gone (deleted)");
+    let fixture = program(fake_proc(), "10", "editor", "");
+    let fixture =
+        program(fixture, "20", "my shell", "").file("gone (deleted)", 5000, SystemTime::now());
+    let gone = fixture.root().join("gone (deleted)");
     let fixture = fixture
-        .symlink("proc/10/fd/3", &gone)
-        .symlink("proc/20/fd/3", &gone)
-        .symlink("proc/20/fd/4", &gone);
-    fs::write(root.join("proc/10/comm"), "editor\n").unwrap();
-    fs::write(root.join("proc/20/comm"), "my shell\n").unwrap();
-    // 30 has no comm: it ended while we were looking.
-    let _fixture = fixture.unreadable_dir("proc/40");
+        .symlink("10/cwd", "/home/user/project")
+        .symlink("10/exe", "/usr/bin/editor")
+        .symlink("10/fd/0", "/dev/null")
+        .symlink("10/fd/1", "socket:[123]")
+        .symlink("10/fd/2", "/home/user/notes.txt")
+        .symlink("10/fd/3", &gone)
+        .symlink("20/cwd", "/home/user/project")
+        .symlink("20/fd/0", "/home/user/notes.txt")
+        .symlink("20/fd/1", "/memfd:buffer (deleted)")
+        .symlink("20/fd/3", &gone)
+        .symlink("20/fd/4", &gone)
+        // Has no comm: it ended while we were looking.
+        .symlink("30/ns/mnt", "mnt:[1]")
+        .unreadable_dir("40");
 
-    let open = OpenFiles::read(&root.join("proc")).unwrap();
+    let open = OpenFiles::read(&fixture.root()).unwrap();
     let both = names(&["editor", "my shell"]);
-    assert_eq!((open.read, open.unreadable), (2, 1));
+    assert_eq!(
+        (open.read, open.unreadable, open.other_namespace),
+        (2, 1, 0)
+    );
+    assert_eq!(
+        used_files(&open),
+        [
+            "/dev/null",
+            "/home/user/notes.txt",
+            gone.to_str().unwrap(),
+            "/usr/bin/editor",
+        ]
+    );
     assert_eq!(open.files[Path::new("/home/user/notes.txt")], both);
-    assert_eq!(open.files[Path::new("/dev/null")], names(&["editor"]));
-    assert_eq!(open.files.len(), 3);
+    assert_eq!(open.files[Path::new("/usr/bin/editor")], names(&["editor"]));
     assert_eq!(open.working_folders.len(), 1);
     assert_eq!(open.working_folders[Path::new("/home/user/project")], both);
     assert_eq!(open.deleted.len(), 1);
-    assert_eq!(open.deleted[0].path, root.join("gone"));
-    assert_eq!(open.deleted[0].size, 5000);
+    assert_eq!(open.deleted[0].path, fixture.root().join("gone"));
+    assert_eq!(open.deleted[0].size, Some(5000));
     assert_eq!(open.deleted[0].programs, both);
 }
 
 #[test]
-fn program_with_unreadable_fds_is_counted_but_keeps_its_working_folder() {
-    let fixture = Fixture::new().symlink("10/cwd", "/work").dir("10/fd");
-    fs::write(fixture.root().join("10/comm"), "daemon\n").unwrap();
-    let fixture = fixture.unreadable_dir("10/fd");
+fn mapped_files_are_in_use() {
+    let maps = "\
+55d0-55d1 r--p 00000000 103:02 100                        /home/user/my app/run
+55d1-55d2 r-xp 00001000 103:02 100                        /home/user/my app/run
+55d2-55d3 r--p 00000000 103:02 101                        /home/user/new\\012line
+55d3-55d4 rw-p 00000000 00:00 0                           [heap]
+55d4-55d5 rw-p 00000000 00:00 0
+55d5-55d6 rw-s 00000000 00:01 7                           /memfd:buffer (deleted)
+55d6-55d7 rw-s 00000000 00:01 8                           /SYSV00000000 (deleted)
+55d7-55d8 rw-s 00000000 00:01 9                           /dev/zero (deleted)
+55d8-55d9 r-xp 00000000 103:02 102                        /usr/lib/old.so (deleted)
+55d9-55da rw-p 00000000 00:00 0                           [stack]
+";
+    let fixture = program(fake_proc(), "10", "app", maps);
+    let fixture = program(fixture, "20", "tool", maps);
+    let open = OpenFiles::read(&fixture.root()).unwrap();
+    assert_eq!(
+        used_files(&open),
+        [
+            "/home/user/my app/run",
+            "/home/user/new\nline",
+            "/usr/lib/old.so (deleted)",
+        ]
+    );
+    assert_eq!(open.deleted.len(), 1);
+    assert_eq!(open.deleted[0].path, Path::new("/usr/lib/old.so"));
+    assert_eq!(open.deleted[0].size, None);
+    assert_eq!(open.deleted[0].programs, names(&["app", "tool"]));
+}
+
+#[test]
+fn deleted_file_both_open_and_mapped_is_listed_once() {
+    let fixture = fake_proc().file("gone (deleted)", 10, SystemTime::now());
+    let gone = fixture.root().join("gone (deleted)");
+    let inode = fs::metadata(&gone).unwrap().ino();
+    let maps = format!("1-2 r--p 0 08:01 {inode}   {}\n", gone.display());
+    let fixture = program(fixture, "10", "mapper", &maps);
+    let fixture = program(fixture, "20", "opener", "").symlink("20/fd/3", &gone);
+    let open = OpenFiles::read(&fixture.root()).unwrap();
+    assert_eq!(open.deleted.len(), 1);
+    assert_eq!(open.deleted[0].size, Some(10));
+    assert_eq!(open.deleted[0].programs, names(&["mapper", "opener"]));
+}
+
+#[test]
+fn programs_in_another_mount_namespace_are_only_counted() {
+    let fixture = program(fake_proc(), "10", "host", "").symlink("10/fd/0", "/data/host");
+    let fixture = fixture
+        .symlink("20/ns/mnt", "mnt:[2]")
+        .symlink("20/cwd", "/app")
+        .symlink("20/exe", "/app/server")
+        .symlink("20/fd/0", "/data/container");
+    fs::write(fixture.root().join("20/comm"), "server\n").unwrap();
+    let open = OpenFiles::read(&fixture.root()).unwrap();
+    assert_eq!(
+        (open.read, open.unreadable, open.other_namespace),
+        (1, 0, 1)
+    );
+    assert_eq!(used_files(&open), ["/data/host"]);
+    assert!(open.working_folders.is_empty());
+}
+
+#[test]
+fn program_with_unreadable_fds_is_counted_but_keeps_the_rest() {
+    let maps = "1-2 r-xp 0 08:01 5   /usr/lib/a.so\n";
+    let fixture = program(fake_proc(), "10", "daemon", maps)
+        .symlink("10/cwd", "/work")
+        .unreadable_dir("10/fd");
     let open = OpenFiles::read(&fixture.root()).unwrap();
     assert_eq!((open.read, open.unreadable), (0, 1));
     assert_eq!(open.working_folders[Path::new("/work")], names(&["daemon"]));
+    assert_eq!(used_files(&open), ["/usr/lib/a.so"]);
 }
 
 #[test]
@@ -469,6 +701,9 @@ fn deleted_file_held_open_by_this_test() {
 
     let open = OpenFiles::current().unwrap();
     let held = open.deleted.iter().find(|d| d.path == path).unwrap();
-    assert_eq!(held.size, 5000);
+    assert_eq!(held.size, Some(5000));
     drop(file);
+
+    let own_executable = std::env::current_exe().unwrap();
+    assert!(open.files.contains_key(&own_executable));
 }

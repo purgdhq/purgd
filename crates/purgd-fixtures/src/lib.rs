@@ -15,8 +15,6 @@
 //! Paths are relative to [`Fixture::root`] and missing parent folders are
 //! created. Methods panic on any error, on `..` or absolute paths, and on paths
 //! that go through a symlink, so a fixture can never write outside its temp dir.
-//!
-//! Nested mounts are left out: creating one needs root.
 
 use std::fs::{self, File, Permissions};
 use std::io::{self, Read, Write};
@@ -112,13 +110,18 @@ impl Fixture {
     /// Makes a folder unreadable (mode 000), creating it if needed. Add its
     /// contents first.
     ///
-    /// Root ignores permissions, so this cannot be tested as root.
+    /// Panics if the folder can still be read, as root can, so that a test never
+    /// passes without testing anything.
     pub fn unreadable_dir(mut self, path: &str) -> Self {
         self = self.dir(path);
         let full = self.resolve(path);
         fs::set_permissions(&full, Permissions::from_mode(0o000))
             .unwrap_or_else(|e| panic!("lock {path}: {e}"));
-        self.unreadable.push(full);
+        self.unreadable.push(full.clone());
+        assert!(
+            fs::read_dir(&full).is_err(),
+            "{path} is still readable: run the tests as a normal user, not as root"
+        );
         self
     }
 

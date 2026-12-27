@@ -75,7 +75,6 @@ fn hardlinks_share_one_file() {
     assert_eq!((one.dev(), one.ino()), (two.dev(), two.ino()));
 }
 
-/// Fails as root, which ignores permissions.
 #[test]
 fn unreadable_folder_refuses_to_list() {
     let fixture = Fixture::new()

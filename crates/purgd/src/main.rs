@@ -55,17 +55,19 @@ fn debug_platform() -> Result<(), PlatformError> {
     }
 
     let open = OpenFiles::current()?;
-    println!("\nOpen files:");
+    println!("\nFiles in use:");
     println!("  {} files", open.files.len());
     println!("  {} working folders", open.working_folders.len());
+    let sizes: Vec<u64> = open.deleted.iter().filter_map(|file| file.size).collect();
     println!(
-        "  {} deleted but still open ({} bytes)",
+        "  {} deleted but still in use ({} bytes, plus {} files of unknown size)",
         open.deleted.len(),
-        open.deleted.iter().map(|file| file.size).sum::<u64>()
+        sizes.iter().sum::<u64>(),
+        open.deleted.len() - sizes.len()
     );
     println!(
-        "  {} programs read, {} not readable",
-        open.read, open.unreadable
+        "  {} programs read, {} not readable, {} in another mount namespace",
+        open.read, open.unreadable, open.other_namespace
     );
     Ok(())
 }

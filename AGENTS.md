@@ -54,6 +54,8 @@ The CLI and the app must never implement their own cleanup logic; both call core
 - Plain words: "build output", "moved to Trash". Never "junk", "boost", "optimize".
 - Destructive buttons are red and always confirm with the exact size and path.
 - Back/forward and reload restore the exact view.
+- Short sentences. No "·" separators between pieces of text: use words, commas or layout.
+- Each terminal screen ends with one hint: a green bar with a short label (a question or a plain statement, with the exact number when there is one), then the command and one short sentence. For example "┃ Ready to free 5.6 GB?" then "┃ purgd clean   See the plan first. Nothing moves until you say yes."
 
 ## Git
 

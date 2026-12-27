@@ -131,6 +131,22 @@ nas:/x /mnt/nas nfs defaults 0 0
 }
 
 #[test]
+fn system_mount_points_are_root_without_fstab() {
+    check_mounts(
+        "",
+        "
+8:2 / / ext4 /dev/sda2 rw => Root
+8:1 / /boot/efi vfat /dev/sda1 rw => Root
+8:3 / /home ext4 /dev/sda3 rw => Root
+8:4 / /srv xfs /dev/sda4 rw => Root
+8:5 / /var ext4 /dev/sda5 rw => Root
+8:17 / /home/user/usb ext4 /dev/sdb1 rw => External
+0:70 / /opt nfs4 nas:/opt rw => Network
+",
+    );
+}
+
+#[test]
 fn mounts_from_the_same_source_as_a_root_are_root() {
     check_mounts(
         "",

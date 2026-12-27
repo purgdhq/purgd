@@ -152,14 +152,22 @@ fn startup_mount_points(fstab: &[u8]) -> Vec<PathBuf> {
     lines.collect()
 }
 
-/// The system is `/`, whatever its type, the local disks mounted at startup, and
-/// everything else from the same sources, such as other btrfs subvolumes.
+/// Where systemd can mount parts of the system without listing them in fstab.
+const SYSTEM_MOUNT_POINTS: &str = "/home /var /srv /opt /usr /boot /boot/efi /efi";
+
+/// The system is `/`, whatever its type, the local disks mounted at startup or at
+/// a system mount point, and everything else from the same sources, such as other
+/// btrfs subvolumes.
 fn mark_roots(mounts: &mut [Mount], startup: &[PathBuf]) {
     let is_top = |m: &Mount| m.mount_point == Path::new("/");
+    let is_system = |m: &Mount| {
+        let mut points = SYSTEM_MOUNT_POINTS.split(' ').map(Path::new);
+        startup.contains(&m.mount_point) || points.any(|point| point == m.mount_point)
+    };
     let is_disk = |m: &Mount| m.kind == MountKind::External;
     let sources: Vec<String> = mounts
         .iter()
-        .filter(|m| is_top(m) || is_disk(m) && startup.contains(&m.mount_point))
+        .filter(|m| is_top(m) || is_disk(m) && is_system(m))
         .map(source_disk)
         .collect();
     for mount in mounts {

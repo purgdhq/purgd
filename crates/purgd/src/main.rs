@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
-use purgd_core::assess::{Finding, assess, total};
+use purgd_core::assess::{Finding, assess};
 use purgd_core::catalog::{Catalog, Verdict};
 use purgd_core::platform::{Distro, Home, MountKind, OpenFiles, PlatformError, current_mounts};
 use purgd_core::store::Store;
@@ -158,13 +158,15 @@ fn debug_assess() -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
     let open = OpenFiles::current()?;
     let read = start.elapsed();
-    let mut findings = assess(&scan, &catalog, &open);
+    let assessment = assess(&scan, &catalog, &open);
     println!(
         "\rOpen files: {read:.2?}, assessment: {:.2?}",
         start.elapsed() - read
     );
 
-    findings.sort_by_key(|finding| Reverse(finding.totals.disk));
+    let findings = &assessment.findings;
+    let mut largest: Vec<_> = findings.iter().enumerate().collect();
+    largest.sort_by_key(|(_, finding)| Reverse(finding.freed));
     for verdict in [
         Verdict::Safe,
         Verdict::SafeIf,
@@ -172,20 +174,32 @@ fn debug_assess() -> Result<(), Box<dyn Error>> {
         Verdict::Keep,
         Verdict::Protected,
     ] {
-        let group: Vec<_> = findings.iter().filter(|f| f.verdict == verdict).collect();
-        let bytes = total(&findings, verdict).disk;
+        let group = largest.iter().filter(|(_, f)| f.verdict == verdict);
+        let group: Vec<_> = group.collect();
+        let bytes = assessment.freed(group.iter().map(|(i, _)| *i));
         println!("\n{verdict:?}: {} findings, {bytes} bytes", group.len());
         // An unknown size can be a large one.
-        let shown = |(i, finding): &(usize, &&Finding)| *i < 15 || finding.size_incomplete;
-        for (_, finding) in group.iter().enumerate().filter(shown) {
-            let idle = (scan.finished - finding.totals.newest) / (24 * 60 * 60);
+        let shown = |(place, (_, finding)): &(usize, &&(usize, &Finding))| {
+            *place < 15 || finding.size_incomplete
+        };
+        for (_, (i, finding)) in group.iter().enumerate().filter(shown) {
+            let idle = (scan.finished - finding.newest) / (24 * 60 * 60);
             let (path, name) = (finding.path.display(), &finding.entry.name);
-            println!("  {:>15}  {path}", finding.totals.disk);
+            println!("  {:>15}  {path}", finding.freed);
             if finding.shared > 0 {
-                let (least, _) = finding.freed().into_inner();
+                let others = assessment.shared_with(*i);
+                let name = |other: &Option<usize>| match other {
+                    Some(other) => findings[*other].path.display().to_string(),
+                    None => "other folders".to_owned(),
+                };
+                let mut names: Vec<_> = others.iter().take(3).map(name).collect();
+                if others.len() > 3 {
+                    names.push(format!("{} more", others.len() - 3));
+                }
+                let names = names.join(", ");
                 println!(
-                    "{:19}At least {least} bytes are freed: some files have names elsewhere",
-                    ""
+                    "{:19}{} bytes are shared with {names} and stay",
+                    "", finding.shared
                 );
             }
             if finding.size_incomplete {

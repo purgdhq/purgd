@@ -3,9 +3,9 @@
 //!
 //! Nothing is read from the disk here.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
-use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -51,10 +51,14 @@ pub struct Finding<'a> {
     pub reason: Option<String>,
     /// `None` if it must not be cleaned.
     pub clean: Option<Clean>,
-    /// Without the findings inside it, so that nothing counts twice. Only `newest`
-    /// is about everything.
-    pub totals: Totals,
-    /// How much of `totals.disk` is in files that may have names elsewhere.
+    /// The space that is free again if only this is cleaned, and not the findings
+    /// inside it.
+    pub freed: u64,
+    /// Files that are gone then. Not those that still have names elsewhere.
+    pub files: u64,
+    /// When anything inside was last modified, in seconds since 1970.
+    pub newest: i64,
+    /// Space of files that also have names outside this finding, so it stays.
     pub shared: u64,
     /// Something inside could not be read, so the size is too low.
     pub size_incomplete: bool,
@@ -69,6 +73,16 @@ pub struct Finding<'a> {
     pub in_use: BTreeSet<String>,
 }
 
+pub struct Assessment<'a> {
+    /// Outer ones before those inside them.
+    pub findings: Vec<Finding<'a>>,
+    shared: Shared,
+}
+
+/// Space of files with several names, by the findings that have them. `None` is for
+/// names outside of all findings, or that were not found.
+type Shared = HashMap<Vec<Option<usize>>, u64>;
+
 struct Assessor<'a, 's> {
     scan: &'s Scan,
     catalog: &'a Catalog,
@@ -77,8 +91,7 @@ struct Assessor<'a, 's> {
     findings: Vec<Finding<'a>>,
 }
 
-/// The findings, outer ones before those inside them.
-pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Vec<Finding<'a>> {
+pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Assessment<'a> {
     let projects = scan.projects.iter().map(|p| (p.folder, &*p.markers));
     let mut assessor = Assessor {
         scan,
@@ -98,34 +111,46 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Vec<Fi
     for (i, file) in scan.large_files.iter().enumerate() {
         let totals = Totals {
             disk: file.disk,
-            apparent: file.apparent,
             files: 1,
             newest: file.modified,
+            ..Totals::default()
         };
         let outer = around[file.folder as usize];
         let found = assessor.look_at(About::File(i), totals, outer);
         assessor.add_use(found, open.in_use.get(&file.id), false);
     }
-    assessor.add_shared(&around);
+    let shared = assessor.share(&around);
     assessor.keep_what_is_inside();
-    assessor.findings
+    let findings = assessor.findings;
+    Assessment { findings, shared }
 }
 
-impl Finding<'_> {
-    /// The space that is free again without it, at least and at most. A file with
-    /// names elsewhere stays until those are gone too.
-    pub fn freed(&self) -> RangeInclusive<u64> {
-        self.totals.disk.saturating_sub(self.shared)..=self.totals.disk
+impl Assessment<'_> {
+    /// The space that is free again if exactly these findings are cleaned together. A
+    /// file with several names only counts if all of them are in there.
+    pub fn freed(&self, selection: impl IntoIterator<Item = usize>) -> u64 {
+        let selection: HashSet<_> = selection.into_iter().map(Some).collect();
+        let alone = selection.iter().flatten().map(|i| self.findings[*i].freed);
+        let shared = self.shared.iter();
+        let shared = shared.filter(|(names, _)| names.iter().all(|name| selection.contains(name)));
+        alone.chain(shared.map(|(_, bytes)| *bytes)).sum()
     }
-}
 
-/// What all findings with this verdict take up together.
-pub fn total(findings: &[Finding], verdict: Verdict) -> Totals {
-    let mut total = Totals::default();
-    for finding in findings.iter().filter(|f| f.verdict == verdict) {
-        total.add(finding.totals);
+    /// Where the other names of shared files are, most space first. `None` if that is
+    /// outside of all findings.
+    pub fn shared_with(&self, finding: usize) -> Vec<Option<usize>> {
+        let mut others = HashMap::new();
+        let shared = self.shared.iter();
+        for (names, bytes) in shared.filter(|(names, _)| names.contains(&Some(finding))) {
+            for name in names {
+                *others.entry(*name).or_default() += bytes;
+            }
+        }
+        others.remove(&Some(finding));
+        let mut others: Vec<(_, u64)> = others.into_iter().collect();
+        others.sort_by_key(|(name, bytes)| (Reverse(*bytes), *name));
+        others.into_iter().map(|(name, _)| name).collect()
     }
-    total
 }
 
 impl<'a> Assessor<'a, '_> {
@@ -136,7 +161,9 @@ impl<'a> Assessor<'a, '_> {
             return outer;
         };
         if let Some(outer) = outer {
-            self.findings[outer].totals.remove(totals);
+            let outer = &mut self.findings[outer];
+            outer.freed = outer.freed.saturating_sub(totals.disk);
+            outer.files = outer.files.saturating_sub(totals.files);
         }
         self.findings.push(Finding {
             about,
@@ -146,7 +173,9 @@ impl<'a> Assessor<'a, '_> {
             verdict: entry.verdict(),
             reason: None,
             clean: None,
-            totals,
+            freed: totals.disk,
+            files: totals.files,
+            newest: totals.newest,
             shared: 0,
             size_incomplete: false,
             outer,
@@ -277,30 +306,37 @@ impl<'a> Assessor<'a, '_> {
         }
     }
 
-    /// Finds files that may have a name outside the finding that they count in.
-    fn add_shared(&mut self, around: &[Option<usize>]) {
-        // Folders that hold a finding: a name in there may not be in the outer one.
-        let mut mixed = HashSet::new();
-        for finding in &mut self.findings {
-            let mut above = match finding.about {
-                About::Folder(i) => self.scan.folders[i as usize].parent,
-                About::File(i) => {
-                    let file = &self.scan.large_files[i];
-                    finding.shared = if file.has_other_names { file.disk } else { 0 };
-                    Some(file.folder)
-                }
-            };
-            while let Some(folder) = above.filter(|folder| mixed.insert(*folder)) {
-                above = self.scan.folders[folder as usize].parent;
+    /// Takes files that have names elsewhere out of what each finding frees.
+    fn share(&mut self, around: &[Option<usize>]) -> Shared {
+        let files = self.findings.iter().enumerate();
+        let files = files.filter_map(|(i, found)| match found.about {
+            About::File(file) => Some((self.scan.large_files[file].id, i)),
+            About::Folder(_) => None,
+        });
+        let files: HashMap<_, _> = files.collect();
+        let mut shared = Shared::new();
+        for (id, link) in self.scan.links() {
+            let folders = self.scan.folders_of(link);
+            let mut names: Vec<_> = folders.map(|folder| around[folder as usize]).collect();
+            // A large file that is a finding itself is listed by its first name.
+            names[0] = files.get(&id).copied().or(names[0]);
+            let holder = names[0];
+            names.extend((link.missing > 0).then_some(None));
+            names.sort_unstable();
+            names.dedup();
+            if names.len() == 1 {
+                continue;
             }
-        }
-        for (&(holder, all), bytes) in &self.scan.linked {
-            let finding = around[holder as usize];
-            let is_whole = |all: u32| around[all as usize] == finding && !mixed.contains(&all);
-            if let Some(finding) = finding.filter(|_| !all.is_some_and(is_whole)) {
-                self.findings[finding].shared += bytes;
+            if let Some(holder) = holder.map(|i| &mut self.findings[i]) {
+                holder.freed = holder.freed.saturating_sub(link.disk);
+                holder.files = holder.files.saturating_sub(1);
             }
+            for name in names.iter().flatten() {
+                self.findings[*name].shared += link.disk;
+            }
+            *shared.entry(names).or_default() += link.disk;
         }
+        shared
     }
 
     /// Decides how each finding may be cleaned: not if it must stay, or if something

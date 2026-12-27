@@ -8,13 +8,14 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind};
+use std::num::NonZeroU32;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
-use std::thread;
 use std::time::SystemTime;
+use std::{iter, mem, thread};
 
 use crate::platform::{FileId, Home, Mount, id_of, other_places};
 use sensitive::Sensitive;
@@ -70,8 +71,6 @@ pub struct LargeFile {
     pub folder: u32,
     pub id: FileId,
     pub disk: u64,
-    pub apparent: u64,
-    pub has_other_names: bool,
     pub modified: i64,
 }
 
@@ -107,10 +106,10 @@ pub struct Scan {
     /// Folders where something could not be read, so that the size is too low. For a
     /// sensitive folder this is about everything inside.
     pub incomplete: HashSet<u32>,
-    /// Space taken up by files with several names, which is only free again once all
-    /// are gone. By the folder where they count, and the innermost folder that has all
-    /// their names. `None` if some were not found.
-    pub linked: HashMap<(u32, Option<u32>), u64>,
+    /// Files with several names, by device and inode. Their space is only free again
+    /// once all names are gone. Some systems have millions, so little is kept.
+    pub(crate) links: HashMap<u64, HashMap<u64, Link>>,
+    pub(crate) names: Vec<Name>,
     /// The walk was stopped early, so sizes are too low.
     pub stopped: bool,
 }
@@ -133,20 +132,24 @@ struct State {
     /// Last in, first out, which keeps it short.
     queue: Vec<Job>,
     busy: usize,
-    /// Each file with several names, by device and inode. Some systems have millions
-    /// of these, so little is kept.
-    links: HashMap<u64, HashMap<u64, Link>>,
     totals: Totals,
     done: usize,
 }
 
-struct Link {
-    /// The folder that it counts in.
-    holder: u32,
-    /// The innermost folder that has all names so far.
-    around: Option<u32>,
-    /// Names that were not found yet.
-    missing: u32,
+#[derive(Debug)]
+pub(crate) struct Link {
+    pub disk: u64,
+    /// Names that were not found.
+    pub missing: u32,
+    /// Index in [`Scan::names`] of the name that counts.
+    first: u32,
+}
+
+#[derive(Debug)]
+pub(crate) struct Name {
+    folder: u32,
+    /// The file's next name.
+    next: Option<NonZeroU32>,
 }
 
 struct Walker<'a> {
@@ -180,13 +183,17 @@ impl Scan {
         }
     }
 
-    /// The innermost folder that both are in. Parents have the smaller index.
-    fn common(&self, mut a: Option<u32>, mut b: Option<u32>) -> Option<u32> {
-        while a != b {
-            let larger = if a > b { &mut a } else { &mut b };
-            *larger = self.folders[(*larger)? as usize].parent;
-        }
-        a
+    pub(crate) fn links(&self) -> impl Iterator<Item = (FileId, &Link)> {
+        let links = self.links.iter();
+        links
+            .flat_map(|(device, links)| links.iter().map(|(inode, link)| ((*device, *inode), link)))
+    }
+
+    /// The folder of each name that a file has. It counts in the first.
+    pub(crate) fn folders_of(&self, link: &Link) -> impl Iterator<Item = u32> {
+        let name = |i: u32| &self.names[i as usize];
+        let next = move |last: &&Name| last.next.map(|next| name(next.get()));
+        iter::successors(Some(name(link.first)), next).map(|name| name.folder)
     }
 
     /// Adds every folder's totals to its parent's. Going backwards, a folder is
@@ -211,7 +218,7 @@ impl Totals {
         }
     }
 
-    pub(crate) fn add(&mut self, other: Self) {
+    fn add(&mut self, other: Self) {
         self.disk += other.disk;
         self.apparent += other.apparent;
         self.files += other.files;
@@ -219,7 +226,7 @@ impl Totals {
     }
 
     /// Keeps `newest`. A file can grow between being added and removed.
-    pub(crate) fn remove(&mut self, other: Self) {
+    fn remove(&mut self, other: Self) {
         self.disk = self.disk.saturating_sub(other.disk);
         self.apparent = self.apparent.saturating_sub(other.apparent);
         self.files = self.files.saturating_sub(other.files);
@@ -359,8 +366,6 @@ impl<'a> Walker<'a> {
                 folder: job.folder,
                 id,
                 disk: totals.disk,
-                apparent: totals.apparent,
-                has_other_names: meta.nlink() > 1,
                 modified: totals.newest,
             });
         }
@@ -381,12 +386,6 @@ impl Job {
             folder: 0,
             sensitive,
         }
-    }
-}
-
-impl Link {
-    fn place(&self) -> (u32, Option<u32>) {
-        (self.holder, self.around.filter(|_| self.missing == 0))
     }
 }
 
@@ -445,33 +444,37 @@ impl State {
     /// A file with several names counts once, in the folder with the smallest path,
     /// so that every run gives the same sizes. If a smaller one turns up, it moves.
     fn add_link(&mut self, (device, inode): FileId, folder: u32, totals: Totals, names: u64) {
-        let links = self.links.entry(device).or_default();
-        let is_new = !links.contains_key(&inode);
-        let link = links.entry(inode).or_insert(Link {
-            holder: folder,
-            around: Some(folder),
-            missing: names.try_into().unwrap_or(u32::MAX),
-        });
-        if is_new {
-            self.totals.add(totals);
-            self.scan.folders[folder as usize].totals.add(totals);
-        } else {
-            let linked = self.scan.linked.entry(link.place()).or_default();
-            *linked = linked.saturating_sub(totals.disk);
-        }
-        let newest = &mut self.scan.folders[folder as usize].totals.newest;
+        let scan = &mut self.scan;
+        let newest = &mut scan.folders[folder as usize].totals.newest;
         *newest = totals.newest.max(*newest);
+        let new = u32::try_from(scan.names.len()).expect("fewer than 4 billion names");
+        let links = scan.links.entry(device).or_default();
+        let Some(link) = links.get_mut(&inode) else {
+            let missing = u32::try_from(names - 1).unwrap_or(u32::MAX);
+            let link = Link {
+                disk: totals.disk,
+                missing,
+                first: new,
+            };
+            links.insert(inode, link);
+            scan.names.push(Name { folder, next: None });
+            self.add_totals(folder, totals);
+            return;
+        };
         link.missing = link.missing.saturating_sub(1);
-        link.around = self.scan.common(link.around, Some(folder));
-        let path = |folder| self.scan.path(folder);
-        if folder != link.holder && path(folder) < path(link.holder) {
-            self.scan.folders[folder as usize].totals.add(totals);
-            self.scan.folders[link.holder as usize]
-                .totals
-                .remove(totals);
-            link.holder = folder;
+        let first = link.first as usize;
+        let mut other = folder;
+        let holder = scan.names[first].folder;
+        if folder != holder && scan.path(folder) < scan.path(holder) {
+            scan.folders[folder as usize].totals.add(totals);
+            scan.folders[holder as usize].totals.remove(totals);
+            other = mem::replace(&mut scan.names[first].folder, folder);
         }
-        *self.scan.linked.entry(link.place()).or_default() += totals.disk;
+        let next = mem::replace(&mut scan.names[first].next, NonZeroU32::new(new));
+        scan.names.push(Name {
+            folder: other,
+            next,
+        });
     }
 
     fn add_totals(&mut self, folder: u32, totals: Totals) {

@@ -4,19 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime};
 
-use purgd_core::assess::{About, Finding, Source, assess, total};
+use purgd_core::assess::{About, Assessment, Finding, Source, assess};
 use purgd_core::catalog::{Catalog, Clean, Verdict};
 use purgd_core::platform::{Family, Home, OpenFiles};
 use purgd_core::walker::{LARGE_FILE, Scan, Walk};
 use purgd_fixtures::Fixture;
-
-const VERDICTS: [Verdict; 5] = [
-    Verdict::Safe,
-    Verdict::SafeIf,
-    Verdict::Review,
-    Verdict::Keep,
-    Verdict::Protected,
-];
 
 fn days_ago(days: u64) -> SystemTime {
     SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)
@@ -68,10 +60,8 @@ fn list(scan: &Scan, findings: &[Finding]) -> Vec<(String, Verdict, Source)> {
         About::Folder(folder) => scan.folders[folder as usize].totals.disk,
         About::File(file) => scan.large_files[file].disk,
     });
-    let by_verdict = VERDICTS.map(|verdict| total(findings, verdict).disk);
-    let each: u64 = findings.iter().map(|finding| finding.totals.disk).sum();
+    let each: u64 = findings.iter().map(|finding| finding.freed).sum();
     assert_eq!(each, whole.sum::<u64>());
-    assert_eq!(each, by_verdict.iter().sum::<u64>());
     for finding in findings {
         let stays = matches!(finding.verdict, Verdict::Keep | Verdict::Protected);
         assert_eq!(
@@ -121,12 +111,12 @@ fn known_folders_are_findings_and_unknown_ones_are_not() {
     .symlink("me/.var/app/x/config", "../../../../disk");
     let scan = scan(&fixture);
     let catalog = catalog(&fixture, "");
-    let mut findings = assess(&scan, &catalog, &OpenFiles::default());
+    let Assessment { mut findings, .. } = assess(&scan, &catalog, &OpenFiles::default());
     let moved = findings
         .iter()
         .position(|f| f.path == fixture.root().join("disk/mozilla"));
     let moved = findings.swap_remove(moved.unwrap());
-    assert_eq!((moved.verdict, moved.totals.files), (Verdict::Protected, 1));
+    assert_eq!((moved.verdict, moved.files), (Verdict::Protected, 1));
 
     use {Source::BuiltIn, Verdict::*};
     let found = list(&scan, &findings);
@@ -146,9 +136,9 @@ fn known_folders_are_findings_and_unknown_ones_are_not() {
     let home = fixture.root().join("me");
     let outer = find(&findings, home.join(".claude"));
     let inner = find(&findings, home.join(".claude/projects"));
-    assert_eq!(inner.totals.disk, disk(&inner.path));
-    assert_eq!(outer.totals.disk, disk(&outer.path) - disk(&inner.path));
-    assert_eq!((outer.totals.files, inner.totals.files), (0, 1));
+    assert_eq!(inner.freed, disk(&inner.path));
+    assert_eq!(outer.freed, disk(&outer.path) - disk(&inner.path));
+    assert_eq!((outer.files, inner.files), (0, 1));
     assert_eq!(findings[inner.outer.unwrap()].path, outer.path);
 }
 
@@ -171,7 +161,7 @@ fn build_output_belongs_to_the_innermost_project() {
     .dir("srv/target");
     let scan = scan(&fixture);
     let catalog = catalog(&fixture, &rule("~/kept", "protect = true"));
-    let findings = assess(&scan, &catalog, &OpenFiles::default());
+    let Assessment { findings, .. } = assess(&scan, &catalog, &OpenFiles::default());
     let builds = list(&scan, &findings)
         .into_iter()
         .filter(|f| f.2 == Source::Build);
@@ -204,7 +194,7 @@ fn every_build_folder_in_the_catalog_is_found() {
             let folder = folder.as_str().unwrap();
             let fixture = home_with(&format!("p/{marker} p/{folder}/a").replace("/./", "/"));
             let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
-            let findings = assess(&scan, &catalog, &OpenFiles::default());
+            let Assessment { findings, .. } = assess(&scan, &catalog, &OpenFiles::default());
             assert_eq!(findings.len(), 1, "{marker} {folder}");
             let entry = &build["entry"];
             assert_eq!(
@@ -251,7 +241,7 @@ fn rules_only_count_while_their_conditions_hold() {
         ),
     ];
     let (scan, catalog) = (scan(&fixture), catalog(&fixture, &rules.concat()));
-    let findings = assess(&scan, &catalog, &OpenFiles::default());
+    let Assessment { findings, .. } = assess(&scan, &catalog, &OpenFiles::default());
     use {Source::*, Verdict::*};
     let expected = [
         // The next match counts instead.
@@ -264,7 +254,7 @@ fn rules_only_count_while_their_conditions_hold() {
     let expected = expected.map(|(path, verdict, source)| (path.to_owned(), verdict, source));
     assert_eq!(list(&scan, &findings), expected);
     let iso = find(&findings, fixture.root().join("me/Downloads/disk.iso"));
-    assert!(iso.user_override && iso.totals.disk >= LARGE_FILE);
+    assert!(iso.user_override && iso.freed >= LARGE_FILE);
 }
 
 #[test]
@@ -281,7 +271,7 @@ fn a_folder_with_something_that_stays_is_not_cleaned_as_a_whole() {
         rule("~/.npm/_npx/note", "verdict = 'keep'"),
     ];
     let (scan, catalog) = (scan(&fixture), catalog(&fixture, &rules.concat()));
-    let findings = assess(&scan, &catalog, &OpenFiles::default());
+    let Assessment { findings, .. } = assess(&scan, &catalog, &OpenFiles::default());
     list(&scan, &findings);
     for (path, reason) in [
         ("go/pkg/mod", "me/go/pkg/mod/mine"),
@@ -318,7 +308,7 @@ fn a_program_working_inside_uses_all_findings_around_it() {
     let mut open = OpenFiles::default();
     let programs = BTreeSet::from(["bash".to_owned()]);
     open.in_use.insert(folder.id, programs.clone());
-    let findings = assess(&scan, &catalog, &open);
+    let Assessment { findings, .. } = assess(&scan, &catalog, &open);
     assert_eq!(find(&findings, home.join("go/pkg/mod/a")).in_use, programs);
     assert_eq!(find(&findings, home.join("go/pkg/mod")).in_use, programs);
     assert!(find(&findings, home.join(".cache/pip")).in_use.is_empty());
@@ -334,7 +324,7 @@ fn environments_are_found_anywhere_in_the_home() {
     )
     .file("srv/env/pyvenv.cfg", 1, days_ago(1));
     let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
-    let findings = assess(&scan, &catalog, &OpenFiles::default());
+    let Assessment { findings, .. } = assess(&scan, &catalog, &OpenFiles::default());
     use {Source::*, Verdict::*};
     let expected = [
         (".local/share/pipx", Keep, BuiltIn),
@@ -365,27 +355,45 @@ fn files_with_names_elsewhere_may_not_free_space() {
     fs::hard_link(home.join(".npm/_npx/b"), home.join(".npm/_npx/mine/b")).unwrap();
     let fixture = fixture
         .file("me/Downloads/big.iso", LARGE_FILE, days_ago(1))
-        .hardlink("me/work/big.iso", "me/Downloads/big.iso");
+        .hardlink("me/work/big.iso", "me/Downloads/big.iso")
+        .dir("me/work/empty");
     let rules = rule("~/.npm/_npx/mine", "verdict = 'review'")
         + &rule("~/Downloads/*.iso", "verdict = 'safe'");
     let (scan, catalog) = (scan(&fixture), catalog(&fixture, &rules));
-    let findings = assess(&scan, &catalog, &OpenFiles::default());
-    list(&scan, &findings);
+    let found = assess(&scan, &catalog, &OpenFiles::default());
+    let at = |path: &str| {
+        let mut findings = found.findings.iter();
+        findings.position(|f| f.path == home.join(path)).unwrap()
+    };
     let file = disk(&home.join(".cache/uv/alone"));
-    for (path, shared) in [
-        (".cache/uv", file),
-        // It counts in the cache.
-        (".local/share/uv/tools", 0),
-        ("rust/target", 0),
-        (".cache/pip", file),
-        (".npm/_npx", file),
-        (".npm/_npx/mine", 0),
-        ("Downloads/big.iso", disk(&home.join("Downloads/big.iso"))),
+    let iso = disk(&home.join("Downloads/big.iso"));
+    let folders = |count: u64| count * disk(&home.join("work/empty"));
+    for (path, freed, files, shared) in [
+        (".cache/uv", folders(2) + 2 * file, 2, file),
+        (".local/share/uv/tools", folders(2), 0, file),
+        ("rust/target", folders(2) + file, 1, 0),
+        (".cache/pip", folders(1), 0, file),
+        (".npm/_npx", folders(1), 0, file),
+        (".npm/_npx/mine", folders(1) + file, 1, file),
+        ("Downloads", folders(1), 0, 0),
+        ("Downloads/big.iso", 0, 0, iso),
     ] {
-        let finding = find(&findings, home.join(path));
-        let most = finding.totals.disk;
-        assert_eq!(finding.freed(), most - shared..=most, "{path}");
+        let finding = &found.findings[at(path)];
+        let result = (finding.freed, finding.files, finding.shared);
+        assert_eq!(result, (freed, files, shared), "{path}");
+        assert_eq!(found.freed([at(path)]), freed, "{path}");
     }
+    // Together they free what they share, but only once.
+    let (cache, tools) = (at(".cache/uv"), at(".local/share/uv/tools"));
+    assert_eq!(found.freed([cache, tools, tools]), folders(4) + 3 * file);
+    let npx = [at(".npm/_npx"), at(".npm/_npx/mine")];
+    assert_eq!(found.freed(npx), folders(2) + 2 * file);
+    // The other name is in no finding, or was not found.
+    let all = 0..found.findings.len();
+    let each: u64 = found.findings.iter().map(|finding| finding.freed).sum();
+    assert_eq!(found.freed(all), each + 2 * file);
+    assert_eq!(found.shared_with(cache), [Some(tools)]);
+    assert_eq!(found.shared_with(at(".cache/pip")), [None]);
 }
 
 #[test]
@@ -395,7 +403,7 @@ fn a_size_is_incomplete_if_something_inside_could_not_be_read() {
         .unreadable_dir("me/.ssh/locked")
         .unreadable_dir("me/work");
     let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
-    let findings = assess(&scan, &catalog, &OpenFiles::default());
+    let Assessment { findings, .. } = assess(&scan, &catalog, &OpenFiles::default());
     for (path, is_incomplete) in [
         (".claude/projects", true),
         (".claude", true),

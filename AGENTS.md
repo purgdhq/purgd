@@ -55,5 +55,10 @@ The CLI and the app must never implement their own cleanup logic; both call core
 
 ## Git
 
-- Small commits with clear messages. Never commit secrets or user data.
+- Small commits using [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, lowercase, imperative, no trailing period.
+  - Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`.
+  - Scopes (optional): the crate or area, e.g. `core`, `cli`, `fixtures`, `catalog`, `walker`, `trash`.
+  - Breaking changes: `!` after the type and a `BREAKING CHANGE:` footer.
+  - Example: `feat(walker): count hardlinks once`
+- Never commit secrets or user data.
 - Don't push or open PRs unless asked.

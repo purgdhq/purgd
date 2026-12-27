@@ -26,6 +26,25 @@ jobs:
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
 
+  distros:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: fedora:latest
+            setup: dnf install -y gcc git
+          - image: archlinux:latest
+            setup: pacman -Syu --noconfirm gcc git
+          - image: debian:stable
+            setup: apt-get update && apt-get install -y gcc git curl ca-certificates
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    steps:
+      - run: ${{ matrix.setup }}
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - run: curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+      - run: ~/.cargo/bin/cargo test --workspace
+
   deny:
     runs-on: ubuntu-latest
     steps:

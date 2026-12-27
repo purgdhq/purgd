@@ -8,7 +8,9 @@ use serde_json::json;
 
 use crate::Outcome;
 use crate::scan::look;
-use crate::screen::{Line, Screen, bold, count, dim, green, label, plain, red, size};
+use crate::screen::{
+    Line, NAME, Screen, alarm, bold, count, dim, green, label, next, plain, red, size,
+};
 
 const ABOUT: &str = "\
 What rules can and can't do
@@ -43,24 +45,17 @@ pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
     };
     let head = vec![label("Your rules"), dim(format!("  {shown}  ")), state];
     let list = match rules.is_empty() {
-        true => vec![vec![plain("You have no rules.")]],
+        true => vec![vec![plain("  You have no rules.")]],
         false => rules.iter().map(|rule| row(rule, screen)).collect(),
     };
     let about = ABOUT.lines().map(|line| match line.split_once("  ") {
-        Some(("✓", text)) => vec![green("✓  "), plain(text)],
-        Some((sign, text)) => vec![dim(sign), plain(format!("  {text}"))],
+        Some(("✓", text)) => vec![green("  ✓  "), plain(text)],
+        Some((sign, text)) => vec![dim(format!("  {sign}  ")), plain(text)],
         None => vec![dim(line)],
     });
     screen.show(&[vec![head], list, about.collect()]);
-    screen.print([]);
-    let line = vec![
-        plain("Edit "),
-        green(shown),
-        plain(", then "),
-        green("purgd rules check"),
-    ];
-    let lines = screen.beside(line, 0, dim("  look for mistakes"));
-    lines.into_iter().for_each(|line| screen.print(line));
+    let text = "Look for mistakes after you edit the file.";
+    screen.advise(next("Want to change them?"), "purgd rules check", text);
     Ok(true)
 }
 
@@ -86,8 +81,13 @@ fn row(rule: &Rule, screen: &Screen) -> Line {
         0 => "nothing now".to_owned(),
         _ => format!("{covers}{}, {}", count(items, "item"), size(bytes)),
     };
-    let path = plain(screen.tidy(rule.path.as_ref())).left(34);
-    vec![what.left(11), path, dim(format!("  {when}, {covers}"))]
+    let path = plain(screen.tidy(rule.path.as_ref())).tab(NAME);
+    vec![
+        plain("  "),
+        what.left(10),
+        path,
+        dim(format!("{when}, {covers}")),
+    ]
 }
 
 /// Shows the line with the mistake.
@@ -110,7 +110,8 @@ pub fn mistake(screen: &mut Screen, error: &RulesError, title: &str, command: &s
         lines.push([number, wrong.into(), vec![rest]].concat());
     }
     lines.push(vec![plain(" ".repeat(8)), dim(&error.message)]);
-    lines.push(vec![plain("   "), plain(next)]);
     screen.show(&[lines]);
+    let title = alarm("Fix that line, or move the file away.");
+    screen.advise(title, command, "Run this again after that.");
     Ok(false)
 }

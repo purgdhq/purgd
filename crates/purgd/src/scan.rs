@@ -9,8 +9,8 @@ use serde_json::json;
 
 use crate::Outcome;
 use crate::screen::{
-    Line, Screen, Span, alarm, bar, bold, count, dim, green, label, look_first, next, plain,
-    shorten, size, width_of, yellow,
+    Line, NAME, Screen, Span, alarm, bar, bold, count, dim, green, label, look_first, next, plain,
+    size, yellow,
 };
 
 /// Items below this are only counted.
@@ -120,11 +120,9 @@ pub fn of(report: &Report, group: Group) -> Vec<usize> {
 /// Programs that purgd couldn't check.
 pub fn unchecked(report: &Report) -> Option<Line> {
     let names: Vec<_> = report.unchecked.iter().map(String::as_str).collect();
-    let text = format!(
-        "Couldn't look inside {}; Linux keeps them private.",
-        names.join(", ")
-    );
-    (!names.is_empty()).then(|| vec![dim("·  "), dim(text)])
+    let names = names.join(", ");
+    let text = format!("Couldn't look inside {names}; Linux keeps them private.");
+    (!names.is_empty()).then(|| vec![dim("  ·  "), dim(text)])
 }
 
 pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
@@ -142,10 +140,9 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     let groups = [Group::Safe, Group::Review, Group::System];
     let [safe, review, system] = groups.map(|group| of(&report, group));
     screen.done(format!("Scanned {}", took(&report)));
-    let title = if all {
-        "Safe items"
-    } else {
-        "Biggest safe items"
+    let title = match all {
+        true => "Safe items",
+        false => "Biggest safe items",
     };
     let mut parts = vec![vec![vec![label("Your home folder")]], sums];
     if !screen.is_fancy {
@@ -162,7 +159,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     parts.push(list(vec![label("System"), dim(about)], &system));
     if screen.options.verbose {
         let folders = count(report.unreadable, "folder");
-        let text = format!("·  Couldn't read {folders}, so some sizes are too low.");
+        let text = format!("  ·  Couldn't read {folders}, so some sizes are too low.");
         let unread = (report.unreadable > 0).then(|| vec![dim(text)]);
         parts.push(unchecked(&report).into_iter().chain(unread).collect());
     }
@@ -170,22 +167,16 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
 
     if engine.rules_error().is_some() {
         let text = "Nothing can be cleaned until it's fixed.";
-        screen.advise(
-            alarm("Your rules file has a mistake."),
-            "purgd rules check",
-            text,
-        );
+        let title = alarm("Your rules file has a mistake.");
+        screen.advise(title, "purgd rules check", text);
     } else if !safe.is_empty() {
         let title = format!("Ready to free {}?", size(report.safe.bytes));
         let text = "See the plan first. Nothing moves until you say yes.";
         screen.advise(next(title), "purgd clean", text);
     } else if !review.is_empty() {
         let title = format!("{} needs a look first.", size(report.review.bytes));
-        screen.advise(
-            look_first(title),
-            "purgd explain <item>",
-            "See what it is, then decide.",
-        );
+        let text = "See what it is, then decide.";
+        screen.advise(look_first(title), "purgd explain <item>", text);
     } else {
         all_tidy(screen);
     }
@@ -202,7 +193,7 @@ fn sums(report: &Report, screen: &Screen) -> Vec<Line> {
     let most = report.safe.bytes.max(report.review.bytes);
     let row = |name: Span, sum: Sum| {
         let (style, items) = (name.0, count(sum.items, "item"));
-        let start = [name.left(14), bold(size(sum.bytes)).right(10)];
+        let start = [plain("  "), name.left(14), bold(size(sum.bytes)).right(10)];
         let mut line: Line = start.into_iter().chain([dim(items).right(11)]).collect();
         if has_bars {
             let [full, _] = bar(sum.bytes, most, 8);
@@ -211,7 +202,7 @@ fn sums(report: &Report, screen: &Screen) -> Vec<Line> {
         line
     };
     let amount = |bytes| dim(size(bytes)).right(10);
-    let mut kept = vec![dim("Kept").left(14), amount(report.kept_bytes)];
+    let mut kept = vec![dim("  Kept").left(16), amount(report.kept_bytes)];
     if has_bars {
         kept.push(dim(" ".repeat(15) + "your files, apps, private folders"));
     }
@@ -222,7 +213,7 @@ fn sums(report: &Report, screen: &Screen) -> Vec<Line> {
     ];
     if report.trash_bytes >= SMALL {
         let trash = size(report.trash_bytes);
-        let text = format!("{trash} is in the Trash. To free it: purgd trash");
+        let text = format!("  {trash} is in the Trash. To free it: purgd trash");
         lines.push(vec![dim(text)]);
     }
     lines
@@ -244,19 +235,13 @@ fn list(title: Line, report: &Report, items: &[usize], all: bool, screen: &Scree
     let findings: Vec<_> = items.iter().map(|i| report.items[*i].finding).collect();
     let shown = listed(findings.iter().map(|finding| finding.freed), all);
     let (shown, left) = findings.split_at(shown);
-    let names = shown.iter().map(|finding| width_of(&finding.entry.name));
-    let longest = names.max().unwrap_or(0).min(36) + 3;
     let mut lines = vec![title];
     for finding in shown {
         let entry = &finding.entry;
         let place = entry.tool_command.clone();
-        let place = place.unwrap_or_else(|| match screen.tidy(&finding.path) {
-            // As short as in the plan. Without a window, paths are more useful whole.
-            path if screen.is_fancy && screen.is_wide() => shorten(&path, screen.inner() - 49),
-            path => path,
-        });
+        let place = place.unwrap_or_else(|| screen.short(&finding.path));
         let size = plain(size(finding.freed)).right(8);
-        let line = vec![size, plain("  "), plain(&entry.name).left(longest)];
+        let line = vec![size, plain("  "), plain(&entry.name).tab(NAME)];
         lines.extend(screen.beside(line, 10, dim(place)));
     }
     let more = match all {

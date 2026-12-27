@@ -21,7 +21,7 @@ use purgd_core::engine::{Engine, Failure};
 use purgd_core::platform::{Home, current_mounts};
 use serde_json::json;
 
-use screen::{Line, Screen, bold, dim, green, label, plain, red};
+use screen::{Line, Screen, alarm, bold, dim, green, label, plain, red};
 
 /// Whether it worked. If not, the user was told already.
 type Outcome = Result<bool, Failure>;
@@ -145,31 +145,34 @@ fn fail(failure: &Failure, screen: &mut Screen) {
         let text = format!("{}\n{}", failure.error, failure.next);
         return eprintln!("{}", text.trim_end());
     }
-    let error = vec![red("✕  "), bold(&failure.error)];
-    let next = vec![plain("   "), plain(&failure.next)];
-    screen.show(&[vec![error, next]]);
+    screen.show(&[vec![vec![red("✕  "), bold(&failure.error)]]]);
+    if !failure.next.is_empty() {
+        screen.print([]);
+        screen.print([alarm("┃ "), plain(&failure.next)]);
+    }
 }
 
 /// What a command or option does, below headings.
 const HELP: &str = "\
 First time here
 
-1  purgd scan                see what takes space; changes nothing
-2  purgd explain <item>      what it is, and what happens if it goes
-3  purgd clean               shows the plan, then asks before moving anything
+  1  purgd scan                see what takes space; changes nothing
+  2  purgd explain <item>      what it is, and what happens if it goes
+  3  purgd clean               shows the plan, then asks before moving anything
 
 Commands
-scan                         what takes space, grouped by how safe it is
-explain <item>               details for one item
-clean [item…]                plan, confirm, move to the Trash
-clean --yes                  move all Safe items without asking
-trash                        see, restore or delete what purgd moved
-history                      what was cleaned, and when
-rules                        your own rules: protect folders, set ages
+  scan                         what takes space, grouped by how safe it is
+  explain <item>               details for one item
+  clean [item…]                plan, confirm, move to the Trash
+  clean --yes                  move all Safe items without asking
+  clean --review <item>        also offer an item that needs a look first
+  trash                        see, restore or delete what purgd moved
+  history                      what was cleaned, and when
+  rules                        your own rules: protect folders, set ages
 
 Options
--v, -q                       more detail, or only the result
---json                       for scripts; exact bytes
+  -v, -q                       more detail, or only the result
+  --json                       for scripts; exact bytes
 
 Nothing is deleted without asking. purgd works offline and sends nothing anywhere.";
 
@@ -183,7 +186,7 @@ fn help(screen: &mut Screen) {
     parts.extend(HELP.split("\n\n").enumerate().map(|(i, part)| {
         let name = if i == 1 { green } else { plain };
         let lines = part.lines().map(|line| match line.split_once("   ") {
-            Some((command, text)) => vec![name(command).left(29), dim(text.trim_start())],
+            Some((command, text)) => vec![name(command).left(31), dim(text.trim_start())],
             None if i == 0 => vec![label(line)],
             None => vec![dim(line)],
         });

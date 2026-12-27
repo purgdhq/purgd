@@ -18,6 +18,8 @@ use crate::keys::{Key, Keys};
 const TICK: Duration = Duration::from_millis(85);
 /// Wider than this, lines get hard to follow.
 const WIDEST: usize = 100;
+/// The most that names and paths take with something after them.
+pub const NAME: usize = 36;
 /// Narrower than this, all is plain text.
 const NARROWEST: usize = 60;
 const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
@@ -125,6 +127,12 @@ impl Span {
         Self(self.0, text + &space)
     }
 
+    /// The column that all lists on a screen share. `lay_out` makes it as wide as the
+    /// widest text in it.
+    pub fn tab(self, most: usize) -> Self {
+        Self(self.0, shorten(&self.1, most) + "\t")
+    }
+
     pub fn right(self, width: usize) -> Self {
         let space = " ".repeat(width.saturating_sub(width_of(&self.1)));
         Self(self.0, space + &self.1).left(width)
@@ -180,6 +188,10 @@ impl Screen {
             let text = self.paint(&line);
             self.write(&(text.trim_end().to_owned() + "\n"));
         }
+    }
+
+    pub fn print_all(&mut self, lines: Vec<Line>) {
+        lines.into_iter().for_each(|line| self.print(line));
     }
 
     pub fn json(&mut self, value: &serde_json::Value) {
@@ -254,8 +266,12 @@ impl Screen {
     }
 
     pub fn advise(&mut self, title: Span, command: &str, text: &str) {
-        let lines = self.hint(title, command, text);
-        lines.into_iter().for_each(|line| self.print(line));
+        self.print_all(self.hint(title, command, text));
+    }
+
+    /// The hint where nothing else is left to do.
+    pub fn suggest_scan(&mut self, title: &str) {
+        self.advise(next(title), "purgd scan", "See what can go.");
     }
 
     pub fn warn(&mut self, text: impl Into<String>) {
@@ -275,13 +291,19 @@ impl Screen {
     /// Shows parts with an empty line before each. The first line of the first part is
     /// a heading.
     pub fn show(&mut self, parts: &[Vec<Line>]) {
-        for line in self.lay_out(parts) {
-            self.print(line);
-        }
+        self.print_all(self.lay_out(parts));
     }
 
     pub fn lay_out(&self, parts: &[Vec<Line>]) -> Vec<Line> {
         let start = if self.is_fancy { "  " } else { "" };
+        let mut parts = parts.to_vec();
+        let spans = parts.iter_mut().flatten().flatten();
+        let mut tabs: Vec<_> = spans.filter(|span| span.1.ends_with('\t')).collect();
+        let widest = tabs.iter().map(|span| span.width()).max().unwrap_or(0) + 2;
+        for span in &mut tabs {
+            span.1.pop();
+            **span = span.clone().left(widest);
+        }
         let lines = parts
             .iter()
             .filter(|part| !part.is_empty())
@@ -322,7 +344,7 @@ impl Screen {
         }
     }
 
-    /// Asks with buttons below each other's text. Returns the one that was pressed.
+    /// Asks with buttons, and takes the question away. Returns the one that was pressed.
     pub fn choose(
         &mut self,
         question: &[Span],
@@ -336,7 +358,8 @@ impl Screen {
         let press = |at: &mut usize, key| turn(at, buttons.len(), key).then_some(*at);
         let mut at = first;
         let answer = self.ask(&mut at, &picture, &press);
-        self.keep();
+        self.draw(&[]);
+        self.print([]);
         answer
     }
 
@@ -359,11 +382,6 @@ impl Screen {
             true => vec![line.into_iter().chain(buttons).collect()],
             false => vec![line, buttons.collect()],
         }
-    }
-
-    /// Leaves the last picture where it is.
-    pub fn keep(&mut self) {
-        self.live = 0;
     }
 
     /// Which part of a list to show, if each entry has `tall` lines and what is around
@@ -390,6 +408,17 @@ impl Screen {
             Ok(inside) => format!("~/{}", inside.display()),
             Err(_) => path.display().to_string(),
         }
+    }
+
+    /// A path that goes next to something else. Without a window, paths are more useful
+    /// whole.
+    pub fn short(&self, path: &Path) -> String {
+        let most = match self.is_wide() {
+            true if !self.is_fancy => usize::MAX,
+            true => 47,
+            false => self.inner() - 16,
+        };
+        shorten(&self.tidy(path), most)
     }
 
     pub fn working<T: Send>(
@@ -499,12 +528,28 @@ pub fn shorten(text: &str, width: usize) -> String {
     if width_of(&text) <= width {
         return text;
     }
+    if let Some(path) = shorten_path(&text, width) {
+        return path;
+    }
     let room = width.saturating_sub(1);
     let start = take(text.chars(), room / 2);
     let end = take(text.chars().rev(), room - width_of(&start));
     let end: String = end.chars().rev().collect();
     let dots = if width > 0 { "…" } else { "" };
     format!("{start}{dots}{end}")
+}
+
+/// Leaves out whole folders in the middle. `None` if that isn't enough, or if it is no path.
+fn shorten_path(text: &str, width: usize) -> Option<String> {
+    let is_path = text.starts_with(['~', '/']);
+    let parts: Vec<_> = text.split('/').collect();
+    let paths = (2..parts.len()).rev().map(|kept| {
+        let (start, end) = (&parts[..kept.div_ceil(2)], &parts[parts.len() - kept / 2..]);
+        format!("{}/…/{}", start.join("/"), end.join("/"))
+    });
+    paths
+        .into_iter()
+        .find(|path| is_path && width_of(path) <= width)
 }
 
 fn take(chars: impl Iterator<Item = char>, width: usize) -> String {

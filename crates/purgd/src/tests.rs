@@ -2,6 +2,7 @@
 //! scanned, and purgd's own files and the Trash are in there too.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -308,12 +309,12 @@ Plan
 [✓] # kB Thumbnails ~/.cache/thumbnails
 
 Not included
-! ~/dev/old-app/target Needs a look first: purgd explain old-app
-! ~/Downloads purgd never cleans all of it.
-
+! # MB ~/dev/old-app/target Needs a look first: purgd explain old-app
+! # MB ~/Downloads purgd never cleans all of it.
 
 ✕ Nothing was moved.
-Add --yes to clean Safe items without asking.");
+
+┃ Add --yes to clean Safe items without asking.");
 }
 
 #[test]
@@ -321,7 +322,7 @@ fn yes_never_takes_review_items() {
     let demo = Demo::new();
     // Not even after the user looked at it.
     demo.show("explain old-app", Some(100), &[YES])
-        .has(&["Added. It'll be in the plan"]);
+        .has(&["Added to your next clean.", "Want to see the plan?"]);
     demo.refuses(
         "clean old-app --yes",
         &["Not moved", "purgd explain old-app"],
@@ -330,7 +331,7 @@ fn yes_never_takes_review_items() {
     assert!(
         all.has(&[
             "4 items. Needs a look is never included",
-            "Moved 7 MB to the Trash. Restore any of it with purgd trash.\n"
+            "Moved 7 MB to the Trash\n\nChanged your mind?\npurgd trash   Bring anything back.\n"
         ])
         .is_done
     );
@@ -426,7 +427,10 @@ fn a_whole_clean() {
 #[test]
 fn trash_and_history_as_plain_text() {
     let demo = Demo::new();
-    demo.plain("trash").is("The Trash is empty.");
+    demo.plain("trash").is("The Trash is empty.
+
+Want to free space?
+purgd scan See what can go.");
     demo.plain("history").has(&["Nothing was cleaned yet."]);
     demo.plain("clean pip --yes");
     demo.plain("trash").is("
@@ -457,7 +461,8 @@ fn rules() {
     let shown = demo.plain("rules");
     shown.has(&[
         "~/.config/purgd/rules.toml  ✓ no mistakes",
-        "protect    ~/.cache/pip",
+        "  protect   ~/.cache/pip   never",
+        "  clean     ~/dev/logs     when",
     ]);
     shown.has(&[
         "never cleaned, covers 1 item, 2 MB",
@@ -497,8 +502,9 @@ fn text_on_the_screen() {
     }
     assert_eq!(
         shorten("~/.var/app/org.example/cache", 15),
-        "~/.var/…e/cache"
+        "~/.var/…/cache"
     );
+    assert_eq!(shorten("/a/long-name", 8), "/a/…name");
     assert_eq!(shorten("日本語日本語", 6), "日…語");
     assert_eq!((width_of("日本e\u{301}"), &*shorten("abc", 0)), (5, ""));
     assert_eq!((&*quote("~/a-b"), &*quote("it's")), ("~/a-b", r"'it'\''s'"));
@@ -548,6 +554,11 @@ fn what_other_programs_keep_comes_with_its_command() {
         "System  purgd can't clean these itself. Run the command shown.\n",
         &format!("    2 MB  Older Firefox snap   {command}\n"),
     ]);
+    // All lists on a screen have the same columns.
+    demo.plain("scan --all").has(&[
+        "    3 MB  npm cache            ~/.npm/_cacache\n",
+        "    4 MB  Rust build output    ~/dev/old-app/target\n",
+    ]);
     demo.plain("explain older-firefox-snap").has(&[
         "What it is     An older version of Firefox. Each update keeps one,",
         "snapd may keep a copy for up to 30 days.",
@@ -558,6 +569,73 @@ fn what_other_programs_keep_comes_with_its_command() {
         &["Run this yourself", command],
     );
     assert!(demo.fixture.root().join(snap).exists());
+}
+
+#[test]
+fn every_screen_is_spaced_the_same_and_ends_with_one_hint() {
+    let folder = "a-folder-with-a-name-that-is-much-too-long-for-the-column";
+    let rules = format!("[[entry]]\npath = '~/{folder}'\nverdict = 'safe'\nname = 'Long'\n");
+    let demo = Demo::with_rules(&rules);
+    fs::create_dir_all(demo.path(folder)).unwrap();
+    fs::write(demo.path(folder).join("a"), vec![1; 5_000_000]).unwrap();
+    let words = "scan,scan --all,explain pip,explain documents,explain downloads,history,rules,\
+        explain nothing-like-it,clean downloads,clean --yes,clean,trash,history";
+    for words in words.split(',') {
+        for columns in [100, 80] {
+            let text = demo.show(words, Some(columns), &[]).text;
+            // Without the moving signs before it.
+            let text = text.replace('\r', "");
+            let text = text.rsplit('⠋').next().unwrap();
+            assert!(
+                !text.contains("\n\n\n") && !text.ends_with("\n\n"),
+                "{text}"
+            );
+            let Some((_, last)) = text.rsplit_once("\n\n") else {
+                panic!("no hint after {words}: {text}")
+            };
+            assert!(last.lines().all(|line| line.starts_with('┃')), "{text}");
+            assert_eq!(text.matches("\n\n┃").count(), 1, "{text}");
+            // The column leaves a gap, also after what was too long for it.
+            assert!(
+                !text.contains("columna-") && !text.contains("column~"),
+                "{text}"
+            );
+        }
+    }
+    let trash = demo.show("trash", Some(100), &[]).text;
+    assert!(trash.contains("column   Long"), "{trash}");
+}
+
+#[test]
+fn a_plan_that_is_too_long_scrolls_in_the_same_columns() {
+    // Only the last one has a long name.
+    let rule = |i| {
+        let end = if i == 29 { " with a longer name" } else { "" };
+        format!("[[entry]]\npath = '~/f{i}'\nverdict = 'safe'\nname = 'Item {i}{end}'\n")
+    };
+    let demo = Demo::with_rules(&(10..30).map(rule).collect::<String>());
+    for i in 10..30 {
+        let folder = demo.path(&format!("f{i}"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a"), vec![1; 6_000_000 - i * 100_000]).unwrap();
+    }
+    // Paths that stay are where the names are.
+    for (columns, places) in [(100, vec![18, 47]), (80, vec![18])] {
+        for downs in [0, 12, 23] {
+            let keys = [&vec![Key::Down; downs][..], &[Key::Escape]].concat();
+            let shown = demo.show("clean", Some(columns), &keys).text;
+            let shown = shown.replace('\r', "");
+            // The last picture with a question.
+            let (before, _) = shown.rsplit_once("◉ Move").unwrap();
+            let picture = &before[before.rfind("Plan").unwrap()..];
+            assert!(picture.lines().count() + 3 <= 24, "{picture}");
+            assert!(picture.contains(" of 24, ↑↓ for more"), "{picture}");
+            assert!(picture.contains("› [✓]"), "{picture}");
+            let at = |line: &str| line.chars().position(|c| c == '~');
+            let columns: BTreeSet<_> = picture.lines().filter_map(at).collect();
+            assert_eq!(columns.into_iter().collect::<Vec<_>>(), places, "{picture}");
+        }
+    }
 }
 
 #[test]

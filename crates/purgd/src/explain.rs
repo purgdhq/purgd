@@ -57,15 +57,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
             Some(programs) => yellow(format!("! {programs}")),
             None => green("✓ Not in use now"),
         };
-        about.push(vec![dim("").left(15), state]);
-    }
-    // Outside the home, that is the hint.
-    if let Some(command) = entry
-        .tool_command
-        .as_ref()
-        .filter(|_| group != Group::System)
-    {
-        about.push(fact("Clean it with", command.clone()));
+        about.push(vec![dim("").left(17), state]);
     }
     about.push(fact("Last changed", ago(finding.newest)));
 
@@ -76,30 +68,26 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
     screen.show(&[vec![head], about, shared(&details, screen), inside]);
 
     let short = quote(&report.short(at, &screen.home));
-    match (group, finding.clean) {
-        (Group::Safe, Some(_)) => {
-            let text = "It goes to the Trash, so you can undo it.";
-            let title = next("Want it gone?");
-            screen.advise(title, &format!("purgd clean {short}"), text);
-        }
-        (Group::Review, Some(Clean::Trash)) if item.reviewed => {
-            let text = "It's in the plan, unticked until you tick it.";
-            screen.advise(next("You looked at it."), "purgd clean", text);
-        }
-        (Group::Review, Some(Clean::Trash)) => ask(&found, item, &short, screen)?,
-        (Group::Review, Some(Clean::NeverWhole)) => {
-            let text = "purgd never cleans all of it. Remove what you don't need yourself.";
-            screen.show(&[vec![vec![dim(text)]]]);
-        }
-        (Group::System, Some(_)) => {
+    match (group, finding.clean, &entry.tool_command) {
+        (Group::Safe | Group::Review | Group::System, Some(Clean::Tool), Some(command)) => {
             let title = match finding.verdict {
                 Verdict::Review => look_first("Want it gone?"),
                 _ => next("Want it gone?"),
             };
-            let command = entry.tool_command.as_deref().unwrap_or_default();
             screen.advise(title, command, "Run it yourself.");
         }
-        _ => {}
+        (Group::Safe, Some(_), _) => {
+            let text = "It goes to the Trash, so you can undo it.";
+            let title = next("Want it gone?");
+            screen.advise(title, &format!("purgd clean {short}"), text);
+        }
+        (Group::Review, Some(Clean::Trash), _) if item.reviewed => in_plan(screen),
+        (Group::Review, Some(Clean::Trash), _) => ask(&found, item, &short, screen)?,
+        (Group::Review, Some(Clean::NeverWhole), _) => {
+            let title = look_first("purgd never cleans all of it.");
+            screen.advise(title, "purgd rules", "A rule can offer old files in it.");
+        }
+        _ => screen.suggest_scan("purgd leaves this alone."),
     }
     Ok(true)
 }
@@ -122,9 +110,14 @@ fn ask(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(
         return Ok(());
     }
     found.review(item)?;
-    screen.done("Added. It'll be in the plan next time, still unticked until you tick it.");
-    screen.print([green("purgd clean"), dim("  see the plan")]);
+    screen.done("Added to your next clean.");
+    in_plan(screen);
     Ok(())
+}
+
+fn in_plan(screen: &mut Screen) {
+    let text = "It's in there, unticked until you tick it.";
+    screen.advise(next("Want to see the plan?"), "purgd clean", text);
 }
 
 /// Space that stays because something else uses it too.
@@ -142,7 +135,7 @@ fn shared(details: &Details, screen: &Screen) -> Vec<Line> {
     let (all, freed) = (size(finding.shared), size(finding.freed));
     let text = format!("{all} here is also used by {}.", names.join(" and "));
     let rest = format!("It stays when you clean this, so it isn't counted in {freed}.");
-    vec![fact("Shared", text), vec![dim("").left(15), dim(rest)]]
+    vec![fact("Shared", text), vec![dim("").left(17), dim(rest)]]
 }
 
 fn inside(details: &Details, screen: &Screen) -> Vec<Line> {
@@ -150,10 +143,10 @@ fn inside(details: &Details, screen: &Screen) -> Vec<Line> {
     if inside.is_empty() {
         return Vec::new();
     }
-    let width = screen.inner().saturating_sub(26);
+    let width = screen.inner().saturating_sub(27);
     let row = |size: Span, name: Span, changed: &str| {
-        let (size, name) = (size.right(8), name.left(width));
-        vec![size, plain("  "), name, plain("  "), dim(changed)]
+        let name = name.tab(width);
+        vec![size.right(8), plain("  "), name, dim(changed)]
     };
     let mut lines = vec![row(dim("Size"), dim("Inside"), "Last changed")];
     // Largest first, so what is left out is at the end.
@@ -174,7 +167,7 @@ fn inside(details: &Details, screen: &Screen) -> Vec<Line> {
 }
 
 fn fact(name: &str, text: String) -> Line {
-    vec![dim(name).left(15), plain(text)]
+    vec![plain("  "), dim(name).left(15), plain(text)]
 }
 
 /// Texts in the catalog have no full stop at the end.

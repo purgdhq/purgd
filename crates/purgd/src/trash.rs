@@ -10,7 +10,8 @@ use serde_json::json;
 use crate::Outcome;
 use crate::keys::Key;
 use crate::screen::{
-    Line, Pick, Screen, Span, Style, ago, alarm, bold, count, dim, green, label, plain, red, size,
+    Line, Pick, Screen, Span, Style, ago, alarm, bold, count, dim, green, label, plain, red,
+    shorten, size,
 };
 
 #[derive(Subcommand)]
@@ -63,12 +64,11 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
         None => {
             match all.is_empty() {
                 _ if screen.options.json => screen.json(&json!(all)),
-                true => screen.print([plain("The Trash is empty.")]),
+                true => empty(screen),
                 false => {
                     let pick = Pick::new(vec![false; all.len()], false);
                     screen.show(&table(&all, &pick, screen));
-                    let hint = hint(&all, screen);
-                    hint.into_iter().for_each(|line| screen.print(line));
+                    screen.print_all(hint(&all, screen));
                 }
             }
             Ok(true)
@@ -109,9 +109,14 @@ fn browse(engine: &Engine, screen: &mut Screen, mut all: Vec<Trashed>) -> Outcom
         all = list(engine, screen)?;
     }
     if all.is_empty() {
-        screen.print([plain("The Trash is empty.")]);
+        empty(screen);
     }
     Ok(is_fine)
+}
+
+fn empty(screen: &mut Screen) {
+    screen.print([plain("The Trash is empty.")]);
+    screen.suggest_scan("Want to free space?");
 }
 
 /// `purgd trash delete` only takes what purgd moved.
@@ -131,19 +136,20 @@ fn table(all: &[Trashed], pick: &Pick, screen: &Screen) -> Vec<Vec<Line>> {
     let text = format!("  {items}, {bytes}. They still take space until deleted.");
     let notes = if screen.is_wide() { 26 } else { 2 };
     // Without anybody to scroll, paths are more useful whole.
-    let is_whole = !screen.is_fancy && pick.at.is_none();
-    let paths = all.iter().map(|item| plain(screen.tidy(&item.path)));
-    let places = match is_whole {
-        true => paths.clone().map(|path| path.width()).max().unwrap_or(0),
-        false => screen.inner().saturating_sub(notes + 29),
+    let most = match !screen.is_fancy && pick.at.is_none() {
+        true => usize::MAX,
+        false => screen.inner().saturating_sub(notes + 28),
     };
+    let paths = all.iter().map(|item| screen.tidy(&item.path));
+    let paths = paths.map(|path| plain(shorten(&path, most)));
+    // Of all, so that nothing jumps while scrolling.
+    let widest = paths.clone().map(|path| path.width()).max().unwrap_or(0);
     let row = |start: [Span; 2], [size, path]: [Span; 2], note, moved: &str| {
         let size = [size.right(8), plain("  ")];
-        let path = [path.left(places), plain("  ")];
-        let rest = [dim(note).left(notes - 2), dim(moved)];
-        [start, size, path, rest].concat()
+        let rest = [path.tab(most), dim(note).left(notes - 2), dim(moved)];
+        [&start[..], &size, &rest].concat()
     };
-    let titles = [dim("Size"), dim("Was at")];
+    let titles = [dim("Size"), dim("Was at").left(widest.max(6).min(most))];
     let mut lines = vec![row([plain("  "), plain("  ")], titles, "", "Moved")];
     // In narrow windows the texts around the list take more lines.
     let window = screen.window(pick, if screen.is_wide() { 10 } else { 12 }, 1);

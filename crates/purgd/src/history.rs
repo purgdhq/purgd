@@ -4,7 +4,7 @@ use purgd_core::engine::{Engine, History, Run};
 use serde_json::json;
 
 use crate::Outcome;
-use crate::screen::{Line, Screen, Span, bold, dim, green, label, plain, size, yellow};
+use crate::screen::{Line, Screen, Span, bold, dim, green, label, next, plain, size, yellow};
 
 const BARS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 const MONTHS: &str = "JanFebMarAprMayJunJulAugSepOctNovDec";
@@ -29,15 +29,12 @@ pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
     let note = "Space counts as freed only when it leaves the Trash. Kept on this computer only.";
     let note = vec![dim(note)];
     if runs.is_empty() {
-        let none = vec![plain("Nothing was cleaned yet.")];
-        screen.show(&[vec![head], vec![none], vec![note]]);
+        screen.show(&[vec![head]]);
+        screen.suggest_scan("Nothing was cleaned yet.");
         return Ok(true);
     }
-    let limit = if screen.options.verbose {
-        usize::MAX
-    } else {
-        20
-    };
+    let all = screen.options.verbose;
+    let limit = if all { usize::MAX } else { 20 };
     let mut titles = columns(dim("When"), dim("What"), dim("Size"));
     titles.push(dim("  Items"));
     let mut rows = vec![titles];
@@ -46,10 +43,12 @@ pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
     if runs.len() > limit {
         let more = runs.len() - limit;
         rows.push(vec![dim(format!(
-            "{more} older. To see them all: purgd history -v"
+            "  {more} older. To see them all: purgd history -v"
         ))]);
     }
     screen.show(&[vec![head], chart(&history), rows, vec![note]]);
+    let text = "Restore what is still in the Trash.";
+    screen.advise(next("Want something back?"), "purgd trash", text);
     Ok(true)
 }
 
@@ -63,7 +62,7 @@ fn chart(history: &History) -> Vec<Line> {
             let level = level.saturating_sub(below).min(8) as usize;
             dim(BARS[level].repeat(3) + " ")
         });
-        let mut bars: Line = bars.collect();
+        let mut bars: Line = [plain("  ")].into_iter().chain(bars).collect();
         if let Some(now) = bars.last_mut() {
             *now = green(&*now.1);
         }
@@ -75,7 +74,7 @@ fn chart(history: &History) -> Vec<Line> {
 }
 
 fn columns(when: Span, what: Span, size: Span) -> Line {
-    vec![when.left(15), what.left(20), size.right(8)]
+    vec![plain("  "), when.left(15), what.left(20), size.right(8)]
 }
 
 pub fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
@@ -115,7 +114,7 @@ pub fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
         String::new()
     };
     let line = columns(dim(when), what, bold(bytes));
-    screen.beside(line, 13, plain(format!("  {names}")))
+    screen.beside(line, 15, plain(format!("  {names}")))
 }
 
 /// `Aug` for `2026-08`.

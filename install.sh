@@ -34,14 +34,15 @@ fail() { # what went wrong, what to do
     exit 1
 }
 
-pid=''
+running=''
 
 # Ctrl+C and other signals: nothing keeps running, and the terminal is as before.
 stop() { # exit code
     trap '' INT TERM HUP
-    if [ -n "$pid" ]; then
-        kill "$pid" 2>/dev/null || :
-        wait "$pid" 2>/dev/null || :
+    # `$!` is there as soon as the job is. One that is only just starting can miss a signal.
+    if [ -n "$running" ] && [ -n "${!:-}" ]; then
+        while kill "$!" 2>/dev/null; do sleep 0.05; done
+        wait "$!" 2>/dev/null || :
     fi
     [ "$fancy" = 0 ] || printf '\r\033[K\033[?25h'
     [ "$1" != 130 ] || printf "${red}✕${off}  Stopped. Nothing was installed.\n"
@@ -52,6 +53,7 @@ stop() { # exit code
 during() { # label, command...
     label=$1
     shift
+    running=1
     "$@" &
     pid=$!
     if [ "$fancy" = 1 ]; then
@@ -67,7 +69,7 @@ during() { # label, command...
     fi
     code=0
     wait "$pid" || code=$?
-    pid=''
+    running=''
     return "$code"
 }
 

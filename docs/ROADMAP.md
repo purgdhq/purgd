@@ -18,13 +18,14 @@ What purgd does today, what comes next, and the decisions that shape it. Plans c
 - Cleaning plans, with every item checked again at the moment it moves.
 - What other programs leave behind: old Snap revisions, unused Flatpak runtimes and old kernels, each with the command that removes it.
 - The first releases, 0.1, for testers, to learn from machines other than the maintainer's.
-- Old installers, disk images and unused AppImages in Downloads, which always need a look.
+- Old installers, disk images and unused AppImages in Downloads, which always need a look. A `.deb` that is installed or has a newer one next to it is found at once.
 - Downloads that you also have in Documents, Pictures or Videos, or twice in Downloads. Every byte is compared before one moves.
 - The `purgd` command: `scan`, `explain`, `clean`, `trash`, `history` and `rules`, with `--json`.
 
 ## Next
 
 1. **More locations.** One small change each, in this order:
+   - installers that are no longer needed, without waiting 30 days, as for `.deb` now. First Fedora: read the header of the `.rpm` and `rpmdb.sqlite`, proven in a Fedora container in CI. Then Flatpak: whether this app is installed;
    - clutter: exact duplicates elsewhere, and similar photos last;
    - **`purgd remove <app>`:** an app and everything tied to it (cache, settings, data, menu entries, login items), each item explained. The app itself goes through its package tool with the exact command shown, and leftovers go to the Trash. Settings and data need a look first. The same work finds what already-removed apps left behind.
 2. **Schedules.** `purgd schedule weekly` installs a systemd user timer that cleans only Safe items chosen by rules, logs it and sends a notification.

@@ -6,6 +6,7 @@ use std::os::unix::fs::{MetadataExt, symlink};
 use common::walk;
 use purgd_core::assess::Finding;
 use purgd_core::catalog::{Catalog, Verdict};
+use purgd_core::dpkg::Status;
 use purgd_core::leftovers::{Places, old_kernels};
 use purgd_core::platform::{Family, Home};
 use purgd_fixtures::Fixture;
@@ -71,7 +72,7 @@ fn find_with(fixture: &Fixture, rules: &str) -> Vec<Finding<'static>> {
         homes: &homes,
         mounts: &[],
     };
-    old_kernels(&places, &scan, &catalog)
+    old_kernels(&places, &scan, &catalog, &Status::read(places.root))
 }
 
 /// The versions that are offered, oldest first.

@@ -1,5 +1,6 @@
-//! Downloads that are in Documents, Pictures or Videos too, or twice in Downloads. A scan only reads parts of them, which
-//! is enough to ask. Nothing is called the same before every byte was compared.
+//! Downloads that are in Documents, Pictures or Videos too, or twice in Downloads. A scan only
+//! reads parts of them, which is enough to ask. Nothing is called the same before every byte was
+//! compared.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, Metadata};
@@ -10,12 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 
-use super::{Download, is_synced, is_unfinished};
+use super::{Download, Search, is_synced, is_unfinished};
 use crate::assess::{About, Finding};
 use crate::catalog::Catalog;
 use crate::clean::shares_all;
 use crate::failure::Failure;
-use crate::platform::{FileId, OpenFiles, id_of};
+use crate::platform::{FileId, id_of};
 use crate::walker::Scan;
 
 /// Smaller ones aren't worth a question.
@@ -33,14 +34,18 @@ pub(super) struct Copies {
 }
 
 pub(super) fn find(
+    search: &Search,
     downloads: &[Download],
     outer: &Finding,
     findings: &[Finding],
-    scan: &Scan,
-    catalog: &Catalog,
-    open: &OpenFiles,
-    stop: &AtomicBool,
 ) -> Copies {
+    let Search {
+        scan,
+        catalog,
+        open,
+        stop,
+        ..
+    } = *search;
     let mut copies = Copies::default();
     let mut by_size: BTreeMap<u64, Vec<&Download>> = BTreeMap::new();
     for download in downloads {

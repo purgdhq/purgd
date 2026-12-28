@@ -4,9 +4,9 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
@@ -599,7 +599,7 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
         "Exact copy",
         "~/Videos/holiday.mp4, every byte compared",
         "The other one stays.",
-        "Only you know whether you need it in both places.",
+        "Only you know whether you need both.",
     ]);
     let (json, _) = demo.json("explain film.mp4");
     let other = demo.path("Videos/holiday.mp4").display().to_string();
@@ -639,6 +639,46 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
         .has(&["Couldn't check 1 download for copies. To list them: --json"]);
     let (json, _) = demo.json("scan");
     assert_eq!(json["not_compared"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn an_installer_says_why_it_does_not_wait() {
+    let program = Path::new("/usr/bin/dpkg-deb");
+    if !program.exists() {
+        eprintln!("skipped: no dpkg-deb");
+        return;
+    }
+    let demo = Demo::new();
+    let root = demo.fixture.root();
+    let build = root.join("build");
+    for folder in [
+        &build.join("DEBIAN"),
+        &root.join("usr/bin"),
+        &root.join("var/lib/dpkg"),
+    ] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    symlink(program, root.join("usr/bin/dpkg-deb")).unwrap();
+    let fields = "Package: app\nArchitecture: all\nMaintainer: x\nDescription: x\n";
+    fs::write(
+        build.join("DEBIAN/control"),
+        format!("{fields}Version: 0.18.0\n"),
+    )
+    .unwrap();
+    let status = format!("{fields}Status: install ok installed\nVersion: 0.19.0\n");
+    fs::write(root.join("var/lib/dpkg/status"), status).unwrap();
+    let mut command = Command::new(program);
+    command.args(["--root-owner-group", "--build"]).arg(build);
+    command
+        .arg(demo.path("Downloads/app.deb"))
+        .stdout(Stdio::null());
+    assert!(command.status().unwrap().success());
+    let explain = demo.plain("explain app.deb");
+    explain.has(&["Old installer", "Why ask        0.19.0 is installed.\n"]);
+    demo.refuses("clean --yes app.deb", &["Needs a look first"]);
+    demo.show("clean --review app.deb", Some(100), &[YES])
+        .has(&["1 item, to the Trash"]);
+    assert!(!demo.path("Downloads/app.deb").exists());
 }
 
 #[test]

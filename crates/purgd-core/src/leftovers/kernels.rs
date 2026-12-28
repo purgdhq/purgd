@@ -8,22 +8,19 @@ use std::path::Path;
 use super::{Inside, Places, filled, finding, is_plain};
 use crate::assess::Finding;
 use crate::catalog::{BUILT_IN, Catalog};
+use crate::dpkg::{Installed, Status};
 use crate::platform::id_of;
 use crate::walker::Scan;
 
-/// Fields of an installed package.
-struct Package<'a> {
-    name: &'a str,
-    is_held: bool,
-    needs: Vec<&'a str>,
-}
-
 /// Never the running kernel or the two newest, so that there is always one to fall back on.
-pub fn old_kernels(places: &Places, scan: &Scan, catalog: &Catalog) -> Vec<Finding<'static>> {
+pub fn old_kernels(
+    places: &Places,
+    scan: &Scan,
+    catalog: &Catalog,
+    dpkg: &Status,
+) -> Vec<Finding<'static>> {
     let read = |path| fs::read(places.root.join(path)).unwrap_or_default();
-    let packages = read("var/lib/dpkg/status");
-    let packages = String::from_utf8_lossy(&packages);
-    let packages: Vec<_> = packages.split("\n\n").filter_map(Package::read).collect();
+    let packages: Vec<_> = dpkg.installed().collect();
     let running = read("proc/sys/kernel/osrelease");
     let running = String::from_utf8_lossy(&running);
     let running = running.trim();
@@ -51,7 +48,7 @@ pub fn old_kernels(places: &Places, scan: &Scan, catalog: &Catalog) -> Vec<Findi
 }
 
 /// Whether the computer can start with it.
-fn is_complete(version: &str, root: &Path, packages: &[Package]) -> bool {
+fn is_complete(version: &str, root: &Path, packages: &[Installed]) -> bool {
     let end = format!("-{version}");
     let is_file = |path: String| {
         let meta = fs::symlink_metadata(root.join(path));
@@ -63,7 +60,9 @@ fn is_complete(version: &str, root: &Path, packages: &[Package]) -> bool {
         && !is_test(version)
         && is_file(format!("boot/vmlinuz-{version}"))
         && is_file(format!("usr/lib/modules/{version}/modules.dep"))
-        && packages.iter().any(|package| is_image(package.name))
+        && packages
+            .iter()
+            .any(|package| is_image(package.package.name))
 }
 
 /// Whether it is a release candidate, like `7.0-rc7-amd64` or `7.0.0-1rc7-generic`.
@@ -76,13 +75,15 @@ fn is_test(version: &str) -> bool {
 
 /// Whether the user holds it, or it is the newest of a kind. Then removing it also removes the
 /// package that brings updates of that kind.
-fn has_to_stay(version: &str, packages: &[Package]) -> bool {
+fn has_to_stay(version: &str, packages: &[Installed]) -> bool {
     let end = format!("-{version}");
     let is_part = |name: &str| name.starts_with("linux-") && name.ends_with(&end);
-    packages.iter().any(|package| match is_part(package.name) {
-        true => package.is_held,
-        false => package.needs.iter().any(|name| is_part(name)),
-    })
+    packages
+        .iter()
+        .any(|package| match is_part(package.package.name) {
+            true => package.wanted == "hold",
+            false => package.needs.iter().any(|name| is_part(name)),
+        })
 }
 
 fn item(
@@ -125,23 +126,4 @@ fn item(
 fn numbers(version: &str) -> Vec<u64> {
     let parts = version.split(|c: char| !c.is_ascii_digit());
     parts.filter_map(|part| part.parse().ok()).collect()
-}
-
-impl<'a> Package<'a> {
-    /// `None` if it isn't fully installed.
-    fn read(text: &'a str) -> Option<Self> {
-        let field = |name: &str| {
-            let mut lines = text.lines();
-            lines.find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
-        };
-        let needs = ["Depends", "Pre-Depends"].into_iter().filter_map(field);
-        let needs = needs.flat_map(|names| names.split([',', '|']));
-        let needs =
-            needs.filter_map(|name| name.split([' ', '(', ':']).find(|name| !name.is_empty()));
-        Some(Self {
-            name: field("Package")?,
-            is_held: field("Status")?.strip_suffix(" ok installed")? == "hold",
-            needs: needs.collect(),
-        })
-    }
 }

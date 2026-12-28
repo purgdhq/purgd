@@ -12,7 +12,8 @@ use serde::Serialize;
 use crate::assess::{About, Assessment, Finding, Source, assess};
 use crate::catalog::{BUILT_IN, Catalog, Entry, RulesError, Size, Verdict};
 use crate::clean::{self, Plan, PlanItem, Step};
-use crate::downloads::{self, copies};
+use crate::downloads::{self, Search, copies};
+use crate::dpkg;
 use crate::failure::joined;
 pub use crate::failure::{Failure, Reason};
 use crate::hidden::{self, Hidden};
@@ -304,14 +305,22 @@ impl Engine {
             homes: &homes,
             mounts: &self.mounts,
         };
+        let dpkg = dpkg::Status::read(&self.root);
         let snaps = leftovers::old_snaps(&places, &scan, &self.catalog, &open);
         let runtimes = leftovers::unused_runtimes(&places, &scan, &self.catalog);
-        let kernels = leftovers::old_kernels(&places, &scan, &self.catalog);
+        let kernels = leftovers::old_kernels(&places, &scan, &self.catalog, &dpkg);
         let all = [snaps, runtimes, kernels].into_iter().flatten();
         assessment.findings.extend(all);
-        let (now, found) = ((self.now)(), &mut assessment.findings);
-        let not_compared =
-            downloads::add(&places, &self.catalog, &open, now, &scan, &self.stop, found);
+        let search = Search {
+            places: &places,
+            scan: &scan,
+            catalog: &self.catalog,
+            open: &open,
+            dpkg: &dpkg,
+            now: (self.now)(),
+            stop: &self.stop,
+        };
+        let not_compared = downloads::add(&search, &mut assessment.findings);
         let not_compared = not_compared
             .iter()
             .map(|path| path.to_string_lossy().into_owned());

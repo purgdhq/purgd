@@ -13,6 +13,7 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 - `purgd scan` tells when much of the used space is in no file it can see, and `purgd explain hidden` says where it is: folders that need root, deleted files that a program still has open, swap, snapshots, and space that is kept free for root. It only explains.
 - `purgd rules` shows an example if you have no rules, and the README has two.
 - Old installers and disk images in Downloads, such as `.deb`, `.rpm` and `.iso`, are listed one by one after 30 days. They always need a look first.
+- A `.deb` doesn't wait 30 days if that version or a newer one is installed, or if a newer one is in Downloads too. `purgd explain` says which. To read the version, purgd runs the system's `dpkg-deb`, the only program it ever runs.
 - AppImages in Downloads as well, but only if they aren't executable and no menu entry names them.
 - Downloads from 1 MB that you may also have in Documents, Pictures or Videos, or twice in Downloads, such as `a.deb` and `a (1).deb`. They always need a look. `purgd explain` and `purgd clean` compare every byte first, and the other one always stays.
 

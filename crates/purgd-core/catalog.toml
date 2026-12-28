@@ -1566,7 +1566,7 @@ verdict = "review"
 what = "A file that you downloaded"
 if-removed = "The other one stays"
 comes-back = false
-condition = "Only you know whether you need it in both places"
+condition = "Only you know whether you need both"
 
 [[downloads.installer]]
 types = [

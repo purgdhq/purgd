@@ -4,7 +4,7 @@ purgd is one engine with thin front ends: today the CLI, later a desktop app. Al
 
 ```
  purgd (CLI) ─┐
-              ├──▶ purgd-core::engine ──▶ platform · walker · catalog · assess · leftovers · downloads · clean · trash · store
+              ├──▶ purgd-core::engine ──▶ platform · walker · catalog · assess · leftovers · dpkg · downloads · clean · trash · store
  desktop app ─┘       (one door in)
 ```
 
@@ -27,7 +27,8 @@ Planned, not there yet: `purgd-app`, the desktop app, and `purgd-helper`, the re
 | `catalog` | *What is this folder?* | The built-in `catalog.toml` (data, one entry per known location) and the user's `rules.toml`. Patterns are in `catalog/pattern.rs`. Protected entries win everywhere. |
 | `assess` | *Is it safe?* | Turns a scan and the catalog into findings, each with a verdict and one exact size: the bytes freed if it alone is cleaned. Also gives the exact total for any selection. |
 | `leftovers` | *What do other programs keep?* | What nothing uses any more: old Snap revisions, unused Flatpak runtimes (`leftovers/flatpak.rs`) and old kernels (`leftovers/kernels.rs`). Reads the files of snapd, flatpak and dpkg, runs nothing, and only names the command that removes them. |
-| `downloads` | *Which downloads were only for installing?* | Old installers and disk images right in the Downloads folder. The name and the first bytes must agree, and it stays if anything is unclear. Always needs a look. `downloads/copies.rs` finds downloads that are in Documents, Pictures or Videos too, or in Downloads itself with a number in the name: a scan reads three small parts of files with the same size, at most 1,000 files. Every byte is compared before anything is called the same, and again right before it moves. |
+| `dpkg` | *Which version is this?* | The packages that Debian and Ubuntu have installed, what a `.deb` says about itself, and which of two versions is newer. `dpkg/run.rs` is the only place where purgd runs a program: `/usr/bin/dpkg-deb --ctrl-tarfile`, as a `.deb` is compressed and reading it ourselves needs more crates. It only prints, and nothing in the package is run or unpacked to the disk. With fixed arguments, no shell, an empty environment, and limits on time and output. |
+| `downloads` | *Which downloads were only for installing?* | Old installers and disk images right in the Downloads folder. The name and the first bytes must agree, and it stays if anything is unclear. Always needs a look. They wait 30 days, but not if that version or a newer one is installed, or a newer one is next to it (`downloads/packages.rs`, only for `.deb`). `downloads/copies.rs` finds downloads that are in Documents, Pictures or Videos too, or in Downloads itself with a number in the name: a scan reads three small parts of files with the same size, at most 1,000 files. Every byte is compared before anything is called the same, and again right before it moves. |
 | `clean` | *Remove it safely.* | Builds a plan (ready or refused, with reasons), then checks each item again at the moment it moves. On btrfs and XFS, space shared with other files isn't counted as freed (`clean/fiemap.rs`, the only `unsafe` in purgd). |
 | `trash` | *Remove it, but keep it.* | purgd's own freedesktop Trash: moves with `openat2` and `renameat2`, refuses symlinks anywhere in the path and other drives. Restore and permanent delete act only on items as they were listed. |
 | `store` | *What happened before?* | SQLite in `$XDG_DATA_HOME/purgd`: the totals of each scan (never what it found), the action log (every move, restore and delete), and remembered reviews. Migrations are `store/N.sql`. |
@@ -43,7 +44,7 @@ Planned, not there yet: `purgd-app`, the desktop app, and `purgd-helper`, the re
 | 4. Re-check at the moment of cleaning | `clean::apply`, then `trash` checks identity again at the final step |
 | 5. No symlinks, hardlinks once, one filesystem at a time | `walker`, `trash` (`openat2` with `RESOLVE_NO_SYMLINKS`) |
 | 6. Never list private folders | `walker/sensitive.rs`, `assess` |
-| 7. Never run anything found on disk | No subprocess takes input from disk |
+| 7. Never run anything found on disk | Nothing found is ever run. The only program that purgd runs is the system's own `dpkg-deb`, in `dpkg/run.rs`, to read what a `.deb` says about itself |
 | 8. Root only through polkit | Nothing asks for root yet: purgd only shows the command. The planned `purgd-helper` will use polkit |
 | 9. Local only | No network code or dependency |
 | 10. Every change is logged | `trash` and `clean` write to `store`'s action log before and after |

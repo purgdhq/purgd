@@ -1,7 +1,8 @@
-//! Old installers and possible copies, right in the Downloads folder. These are the user's own files, so what isn't
-//! certain is left out, and nothing is offered without a look.
+//! Old installers and possible copies, right in the Downloads folder. These are the user's own
+//! files, so what isn't certain is left out, and nothing is offered without a look.
 
 pub(crate) mod copies;
+mod packages;
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
@@ -18,6 +19,7 @@ use serde::Deserialize;
 use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Entry, is_like};
 use crate::clean::open_quietly;
+use crate::dpkg::Status;
 use crate::leftovers::Places;
 use crate::platform::{OpenFiles, id_of};
 use crate::walker::Scan;
@@ -67,17 +69,26 @@ struct Download {
     meta: Metadata,
 }
 
+pub(crate) struct Search<'a> {
+    pub places: &'a Places<'a>,
+    pub scan: &'a Scan,
+    pub catalog: &'a Catalog,
+    pub open: &'a OpenFiles,
+    pub dpkg: &'a Status,
+    pub now: i64,
+    pub stop: &'a AtomicBool,
+}
+
 /// Adds old installers and possible copies to the findings, and takes their size off the Downloads
 /// folder. Returns the downloads that couldn't be compared.
-pub(crate) fn add(
-    places: &Places,
-    catalog: &Catalog,
-    open: &OpenFiles,
-    now: i64,
-    scan: &Scan,
-    stop: &AtomicBool,
-    findings: &mut Vec<Finding>,
-) -> BTreeSet<PathBuf> {
+pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> BTreeSet<PathBuf> {
+    let Search {
+        places,
+        catalog,
+        open,
+        now,
+        ..
+    } = *search;
     let home = &places.home.path;
     let is_downloads = |found: &Finding| {
         // Never true for a rule of the user.
@@ -119,20 +130,19 @@ pub(crate) fn add(
         (is_known && !is_in_use).then_some(Download { path, name, meta })
     });
     let downloads: Vec<_> = downloads.collect();
-    let mut copies = copies::find(
-        &downloads,
-        &findings[outer],
-        findings,
-        scan,
-        catalog,
-        open,
-        stop,
-    );
+    let mut copies = copies::find(search, &downloads, &findings[outer], findings);
+    copies.found.retain(|path, _| {
+        let download = downloads.iter().find(|download| download.path == *path);
+        download.is_some_and(|download| !may_be_used(download))
+    });
+    let is_copy = |download: &Download| copies.found.contains_key(&download.path);
+    let packages = downloads.iter().filter(|download| !is_copy(download));
+    let mut done = packages::no_longer_needed(search, packages);
     for download in downloads {
         // Some downloads get the date they had on the server, so when it arrived counts too.
         let newest = download.meta.mtime().max(download.meta.ctime());
         let copy_of = copies.found.remove(&download.path);
-        let copy_of = copy_of.filter(|_| !may_be_used(&download));
+        let why = done.remove(&download.path);
         let entry = match &copy_of {
             Some(_) => &BUILT_IN.downloads.copy,
             None => {
@@ -141,10 +151,19 @@ pub(crate) fn add(
                 };
                 let days = installer.entry.older_than_days;
                 let is_old = days.is_some_and(|days| now - newest >= i64::from(days) * DAY);
-                if !is_old || installer.is_app && may_be_used(&download) {
+                if !is_old && why.is_none() || installer.is_app && may_be_used(&download) {
                     continue;
                 }
                 &installer.entry
+            }
+        };
+        let entry = match why {
+            None => Cow::Borrowed(entry),
+            // Not the `reason` of a finding, as that is why something can't be cleaned.
+            condition => {
+                let mut entry = entry.clone();
+                entry.condition = condition;
+                Cow::Owned(entry)
             }
         };
         let size = download.meta.blocks() * 512;
@@ -156,7 +175,7 @@ pub(crate) fn add(
             source: Source::Download,
             verdict: entry.verdict(),
             clean: Some(entry.clean),
-            entry: Cow::Borrowed(entry),
+            entry,
             may_be_copy_of: copy_of,
             reason: None,
             freed: size,

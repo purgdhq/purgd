@@ -46,7 +46,7 @@ pub(super) fn no_longer_needed<'d>(
     };
     let installed = dpkg
         .installed()
-        .filter(|installed| installed.wanted == "install");
+        .filter(|installed| matches!(installed.wanted, "install" | "hold"));
     let installed = installed.map(|Installed { package, .. }| package);
     let installed = installed.filter(|one| packages.iter().any(|(_, own)| is_same_app(one, own)));
     let installed: Vec<_> = installed.filter(Package::is_clear).collect();

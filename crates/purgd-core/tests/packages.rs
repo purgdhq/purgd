@@ -147,6 +147,11 @@ fn what_is_installed_counts_and_then_what_is_next_to_it() {
             vec![("spotifast", "0.17.3", "amd64", OK)],
             vec![why("old.deb", "0.17.3 is installed")],
         ),
+        // The user holds it at this version, so it is installed.
+        (
+            vec![("spotifast", "0.17.3", "amd64", "hold ok installed")],
+            vec![why("old.deb", "0.17.3 is installed")],
+        ),
         (vec![("spotifast", "0.9", "amd64", OK)], vec![here.clone()]),
         (
             vec![("spotifast", "0.19.0", "arm64", OK)],

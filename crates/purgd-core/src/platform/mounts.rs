@@ -35,6 +35,28 @@ pub struct Mount {
     pub duplicate_of: Option<PathBuf>,
 }
 
+/// How full a filesystem is, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Space {
+    pub used: u64,
+}
+
+pub fn space(path: &Path) -> Option<Space> {
+    let disk = rustix::fs::statvfs(path).ok()?;
+    Some(Space {
+        used: disk.f_blocks.saturating_sub(disk.f_bfree) * disk.f_frsize,
+    })
+}
+
+impl Mount {
+    /// Mounts for which this is equal report the same used space. Btrfs subvolumes report
+    /// their whole disk, but a zfs dataset only itself.
+    pub(crate) fn counted_as(&self) -> (&str, Option<(u32, u32)>) {
+        let dataset = (self.fs_type == "zfs").then_some(self.device);
+        (&self.source, dataset)
+    }
+}
+
 pub fn current_mounts() -> Result<Vec<Mount>, PlatformError> {
     parse_mounts(&read_file(Path::new("/proc/self/mountinfo"))?)
 }

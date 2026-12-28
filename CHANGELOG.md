@@ -15,6 +15,10 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 
 - A folder that a variable names is left out if it is inside a place that has to stay or needs a look.
 
+### Fixed
+
+- On zfs, the progress of a scan counts all datasets, not only one of each pool.
+
 ## [0.1.1] - 2026-12-28
 
 Calmer screens, a safer installer and more known locations.

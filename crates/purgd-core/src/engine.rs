@@ -14,7 +14,9 @@ use crate::assess::{About, Assessment, Finding, Source, assess};
 use crate::catalog::{BUILT_IN, Catalog, Entry, RulesError, Size, Verdict};
 use crate::clean::{self, Plan, PlanItem, Step};
 use crate::leftovers::{self, Places};
-use crate::platform::{Distro, Home, Mount, MountKind, OpenFiles, id_of, mount_holding};
+use crate::platform::{
+    Distro, Home, Mount, MountKind, OpenFiles, Space, id_of, mount_holding, space,
+};
 use crate::store::{Action, Store, StoreError};
 use crate::trash::{Trash, TrashItem};
 use crate::walker::{Scan, Walk, now, user_homes};
@@ -23,6 +25,8 @@ pub struct Engine {
     pub home: Home,
     /// Where the system is: `/`, except in tests.
     pub root: PathBuf,
+    /// Asks the system, except in tests.
+    pub space: fn(&Path) -> Option<Space>,
     mounts: Vec<Mount>,
     catalog: Catalog,
     /// Set this to stop early. What was started is finished first.
@@ -198,6 +202,7 @@ impl Engine {
         Ok(Self {
             home,
             root: "/".into(),
+            space,
             mounts,
             catalog,
             stop,
@@ -235,15 +240,15 @@ impl Engine {
     /// The type of the filesystem that the home is on, and how much of all scanned ones is used.
     pub fn used(&self) -> (&str, u64) {
         let home = mount_holding(&self.mounts, &self.home.path);
-        let mut disks: HashMap<&str, &Path> = HashMap::new();
+        let mut disks: HashMap<_, &Path> = HashMap::new();
         for mount in self.roots().into_iter().chain(home) {
-            // Subvolumes are on the same disk.
-            disks.entry(&mount.source).or_insert(&mount.mount_point);
+            disks
+                .entry(mount.counted_as())
+                .or_insert(&mount.mount_point);
         }
-        let used = disks.values().filter_map(|path| {
-            let disk = rustix::fs::statvfs(*path).ok()?;
-            Some((disk.f_blocks - disk.f_bfree) * disk.f_frsize)
-        });
+        let used = disks
+            .values()
+            .filter_map(|path| Some((self.space)(path)?.used));
         (home.map_or("", |mount| &mount.fs_type), used.sum())
     }
 

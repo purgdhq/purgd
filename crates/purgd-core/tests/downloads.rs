@@ -369,7 +369,7 @@ fn each_byte_counts_once() {
     let deb = write(&fixture, "Downloads/a.deb", DEB);
     let iso = write(&fixture, "Downloads/b.iso", &iso());
     write(&fixture, "Downloads/letter", b"");
-    write(&fixture, "Documents/x", b"");
+    write(&fixture, "Documents/x", b"mine");
     write(&fixture, ".cache/pip/x", b"");
     let mut engine = engine(&fixture);
     let sums = |engine: &Engine| {

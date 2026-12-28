@@ -1,0 +1,340 @@
+//! Downloads that are in Documents, Pictures or Videos too, or twice in Downloads. A scan only reads parts of them, which
+//! is enough to ask. Nothing is called the same before every byte was compared.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs::{self, File, Metadata};
+use std::io;
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+
+use super::{Download, is_synced, is_unfinished};
+use crate::assess::{About, Finding};
+use crate::catalog::Catalog;
+use crate::clean::shares_all;
+use crate::failure::Failure;
+use crate::platform::{FileId, OpenFiles, id_of};
+use crate::walker::Scan;
+
+/// Smaller ones aren't worth a question.
+const SMALLEST: u64 = 1_000_000;
+/// A hard disk needs up to 30 ms for each.
+const MOST_FILES: usize = 1000;
+const PART: usize = 4096;
+
+#[derive(Default)]
+pub(super) struct Copies {
+    /// For each download, the file that it may be a copy of.
+    pub found: HashMap<PathBuf, PathBuf>,
+    /// Some file has the same size, but was not looked at.
+    pub not_compared: BTreeSet<PathBuf>,
+}
+
+pub(super) fn find(
+    downloads: &[Download],
+    outer: &Finding,
+    findings: &[Finding],
+    scan: &Scan,
+    catalog: &Catalog,
+    open: &OpenFiles,
+    stop: &AtomicBool,
+) -> Copies {
+    let mut copies = Copies::default();
+    let mut by_size: BTreeMap<u64, Vec<&Download>> = BTreeMap::new();
+    for download in downloads {
+        let meta = &download.meta;
+        if meta.len() >= SMALLEST && meta.blocks() > 0 && !is_hidden(&download.path) {
+            by_size.entry(meta.len()).or_default().push(download);
+        }
+    }
+    if by_size.is_empty() {
+        return copies;
+    }
+    let is_wanted = |meta: &Metadata| {
+        let same_size = by_size.get(&meta.len()).into_iter().flatten();
+        let mut same_owner = same_size.filter(|download| download.meta.uid() == meta.uid());
+        same_owner.next().is_some() && !open.in_use.contains_key(&id_of(meta))
+    };
+    let mut others: BTreeMap<u64, Vec<PathBuf>> = BTreeMap::new();
+    for folder in folders(outer, findings, scan, &catalog.home) {
+        if stop.load(Ordering::Relaxed) {
+            return Copies::default();
+        }
+        let is_same = |meta: Metadata| meta.is_dir() && id_of(&meta) == folder.id;
+        if !fs::symlink_metadata(&folder.path).is_ok_and(is_same) {
+            continue;
+        }
+        let entries = fs::read_dir(&folder.path).into_iter().flatten().flatten();
+        let files = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()));
+        let files = files.filter_map(|entry| Some((entry.path(), entry.metadata().ok()?)));
+        let files = files.filter(|(path, meta)| {
+            let is_fine = meta.is_file() && meta.dev() == folder.id.0 && is_wanted(meta);
+            is_fine && !is_hidden(path) && !is_unfinished(path) && stays(path, catalog)
+        });
+        let files: Vec<_> = files.collect();
+        if files.is_empty() || is_synced(&folder.path, &catalog.home) {
+            continue;
+        }
+        for (path, meta) in files {
+            others.entry(meta.len()).or_default().push(path);
+        }
+    }
+
+    others.values_mut().for_each(|others| others.sort());
+    let mut files_left = MOST_FILES;
+    // Each is read only once, however many have the same size.
+    let mut seen: HashMap<&Path, Option<Vec<u8>>> = HashMap::new();
+    // Largest first, as those matter most.
+    for (size, downloads) in by_size.iter().rev() {
+        seen.clear();
+        let outside = others.get(size);
+        // By the names that a numbered one can come from.
+        let mut named: HashMap<String, Vec<&PathBuf>> = HashMap::new();
+        for download in downloads {
+            if let Some(Numbered { name, whole, .. }) = Numbered::of(&download.path) {
+                if name != whole {
+                    named.entry(whole).or_default().push(&download.path);
+                }
+                named.entry(name).or_default().push(&download.path);
+            }
+        }
+        for download in downloads {
+            if stop.load(Ordering::Relaxed) {
+                return Copies::default();
+            }
+            let own_name = Numbered::of(&download.path);
+            let inside = own_name.and_then(|own| named.get(&own.name));
+            let inside = inside.into_iter().flatten().copied();
+            let mut inside: Vec<_> = inside
+                .filter(|other| is_numbered_copy(&download.path, other))
+                .collect();
+            inside.sort_by_cached_key(|other| Numbered::of(other));
+            // One outside of Downloads is the better one to keep.
+            let mut others = outside.into_iter().flatten().chain(inside).peekable();
+            if others.peek().is_none() || shares_all(&download.path, &download.meta) {
+                continue;
+            }
+            // `None` if it can't be read, or if there were too many before it.
+            let mut look = |path| -> Option<Vec<u8>> {
+                let read = || {
+                    files_left = files_left.checked_sub(1)?;
+                    parts(path).ok()
+                };
+                seen.entry(path).or_insert_with(read).clone()
+            };
+            let own = look(&download.path);
+            let mut is_complete = own.is_some();
+            let found = others.find(|other| {
+                let parts = own.as_ref().and_then(|_| look(other));
+                is_complete &= parts.is_some();
+                parts.is_some() && parts == own
+            });
+            if let Some(other) = found {
+                copies.found.insert(download.path.clone(), other.clone());
+            } else if !is_complete {
+                copies.not_compared.insert(download.path.clone());
+            }
+        }
+    }
+    copies
+}
+
+/// How a browser names a file if there is one with that name: `a (1).deb` or `a(1).deb`.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Numbered {
+    /// Without the number.
+    name: String,
+    /// The lowest stays. `None` is the one without.
+    number: Option<u16>,
+    whole: String,
+}
+
+impl Numbered {
+    /// `None` if the name isn't text.
+    fn of(path: &Path) -> Option<Self> {
+        let whole = path.file_name()?.to_str()?;
+        let (name, number) = Self::split(whole).unzip();
+        Some(Self {
+            name: name.unwrap_or_else(|| whole.to_owned()),
+            number,
+            whole: whole.to_owned(),
+        })
+    }
+
+    fn split(whole: &str) -> Option<(String, u16)> {
+        let (start, rest) = whole.rsplit_once('(')?;
+        let (digits, end) = rest.split_once(')')?;
+        // Four digits are more likely a year.
+        let is_number = (1..=3).contains(&digits.len())
+            && digits.bytes().all(|digit| digit.is_ascii_digit())
+            && !digits.starts_with('0');
+        let start = start.strip_suffix(' ').unwrap_or(start);
+        let is_name = !start.is_empty() && (end.is_empty() || end.starts_with('.'));
+        (is_number && is_name).then_some((format!("{start}{end}"), digits.parse().ok()?))
+    }
+}
+
+/// Whether both are in one folder with the same name apart from the number, and `other` is the
+/// one to keep.
+fn is_numbered_copy(copy: &Path, other: &Path) -> bool {
+    let names = Numbered::of(copy).zip(Numbered::of(other));
+    copy.parent() == other.parent()
+        && names.is_some_and(|(copy, other)| {
+            // `a (1) (1).deb` was made from `a (1).deb`.
+            let is_first = copy.number.is_some() && copy.name == other.whole;
+            is_first || copy.name == other.name && other < copy
+        })
+}
+
+struct Folder {
+    path: PathBuf,
+    id: FileId,
+}
+
+/// Those that the scan listed in Documents, Pictures and Videos, so nothing private, behind a link
+/// or on another drive.
+fn folders(outer: &Finding, findings: &[Finding], scan: &Scan, home: &Path) -> Vec<Folder> {
+    let tops = findings.iter().filter_map(|found| match found.about {
+        Some(About::Folder(folder)) => {
+            let inside = found.path.strip_prefix(home).ok()?;
+            let is_fine = found.entry.is_own_files()
+                && !inside.iter().any(|name| is_hidden(name.as_ref()))
+                && !found.path.starts_with(&outer.path);
+            is_fine.then_some(folder)
+        }
+        _ => None,
+    });
+    let tops: HashSet<_> = tops.collect();
+    let projects: HashSet<_> = scan.projects.iter().map(|project| project.folder).collect();
+    let mut is_in: Vec<bool> = Vec::with_capacity(scan.folders.len());
+    let mut folders = Vec::new();
+    for (i, folder) in (0..).zip(&scan.folders) {
+        let is_inside = folder.parent.is_some_and(|parent| is_in[parent as usize]);
+        let is_fine = !folder.sensitive && !projects.contains(&i) && folder.id.0 == outer.id.0;
+        let is_listed = tops.contains(&i) || is_inside && !is_hidden(folder.name.as_ref().as_ref());
+        is_in.push(is_listed && is_fine);
+        if is_listed && is_fine {
+            let (path, id) = (scan.path(i), folder.id);
+            folders.push(Folder { path, id });
+        }
+    }
+    folders
+}
+
+fn is_hidden(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default();
+    name.as_encoded_bytes().starts_with(b".")
+}
+
+/// Whether purgd never offers this file itself. A rule of the user can only be stricter, and then
+/// it isn't opened.
+fn stays(path: &Path, catalog: &Catalog) -> bool {
+    let found = catalog.find(path);
+    found.is_some_and(|found| !found.is_user_rule && found.entry.is_own_files())
+}
+
+/// Fails if there is a symlink anywhere in the path.
+fn open_in_place(path: &Path) -> io::Result<File> {
+    let open = |flags: OFlags| {
+        let flags = flags | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS)
+    };
+    // Not everywhere it is allowed to leave alone when it was last read.
+    let file = open(OFlags::NOATIME).or_else(|_| open(OFlags::empty()))?;
+    let file = File::from(file);
+    match file.metadata()?.is_file() {
+        true => Ok(file),
+        false => Err(io::Error::other("not a file")),
+    }
+}
+
+/// The start, the middle and the end.
+fn parts(path: &Path) -> io::Result<Vec<u8>> {
+    let file = open_in_place(path)?;
+    let last = file.metadata()?.len().saturating_sub(PART as u64);
+    let mut parts = vec![0; 3 * PART];
+    for (part, at) in parts.chunks_mut(PART).zip([0, last / 2, last]) {
+        file.read_exact_at(part, at)?;
+    }
+    Ok(parts)
+}
+
+/// Which file is there, and what changes if somebody writes to it.
+#[derive(PartialEq, Eq)]
+pub(crate) struct State([(FileId, u64, [i64; 4]); 2]);
+
+impl State {
+    pub(crate) fn of(copy: &Path, other: &Path) -> io::Result<Self> {
+        let state = |path: &Path| {
+            let meta = fs::symlink_metadata(path)?;
+            let modified = [meta.mtime(), meta.mtime_nsec()];
+            let changed = [meta.ctime(), meta.ctime_nsec()];
+            let times = [modified[0], modified[1], changed[0], changed[1]];
+            io::Result::Ok((id_of(&meta), meta.len(), times))
+        };
+        Ok(Self([state(copy)?, state(other)?]))
+    }
+}
+
+/// Compares every byte. Fails if they aren't the same, or if that isn't certain. `progress` gets
+/// how many bytes of the copy are done.
+pub(crate) fn compare(
+    copy: &Path,
+    other: &Path,
+    catalog: &Catalog,
+    stop: &AtomicBool,
+    progress: &dyn Fn(u64),
+) -> Result<State, Failure> {
+    let shown = other.display();
+    let fail = |text: String| Failure::new(text, "");
+    let unsure = |error: io::Error| match error.kind() {
+        io::ErrorKind::NotFound => fail(format!("The other one is gone: {shown}")),
+        _ => fail(format!("It can't be compared with {shown}: {error}.")),
+    };
+    let is_download = || {
+        let found = catalog.find(other);
+        let is_known = found.is_some_and(|found| found.entry.is_downloads());
+        is_known && is_numbered_copy(copy, other)
+    };
+    if !stays(other, catalog) && !is_download() {
+        let text = format!("purgd no longer knows that the other one stays: {shown}");
+        return Err(fail(text));
+    }
+    let before = State::of(copy, other).map_err(unsure)?;
+    let differs = || fail(format!("It isn't the same as {shown}, so it stays."));
+    let [(own_id, size, _), (other_id, other_size, _)] = before.0;
+    if own_id == other_id || size != other_size {
+        return Err(differs());
+    }
+    let files = [
+        open_in_place(copy).map_err(unsure)?,
+        open_in_place(other).map_err(unsure)?,
+    ];
+    let mut buffers = [vec![0; 1 << 20], vec![0; 1 << 20]];
+    let mut done = 0;
+    while done < size {
+        if stop.load(Ordering::Relaxed) {
+            return Err(fail("Stopped. Nothing was changed.".to_owned()));
+        }
+        let length = (size - done).min(1 << 20) as usize;
+        for (file, buffer) in files.iter().zip(&mut buffers) {
+            let buffer = &mut buffer[..length];
+            file.read_exact_at(buffer, done).map_err(unsure)?;
+        }
+        if buffers[0][..length] != buffers[1][..length] {
+            return Err(differs());
+        }
+        done += length as u64;
+        progress(done);
+    }
+    match State::of(copy, other).map_err(unsure)? == before {
+        true => Ok(before),
+        false => Err(changed()),
+    }
+}
+
+pub(crate) fn changed() -> Failure {
+    Failure::new("One of the two files changed just now.", "")
+}

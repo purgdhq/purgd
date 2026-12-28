@@ -55,6 +55,9 @@ pub struct Finding<'a> {
     #[serde(skip)]
     pub verdict: Verdict,
     pub reason: Option<String>,
+    /// The file that stays. Only parts of the two were compared.
+    #[serde(serialize_with = "crate::lossy_or_none")]
+    pub may_be_copy_of: Option<PathBuf>,
     /// `None` if it must not be cleaned.
     #[serde(skip)]
     pub clean: Option<Clean>,
@@ -125,6 +128,16 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Assess
     Assessment { findings, shared }
 }
 
+impl Finding<'_> {
+    /// For a possible copy, only once every byte was compared.
+    pub fn exact_name(&self) -> &str {
+        match self.may_be_copy_of {
+            Some(_) => &BUILT_IN.downloads.exact_copy,
+            None => &self.entry.name,
+        }
+    }
+}
+
 impl Assessment<'_> {
     /// A file with several names only counts if all of them are in the selection.
     pub fn freed(&self, selection: impl IntoIterator<Item = usize>) -> u64 {
@@ -172,6 +185,7 @@ impl<'a> Assessor<'a, '_> {
             verdict: entry.verdict(),
             entry,
             reason: None,
+            may_be_copy_of: None,
             clean: None,
             freed: totals.disk,
             newest: totals.newest,

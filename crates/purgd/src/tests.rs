@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use clap::Parser;
 use purgd_core::engine::{Engine, Failure};
 use purgd_core::platform::{Home, MountKind, Space, parse_mounts};
 use purgd_fixtures::Fixture;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::keys::Key;
 use crate::screen::{Screen, label, plain, quote, shorten, size, width_of};
@@ -582,6 +582,63 @@ fn an_old_installer_needs_a_look() {
     demo.plain("clean --yes");
     demo.refuses("clean --yes old", &["Needs a look first"]);
     assert!(demo.path("Downloads/app.deb").exists());
+}
+
+#[test]
+fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
+    let demo = Demo::new();
+    let mut text = vec![1; 3_000_000];
+    fs::create_dir_all(demo.path("Videos")).unwrap();
+    fs::write(demo.path("Videos/holiday.mp4"), &text).unwrap();
+    fs::write(demo.path("Downloads/film.mp4"), &text).unwrap();
+    let scan = demo.plain("scan --all");
+    scan.has(&["3 MB  Possible copy       ~/Downloads/film.mp4"]);
+    assert!(!scan.text.contains("Exact") && !scan.text.contains("same"));
+    let explain = demo.show("explain film.mp4", Some(100), &[Key::Escape]);
+    explain.has(&[
+        "Exact copy",
+        "~/Videos/holiday.mp4, every byte compared",
+        "The other one stays.",
+        "Only you know whether you need it in both places.",
+    ]);
+    let (json, _) = demo.json("explain film.mp4");
+    let other = demo.path("Videos/holiday.mp4").display().to_string();
+    assert_eq!(
+        (&json["exact_copy_of"], &json["may_be_copy_of"]),
+        (&json!(other), &json!(other))
+    );
+
+    demo.plain("clean --yes");
+    demo.refuses("clean --yes film.mp4", &["Needs a look first"]);
+    let plan = demo.show("clean --review film.mp4", Some(100), &[Key::Escape]);
+    plan.has(&["Exact copy"]);
+
+    // Between the parts that a scan reads.
+    text[700_000] = 2;
+    fs::write(demo.path("Videos/holiday.mp4"), &text).unwrap();
+    demo.plain("scan --all").has(&["Possible copy"]);
+    demo.refuses("explain film.mp4", &["It isn't the same as "]);
+    let review = "clean --review film.mp4";
+    demo.refuses(review, &["It isn't the same as "]);
+    assert!(demo.path("Downloads/film.mp4").exists());
+    fs::copy(
+        demo.path("Downloads/film.mp4"),
+        demo.path("Videos/holiday.mp4"),
+    )
+    .unwrap();
+    demo.show(review, Some(100), &[YES])
+        .has(&["Moved 3 MB, 1 item, to the Trash"]);
+    assert!(!demo.path("Downloads/film.mp4").exists());
+    demo.plain("trash").has(&["Exact copy"]);
+
+    // It has the same size, but can't be read.
+    fs::write(demo.path("Downloads/film.mp4"), &text).unwrap();
+    let locked = Permissions::from_mode(0o000);
+    fs::set_permissions(demo.path("Videos/holiday.mp4"), locked).unwrap();
+    demo.plain("scan")
+        .has(&["Couldn't check 1 download for copies. To list them: --json"]);
+    let (json, _) = demo.json("scan");
+    assert_eq!(json["not_compared"].as_array().unwrap().len(), 1);
 }
 
 #[test]

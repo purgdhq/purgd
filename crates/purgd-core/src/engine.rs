@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::assess::{About, Assessment, Finding, Source, assess};
 use crate::catalog::{BUILT_IN, Catalog, Entry, RulesError, Size, Verdict};
 use crate::clean::{self, Plan, PlanItem, Step};
-use crate::downloads;
+use crate::downloads::{self, copies};
 use crate::failure::joined;
 pub use crate::failure::{Failure, Reason};
 use crate::hidden::{self, Hidden};
@@ -82,6 +82,7 @@ pub struct Found<'a> {
     assessment: Assessment<'a>,
     open: OpenFiles,
     hidden: Hidden,
+    not_compared: BTreeSet<String>,
     seconds: f64,
 }
 
@@ -97,6 +98,8 @@ pub struct Report<'f> {
     pub unchecked: &'f BTreeSet<String>,
     pub unreadable: usize,
     pub hidden: &'f Hidden,
+    /// Downloads that may have a copy, but purgd couldn't look.
+    pub not_compared: &'f BTreeSet<String>,
     pub items: Vec<Item<'f>>,
 }
 
@@ -107,6 +110,8 @@ pub struct Details<'f> {
     /// Why it can't be cleaned right now.
     pub in_use: Option<String>,
     pub shared_with: Vec<String>,
+    /// Every byte was compared.
+    pub exact_copy_of: Option<String>,
     /// What is directly inside, largest first. Not for what has to stay.
     pub inside: Vec<Inside>,
 }
@@ -305,13 +310,19 @@ impl Engine {
         let all = [snaps, runtimes, kernels].into_iter().flatten();
         assessment.findings.extend(all);
         let (now, found) = ((self.now)(), &mut assessment.findings);
-        downloads::add_old_installers(&places, &self.catalog, &open, now, found);
+        let not_compared =
+            downloads::add(&places, &self.catalog, &open, now, &scan, &self.stop, found);
+        let not_compared = not_compared
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned());
+        let not_compared = not_compared.collect();
         Ok(Found {
             engine: self,
             scan,
             assessment,
             open,
             hidden,
+            not_compared,
             seconds,
         })
     }
@@ -538,6 +549,7 @@ impl Found<'_> {
             unchecked: &self.open.unchecked,
             unreadable: self.scan.unreadable.len() + self.scan.unreadable_sensitive,
             hidden: &self.hidden,
+            not_compared: &self.not_compared,
             items,
         }
     }
@@ -557,7 +569,9 @@ impl Found<'_> {
         Ok(store.add_scan(used, safe, review, report.kept_bytes)?)
     }
 
-    pub fn explain<'f>(&'f self, item: &'f Item) -> Details<'f> {
+    /// Fails if it seemed to be a copy and isn't. `progress` is the one of [`compare`](Self::compare).
+    pub fn explain<'f>(&'f self, item: &'f Item, progress: &dyn Fn(u64)) -> Result<Details<'f>> {
+        self.compare(item, progress)?;
         let (findings, finding) = (&self.assessment.findings, item.finding);
         let place = findings.iter().position(|other| other.path == finding.path);
         let others = place.map_or(Vec::new(), |place| self.assessment.shared_with(place));
@@ -566,8 +580,10 @@ impl Found<'_> {
             None => "other folders".to_owned(),
         });
         let can_go = matches!(item.group, Group::Safe | Group::Review);
-        Details {
+        let copy_of = finding.may_be_copy_of.as_ref();
+        Ok(Details {
             item,
+            exact_copy_of: copy_of.map(|path| path.display().to_string()),
             in_use: clean::check_unused(&finding.path, &self.open)
                 .err()
                 .filter(|_| can_go)
@@ -578,7 +594,7 @@ impl Found<'_> {
             } else {
                 Vec::new()
             },
-        }
+        })
     }
 
     fn inside(&self, finding: &Finding) -> Vec<Inside> {
@@ -601,6 +617,16 @@ impl Found<'_> {
         let mut inside: Vec<_> = inside.collect();
         inside.sort_by_key(|inner| std::cmp::Reverse(inner.bytes));
         inside
+    }
+
+    /// Compares every byte of a possible copy, which can take minutes. An error says why it is none.
+    /// `progress` gets how many bytes are done.
+    pub fn compare(&self, item: &Item, progress: &dyn Fn(u64)) -> Result<()> {
+        let Some(other) = &item.finding.may_be_copy_of else {
+            return Ok(());
+        };
+        let Engine { catalog, stop, .. } = self.engine;
+        copies::compare(&item.finding.path, other, catalog, stop, progress).map(|_| ())
     }
 
     /// Remembers that the user looked at an item and wants it in the next plan.

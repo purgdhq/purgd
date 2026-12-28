@@ -18,3 +18,11 @@ pub mod walker;
 fn lossy<S: serde::Serializer>(path: &std::path::Path, json: S) -> Result<S::Ok, S::Error> {
     json.serialize_str(&path.to_string_lossy())
 }
+
+fn lossy_or_none<S: serde::Serializer>(
+    path: &Option<std::path::PathBuf>,
+    json: S,
+) -> Result<S::Ok, S::Error> {
+    let text = path.as_ref().map(|path| path.to_string_lossy());
+    serde::Serialize::serialize(&text, json)
+}

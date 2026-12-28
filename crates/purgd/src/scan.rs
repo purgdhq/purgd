@@ -167,6 +167,11 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     };
     parts.push(list(vec![label("System"), dim(about)], &system));
     parts.push(hidden::part(&report, screen));
+    if !report.not_compared.is_empty() {
+        let downloads = count(report.not_compared.len(), "download");
+        let text = format!("  Couldn't check {downloads} for copies. To list them: --json");
+        parts.push(vec![vec![dim(text)]]);
+    }
     if screen.options.verbose {
         let folders = count(report.unreadable, "folder");
         let text = format!("  Couldn't read {folders}, so some sizes are too low.");

@@ -122,6 +122,7 @@ fn finding(entry: Entry, path: PathBuf, id: FileId, freed: u64, newest: i64) -> 
         clean: Some(entry.clean),
         entry: Cow::Owned(entry),
         reason: None,
+        may_be_copy_of: None,
         freed,
         newest,
         shared: 0,

@@ -188,6 +188,14 @@ impl Entry {
         self.user_dir.as_deref() == Some("XDG_DOWNLOAD_DIR")
     }
 
+    /// Where the other one of a copy in Downloads can be.
+    pub(crate) fn is_own_files(&self) -> bool {
+        let places = ["XDG_DOCUMENTS_DIR", "XDG_PICTURES_DIR", "XDG_VIDEOS_DIR"];
+        self.user_dir
+            .as_deref()
+            .is_some_and(|place| places.contains(&place))
+    }
+
     /// `App web cache` becomes `Slack web cache`, if only the path says which app it is.
     pub(crate) fn at(&self, path: &Path) -> Cow<'_, Self> {
         let place = self.path.parts.iter().position(|part| *part == Part::One);

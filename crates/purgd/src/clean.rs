@@ -10,6 +10,7 @@ use purgd_core::store::{Action, Status};
 use serde_json::json;
 
 use crate::Outcome;
+use crate::explain::comparing;
 use crate::keys::Key;
 use crate::rules::mistake;
 use crate::scan::{all_tidy, go_on, look, of, unchecked};
@@ -77,7 +78,17 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         is_all,
     };
     for item in chosen {
-        match view.reason(&plan, item, screen) {
+        let mut reason = view.reason(&plan, item, screen);
+        let item_report = &report.items[item];
+        if reason.is_ok() && item_report.finding.may_be_copy_of.is_some() {
+            let bytes = Some(item_report.finding.freed);
+            let compared = comparing(engine, screen, bytes, |progress| {
+                found.compare(item_report, progress)
+            });
+            go_on(engine)?;
+            reason = compared.map_err(Reason::from).and(reason);
+        }
+        match reason {
             Ok(bytes) => view.ready.push((item, bytes)),
             Err(reason) => view.left.push((item, reason)),
         }
@@ -212,7 +223,7 @@ impl View<'_> {
                 false => dim("[ ]"),
             };
             let finding = self.report.items[*item].finding;
-            let name = plain(&finding.entry.name).tab(screen.name(18));
+            let name = plain(finding.exact_name()).tab(screen.name(18));
             let line = vec![
                 pick.here(i),
                 mark,

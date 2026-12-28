@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rustix::fs::{FsWord, OFlags};
 
 use crate::assess::{Assessment, Finding};
-use crate::catalog::{Catalog, Clean, Entry, Verdict};
+use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, Verdict};
+use crate::downloads::copies::{self, State};
 use crate::failure::{Failure, Reason};
 use crate::platform::{FileId, OpenFiles, id_of};
 use crate::store::{Action, Status, Store, What};
@@ -34,6 +35,8 @@ pub struct PlanItem {
     pub id: FileId,
     pub bytes: u64,
     pub entry: Entry,
+    /// It only moves if this one is still the same.
+    pub copy_of: Option<PathBuf>,
     pub step: Step,
 }
 
@@ -55,6 +58,7 @@ pub fn plan(
     let findings = &assessment.findings;
     // For each finding, one inside it that doesn't move on its own.
     let mut stays: Vec<Option<&Path>> = vec![None; findings.len()];
+    let selected: HashSet<_> = selection.iter().map(|i| &*findings[*i].path).collect();
     let (mut items, mut ready) = (Vec::new(), Vec::new());
     for (i, finding) in findings.iter().enumerate().rev() {
         let is_selected = selection.contains(&i);
@@ -63,6 +67,12 @@ pub fn plan(
             let inner = inner.display();
             let error = format!("{inner} is inside and would move too.");
             step = Step::Refused(Failure::new(error, "Select both.").into());
+        }
+        let other = finding.may_be_copy_of.as_deref();
+        if let (Step::Ready, Some(other)) = (&step, other.filter(|other| selected.contains(other)))
+        {
+            let error = format!("{} would move too, and one has to stay.", other.display());
+            step = Step::Refused(Failure::new(error, "Choose only one.").into());
         }
         if is_selected && step == Step::Ready {
             ready.push(i);
@@ -96,6 +106,7 @@ pub(crate) fn plan_item(finding: &Finding, step: Step) -> PlanItem {
         id: finding.id,
         bytes: finding.freed,
         entry: finding.entry.clone().into_owned(),
+        copy_of: finding.may_be_copy_of.clone(),
         step,
     }
 }
@@ -130,6 +141,11 @@ fn shared<'p>(paths: impl IntoIterator<Item = &'p PathBuf>, others: &HashSet<Pat
         }
     }
     shared
+}
+
+/// Then removing it frees nothing.
+pub(crate) fn shares_all(file: &Path, meta: &Metadata) -> bool {
+    shared([&file.to_owned()], &HashSet::new()) >= meta.blocks() * 512
 }
 
 /// Without changing when it was last read, where that is allowed.
@@ -185,7 +201,7 @@ pub fn apply(
     let mut stayed: Vec<&Path> = Vec::new();
     let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
     let ready = ready.take_while(|_| !stop.load(Ordering::Relaxed));
-    let results = ready.map(|item| {
+    let results = ready.map_while(|item| {
         let refuse = |reason: Reason| {
             let why = Failure::from(reason);
             // It stays either way, so it doesn't matter if this can't be logged.
@@ -206,10 +222,18 @@ pub fn apply(
                 let error = format!("{} is inside and has to stay.", inner.display());
                 Err(Failure::new(error, "").into())
             }
-            None => check(item, &catalog.reloaded()),
+            None => check(item, &catalog.reloaded(), stop),
         };
+        // Comparing takes long, so it stops halfway.
+        if item.copy_of.is_some() && stop.load(Ordering::Relaxed) {
+            return None;
+        }
         let result = result.map_err(refuse).and_then(|()| {
-            let moved = trash.trash(store, &item.path, item.id, &item.entry.name);
+            let name = match item.copy_of {
+                Some(_) => &BUILT_IN.downloads.exact_copy,
+                None => &item.entry.name,
+            };
+            let moved = trash.trash(store, &item.path, item.id, name);
             moved.map_err(Failure::from)
         });
         if result.is_err() {
@@ -219,13 +243,13 @@ pub fn apply(
             let _ = store.remove_reviewed(&item.path);
         }
         on_item(item, &result);
-        result
+        Some(result)
     });
     results.collect()
 }
 
 /// The Trash itself refuses symlinks, other drives, and anything else that is at this path now.
-fn check(item: &PlanItem, catalog: &Catalog) -> Result<(), Reason> {
+fn check(item: &PlanItem, catalog: &Catalog, stop: &AtomicBool) -> Result<(), Reason> {
     let path = &item.path;
     if let Some(error) = catalog.rules_error() {
         return Err(Reason::Other(error.into()));
@@ -237,7 +261,19 @@ fn check(item: &PlanItem, catalog: &Catalog) -> Result<(), Reason> {
         return Err(must_stay(entry));
     }
 
-    check_unused(path, &OpenFiles::current().map_err(Failure::from)?)
+    let look = || Ok::<_, Reason>(OpenFiles::current().map_err(Failure::from)?);
+    let Some(other) = &item.copy_of else {
+        return check_unused(path, &look()?);
+    };
+    let compared = copies::compare(path, other, catalog, stop, &|_| {})?;
+    let open = look()?;
+    check_unused(path, &open)?;
+    check_unused(other, &open)?;
+    // Nothing slow comes between this and the move.
+    match State::of(path, other).is_ok_and(|now| now == compared) {
+        true => Ok(()),
+        false => Err(copies::changed().into()),
+    }
 }
 
 pub(crate) fn check_unused(path: &Path, open: &OpenFiles) -> Result<(), Reason> {

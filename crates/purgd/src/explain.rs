@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use purgd_core::catalog::{Clean, Verdict};
 use purgd_core::engine::{Details, Engine, Failure, Found, Group, Item};
 use serde_json::json;
@@ -5,8 +7,8 @@ use serde_json::json;
 use crate::Outcome;
 use crate::scan::{listed, look};
 use crate::screen::{
-    Line, Screen, Span, Style, ago, bold, count, dim, green, label, look_first, next, plain, quote,
-    size, yellow,
+    Line, Screen, Span, Style, ago, bar, bold, count, dim, green, label, look_first, next, plain,
+    quote, size, yellow,
 };
 
 pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
@@ -14,7 +16,11 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
     let report = found.report();
     let at = report.find(text, &screen.home)?;
     let item = &report.items[at];
-    let details = found.explain(item);
+    let bytes = item.finding.may_be_copy_of.as_ref();
+    let bytes = bytes.map(|_| item.finding.freed);
+    let details = comparing(engine, screen, bytes, |progress| {
+        found.explain(item, progress)
+    })?;
     if screen.options.json {
         screen.json(&json!(details));
         return Ok(true);
@@ -28,12 +34,16 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
         Group::Kept => dim("●  Kept"),
         Group::System => dim("●  System"),
     };
-    let head = head(&entry.name, state, finding.freed, screen);
+    let head = head(finding.exact_name(), state, finding.freed, screen);
 
     let mut about = vec![fact("Where", screen.tidy(&finding.path))];
     // A user's rule doesn't have to say this.
     if !entry.what.is_empty() {
         about.push(fact("What it is", sentence(&entry.what)));
+    }
+    if let Some(other) = &finding.may_be_copy_of {
+        let text = format!("{}, every byte compared", screen.tidy(other));
+        about.push(fact("The same as", text));
     }
     if finding.verdict == Verdict::Review {
         let why = finding.reason.as_deref().or(entry.condition.as_deref());
@@ -88,6 +98,29 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
         _ => screen.suggest_scan("purgd leaves this alone."),
     }
     Ok(true)
+}
+
+/// Without `bytes` there is nothing to compare, and no progress.
+pub fn comparing<T: Send>(
+    engine: &Engine,
+    screen: &mut Screen,
+    bytes: Option<u64>,
+    work: impl FnOnce(&dyn Fn(u64)) -> T + Send,
+) -> T {
+    let Some(all) = bytes else {
+        return work(&|_| {});
+    };
+    let done = AtomicU64::new(0);
+    let picture = |spinner: &str, _: &Screen| {
+        let done = done.load(Ordering::Relaxed).min(all);
+        let mut line = vec![green(spinner), plain("  Comparing every byte  ")];
+        line.extend(bar(done, all, 20));
+        line.push(dim(format!("  {} of {}", size(done), size(all))));
+        vec![line, Vec::new(), vec![dim("   Ctrl+C stops it.")]]
+    };
+    screen.during(&engine.stop, &picture, || {
+        work(&|bytes| done.store(bytes, Ordering::Relaxed))
+    })
 }
 
 fn ask(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(), Failure> {

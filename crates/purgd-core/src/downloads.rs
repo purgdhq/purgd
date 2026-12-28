@@ -1,5 +1,7 @@
-//! Old installers right in the Downloads folder. These are the user's own files, so what isn't
+//! Old installers and possible copies, right in the Downloads folder. These are the user's own files, so what isn't
 //! certain is left out, and nothing is offered without a look.
+
+pub(crate) mod copies;
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
@@ -9,6 +11,7 @@ use std::fs::{self, Metadata};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use serde::Deserialize;
 
@@ -17,6 +20,9 @@ use crate::catalog::{BUILT_IN, Catalog, Entry, is_like};
 use crate::clean::open_quietly;
 use crate::leftovers::Places;
 use crate::platform::{OpenFiles, id_of};
+use crate::walker::Scan;
+
+const DAY: i64 = 24 * 60 * 60;
 
 /// Next to a download that isn't complete yet.
 const UNFINISHED: [&str; 3] = [".part", ".crdownload", ".aria2"];
@@ -29,6 +35,9 @@ pub(crate) struct Downloads {
     /// Names of such folders, if the program leaves nothing in them.
     synced_names: Vec<String>,
     installer: Vec<Installer>,
+    /// What it is once every byte was compared.
+    pub exact_copy: String,
+    copy: Entry,
 }
 
 #[derive(Deserialize)]
@@ -51,75 +60,104 @@ struct FileType {
     bytes: Vec<u8>,
 }
 
-/// Adds them to the findings, and takes their size off the Downloads folder.
-pub fn add_old_installers(
+/// A file right in the Downloads folder that nothing speaks against.
+struct Download {
+    path: PathBuf,
+    name: OsString,
+    meta: Metadata,
+}
+
+/// Adds old installers and possible copies to the findings, and takes their size off the Downloads
+/// folder. Returns the downloads that couldn't be compared.
+pub(crate) fn add(
     places: &Places,
     catalog: &Catalog,
     open: &OpenFiles,
     now: i64,
+    scan: &Scan,
+    stop: &AtomicBool,
     findings: &mut Vec<Finding>,
-) {
+) -> BTreeSet<PathBuf> {
     let home = &places.home.path;
     let is_downloads = |found: &Finding| {
         // Never true for a rule of the user.
         found.entry.is_downloads() && found.path.starts_with(home)
     };
     let Some(outer) = findings.iter().position(is_downloads) else {
-        return;
+        return BTreeSet::new();
     };
     let (folder, id) = (findings[outer].path.clone(), findings[outer].id);
     let is_same = |meta: &Metadata| meta.is_dir() && id_of(meta) == id;
     let owner = match fs::symlink_metadata(&folder) {
         Ok(meta) if is_same(&meta) => meta.uid(),
-        _ => return,
+        _ => return BTreeSet::new(),
     };
     let Ok(names) = names_in(&folder) else {
-        return;
+        return BTreeSet::new();
     };
     if is_synced(&folder, home) {
-        return;
+        return BTreeSet::new();
     }
     let mounted = mounted_images(places.root);
     let menus = LazyCell::new(|| menu_entries(places));
-    for name in &names {
-        let path = folder.join(name);
-        let Some((meta, installer)) = installer(&path, name) else {
-            continue;
-        };
-        let entry = &installer.entry;
-        // Some downloads get the date they had on the server, so when it arrived counts too.
-        let newest = meta.mtime().max(meta.ctime());
-        let is_old = entry
-            .older_than_days
-            .is_some_and(|days| now - newest >= i64::from(days) * 24 * 60 * 60);
-        let is_unfinished = UNFINISHED.iter().any(|end| {
-            let mut other = name.clone();
-            other.push(end);
-            names.contains(&other)
-        });
+    let may_be_used = |download: &Download| {
+        let can_start = download.meta.mode() & 0o111 != 0;
+        let menus = || menus.as_ref();
+        can_start || menus().is_none_or(|menus| is_named(&download.name, menus))
+    };
+    let downloads = names.into_iter().filter_map(|name| {
+        let path = folder.join(&name);
+        let meta = fs::symlink_metadata(&path).ok()?;
+        let is_own = meta.is_file() && meta.uid() == owner && meta.nlink() == 1;
+        if !is_own || is_unfinished(&path) {
+            return None;
+        }
         let is_known = catalog
             .find(&path)
             .is_some_and(|found| found.entry.is_downloads());
-        let is_in_use = open.in_use.contains_key(&id_of(&meta)) || mounted.contains(name);
-        let is_own = meta.uid() == owner && meta.nlink() == 1;
-        let may_be_used = || {
-            let can_start = meta.mode() & 0o111 != 0;
-            can_start || menus.as_ref().is_none_or(|menus| is_named(name, menus))
+        let is_in_use = open.in_use.contains_key(&id_of(&meta)) || mounted.contains(&name);
+        (is_known && !is_in_use).then_some(Download { path, name, meta })
+    });
+    let downloads: Vec<_> = downloads.collect();
+    let mut copies = copies::find(
+        &downloads,
+        &findings[outer],
+        findings,
+        scan,
+        catalog,
+        open,
+        stop,
+    );
+    for download in downloads {
+        // Some downloads get the date they had on the server, so when it arrived counts too.
+        let newest = download.meta.mtime().max(download.meta.ctime());
+        let copy_of = copies.found.remove(&download.path);
+        let copy_of = copy_of.filter(|_| !may_be_used(&download));
+        let entry = match &copy_of {
+            Some(_) => &BUILT_IN.downloads.copy,
+            None => {
+                let Some(installer) = installer(&download) else {
+                    continue;
+                };
+                let days = installer.entry.older_than_days;
+                let is_old = days.is_some_and(|days| now - newest >= i64::from(days) * DAY);
+                if !is_old || installer.is_app && may_be_used(&download) {
+                    continue;
+                }
+                &installer.entry
+            }
         };
-        let is_safe_to_ask = is_old && is_known && is_own && !is_unfinished && !is_in_use;
-        if !is_safe_to_ask || installer.is_app && may_be_used() {
-            continue;
-        }
-        let size = meta.blocks() * 512;
+        let size = download.meta.blocks() * 512;
         findings[outer].freed = findings[outer].freed.saturating_sub(size);
         findings.push(Finding {
             about: None,
-            path,
-            id: id_of(&meta),
+            path: download.path,
+            id: id_of(&download.meta),
             source: Source::Download,
             verdict: entry.verdict(),
             clean: Some(entry.clean),
             entry: Cow::Borrowed(entry),
+            may_be_copy_of: copy_of,
             reason: None,
             freed: size,
             newest,
@@ -130,6 +168,15 @@ pub fn add_old_installers(
             in_use: BTreeSet::new(),
         });
     }
+    copies.not_compared
+}
+
+fn is_unfinished(path: &Path) -> bool {
+    UNFINISHED.iter().any(|end| {
+        let mut other = path.as_os_str().to_owned();
+        other.push(end);
+        fs::symlink_metadata(other).is_ok()
+    })
 }
 
 fn names_in(folder: &Path) -> io::Result<BTreeSet<OsString>> {
@@ -138,16 +185,16 @@ fn names_in(folder: &Path) -> io::Result<BTreeSet<OsString>> {
 }
 
 /// `None` if the name and what is in the file don't agree.
-fn installer(path: &Path, name: &OsStr) -> Option<(Metadata, &'static Installer)> {
-    let name = name.to_str()?.to_lowercase();
+fn installer(download: &Download) -> Option<&'static Installer> {
+    let name = download.name.to_str()?.to_lowercase();
     let mut installers = BUILT_IN.downloads.installer.iter();
     let has_ending = |file_type: &&FileType| name.ends_with(&file_type.ending);
     let installer = installers.find(|one| one.types.iter().any(|t| has_ending(&t)))?;
-    if !fs::symlink_metadata(path).ok()?.is_file() {
+    let file = open_quietly(&download.path).ok()?;
+    let meta = file.metadata().ok()?;
+    if id_of(&meta) != id_of(&download.meta) {
         return None;
     }
-    let file = open_quietly(path).ok()?;
-    let meta = file.metadata().ok().filter(Metadata::is_file)?;
     let has_bytes = |file_type: &FileType| {
         let from_end = || meta.len().checked_add_signed(file_type.at);
         let at = u64::try_from(file_type.at).ok().or_else(from_end);
@@ -156,7 +203,7 @@ fn installer(path: &Path, name: &OsStr) -> Option<(Metadata, &'static Installer)
         is_read && bytes == file_type.bytes
     };
     let is_real = installer.types.iter().filter(has_ending).any(has_bytes);
-    is_real.then_some((meta, installer))
+    is_real.then_some(installer)
 }
 
 /// Moving a file out of such a folder removes it on the other computers too.

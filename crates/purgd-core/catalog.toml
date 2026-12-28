@@ -1556,6 +1556,17 @@ tool-command = "sudo apt-get purge 'linux-*-<version>'"
 # In the home itself, `.dropbox` is only its settings. Dropbox, Nextcloud and ownCloud, Syncthing, Resilio, MEGA.
 synced-with = [".dropbox.cache", ".sync_*.db", "._sync_*.db", ".stfolder", ".sync", ".megaignore"]
 synced-names = ["OneDrive", "Insync", "Seafile", "MEGA", "Google Drive"]
+exact-copy = "Exact copy"
+
+# Found by src/downloads/copies.rs, if the other one is in Documents, Pictures or Videos, or
+# in Downloads with the same name without a number, like `a (1).deb` and `a.deb`.
+[downloads.copy]
+name = "Possible copy"
+verdict = "review"
+what = "A file that you downloaded"
+if-removed = "The other one stays"
+comes-back = false
+condition = "Only you know whether you need it in both places"
 
 [[downloads.installer]]
 types = [

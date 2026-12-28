@@ -14,6 +14,7 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 - `purgd rules` shows an example if you have no rules, and the README has two.
 - Old installers and disk images in Downloads, such as `.deb`, `.rpm` and `.iso`, are listed one by one after 30 days. They always need a look first.
 - AppImages in Downloads as well, but only if they aren't executable and no menu entry names them.
+- Downloads from 1 MB that you may also have in Documents, Pictures or Videos, or twice in Downloads, such as `a.deb` and `a (1).deb`. They always need a look. `purgd explain` and `purgd clean` compare every byte first, and the other one always stays.
 
 ### Changed
 

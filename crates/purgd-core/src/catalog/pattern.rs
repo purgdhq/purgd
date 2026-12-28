@@ -94,14 +94,33 @@ impl Pattern {
         resolved
     }
 
-    /// Also where the user moved the folder that it is in.
-    pub(crate) fn places(&self, home: &Home) -> Vec<Self> {
+    /// The places in it, or itself if there are none.
+    pub(super) fn with(&self, inside: &[Self]) -> Vec<Self> {
+        let add = |inside: &Self| Self {
+            in_home: self.in_home,
+            parts: [&*self.parts, &inside.parts].concat(),
+        };
+        match inside {
+            [] => vec![self.clone()],
+            _ => inside.iter().map(add).collect(),
+        }
+    }
+
+    /// Also where the user moved the folder that it is in. If it is that folder itself, only
+    /// `known` in it, as the user can keep other things there too.
+    pub(crate) fn places(&self, home: &Home, known: &[Self]) -> Vec<Self> {
         let moved = home.moved.iter().filter(|_| self.in_home);
-        let moved = moved.filter_map(|(usual, folder)| {
-            let inside = self.parts.strip_prefix(&*Self::exactly(usual).parts)?;
-            let mut place = Self::exactly(folder);
-            place.parts.extend_from_slice(inside);
-            Some(place)
+        let moved = moved.flat_map(|(usual, folder)| {
+            let inside = self.parts.strip_prefix(&*Self::exactly(usual).parts);
+            let inside: Vec<_> = match inside {
+                Some([]) => known.iter().map(|known| &*known.parts).collect(),
+                inside => inside.into_iter().collect(),
+            };
+            inside.into_iter().map(move |inside| {
+                let mut place = Self::exactly(folder);
+                place.parts.extend_from_slice(inside);
+                place
+            })
         });
         iter::once(self.resolve(&home.path)).chain(moved).collect()
     }

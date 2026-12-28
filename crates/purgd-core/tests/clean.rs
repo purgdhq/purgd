@@ -343,3 +343,32 @@ fn space_shared_with_copies_is_not_counted() {
         assert_eq!(after.items[0].bytes, after.bytes, "{fs_type}");
     }
 }
+
+#[test]
+fn moved_folders_count_once_and_links_lead_nowhere() {
+    let files = "me/ai/hub/models--a/x me/ai/hub/mine/x me/ai/token me/.ssh/blobs/x \
+        me/torch/hub/x me/torch/x me/link2/x";
+    let mut setup = Setup::new(files, "");
+    symlink(setup.path("me/.ssh"), setup.path("me/link")).unwrap();
+    let root = setup.fixture.root();
+    let home = Home::with_variables(root.join("me"), |name| match name {
+        "HF_HOME" => Some(root.join("me/ai").into()),
+        "HF_HUB_CACHE" | "HUGGINGFACE_HUB_CACHE" => Some(root.join("me/ai/hub").into()),
+        "OLLAMA_MODELS" => Some(root.join("me/link").into()),
+        "TORCH_HOME" => Some(root.join("me/torch").into()),
+        "MAMBA_ROOT_PREFIX" => Some(root.join("me/not-there").into()),
+        _ => None,
+    });
+    setup.catalog = Catalog::new(&home, Family::Apt);
+    setup.home = home;
+    let scan = walk(&[root], std::slice::from_ref(&setup.home), &[]);
+    let assessment = assess(&scan, &setup.catalog, &OpenFiles::default());
+    let found = assessment.findings.iter().map(|found| {
+        let path = found.path.strip_prefix(setup.path("me")).unwrap();
+        (path.to_str().unwrap(), found.clean.is_some())
+    });
+    let mut found: Vec<_> = found.collect();
+    found.sort_unstable();
+    let expected = [(".ssh", false), ("ai/hub", true), ("torch/hub", true)];
+    assert_eq!(found, expected);
+}

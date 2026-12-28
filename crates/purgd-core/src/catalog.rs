@@ -60,6 +60,13 @@ pub struct Entry {
     /// The name in `user-dirs.dirs` that says where it really is.
     #[serde(skip_serializing)]
     user_dir: Option<String>,
+    /// What counts if a variable names the folder itself, and the user can keep more there.
+    #[serde(skip_serializing)]
+    known: Vec<Pattern>,
+    /// Names the folders that this is about, if their own name is the one in `path`. Of those,
+    /// only what is `known`, or else all.
+    #[serde(skip_serializing)]
+    variable: Option<String>,
     /// Only for user rules, like the two below.
     #[serde(skip_serializing)]
     protect: bool,
@@ -195,41 +202,58 @@ impl Catalog {
     pub fn new(home: &Home, family: Family) -> Self {
         let user_dirs = fs::read(home.config().join("user-dirs.dirs")).ok();
         let user_dirs = user_dirs.as_deref().map(String::from_utf8_lossy);
-        // With settings right in the home, `~/.config/*/logs` would be `~/*/logs`.
-        let narrow = home.without_wide();
         let applies = |e: &&Entry| e.families.as_ref().is_none_or(|f| f.contains(&family));
         let entries = BUILT_IN.entry.iter().filter(applies).cloned();
         let sensitive = SENSITIVE.iter().map(|path| Entry {
             path: path.clone(),
             ..PRIVATE.clone()
         });
-        let built_in = entries.chain(sensitive).flat_map(|entry| {
-            let paths = match (&entry.user_dir, &user_dirs) {
-                (Some(key), Some(text)) => {
-                    let folder = user_dir(text, key, &home.path);
-                    folder.iter().map(Pattern::exactly).collect()
-                }
-                _ if entry.verdict() == Verdict::Protected => entry.path.places(home),
-                _ => entry.path.places(&narrow),
-            };
-            let entry = move |path| Entry {
-                path,
-                ..entry.clone()
-            };
-            paths.into_iter().map(entry)
+        let entries: Vec<_> = entries.chain(sensitive).collect();
+        let places = |narrow: &Home| -> Vec<Entry> {
+            let placed = entries.iter().flat_map(|entry| {
+                let paths = match (&entry.variable, &entry.user_dir, &user_dirs) {
+                    (Some(variable), ..) => {
+                        let listed = narrow.moved.iter().filter(|(name, _)| name == variable);
+                        let folders = listed.map(|(_, folder)| Pattern::exactly(folder));
+                        let name = entry.path.parts.last();
+                        let is_named = |at: &Pattern| {
+                            name.zip(at.parts.last())
+                                .is_some_and(|(name, own)| name.meets(own))
+                        };
+                        folders
+                            .filter(is_named)
+                            .flat_map(|at| at.with(&entry.known))
+                            .collect()
+                    }
+                    (_, Some(key), Some(text)) => {
+                        let folder = user_dir(text, key, &home.path);
+                        folder.iter().map(Pattern::exactly).collect()
+                    }
+                    _ if entry.verdict() == Verdict::Protected => entry.path.places(home, &[]),
+                    _ => entry.path.places(narrow, &entry.known),
+                };
+                let entry = move |path| Entry {
+                    path,
+                    ..entry.clone()
+                };
+                paths.into_iter().map(entry)
+            });
+            placed.collect()
+        };
+        let (all, usual) = (places(home), places(&home.only(|_, _| false)));
+        // A variable makes nothing cleanable that has to stay or needs a look without it. And with
+        // settings right in the home, `~/.config/*/logs` would be `~/*/logs`.
+        let narrow = home.only(|name, folder| {
+            let at = Pattern::exactly(folder);
+            let is_safe = |e: &Entry| matches!(e.verdict(), Verdict::Safe | Verdict::SafeIf);
+            let is_own = |e: &Entry| e.variable.as_deref() == Some(name) && e.path == at;
+            let mut stricter = all.iter().filter(|entry| !is_safe(entry) && !is_own(entry));
+            !home.path.starts_with(folder) && !stricter.any(|entry| at.is_inside(&entry.path))
         });
-        let mut built_in: Vec<_> = built_in.collect();
-        // A variable that points into Documents doesn't make anything there less protected.
-        let moved = home
-            .moved
-            .iter()
-            .map(|(_, folder)| Pattern::exactly(folder));
-        let is_guarded = |at: &Pattern| protected(&built_in).any(|e| at.is_inside(&e.path));
-        let guarded: Vec<_> = moved.filter(is_guarded).collect();
-        built_in.retain(|entry| {
-            entry.verdict() == Verdict::Protected
-                || !guarded.iter().any(|at| entry.path.is_inside(at))
-        });
+        let mut built_in = places(&narrow);
+        // The usual rule holds for a usual place.
+        let is_usual = |at: &Pattern| usual.iter().any(|entry| at.is_inside(&entry.path));
+        built_in.retain(|entry| entry.variable.is_none() || !is_usual(&entry.path));
         Self {
             home: home.path.clone(),
             built_in,
@@ -311,8 +335,12 @@ impl Catalog {
         if !rule.path.is_inside(&Pattern::exactly(&self.home)) {
             return Err("the path must be inside your home folder".into());
         }
-        if rule.clean == Clean::Tool || rule.tool_command.is_some() || rule.user_dir.is_some() {
-            return Err("a rule can't have clean, tool-command or user-dir".into());
+        let is_built_in =
+            rule.user_dir.is_some() || !rule.known.is_empty() || rule.variable.is_some();
+        if rule.clean == Clean::Tool || rule.tool_command.is_some() || is_built_in {
+            return Err(
+                "a rule can't have clean, tool-command, user-dir, known or variable".into(),
+            );
         }
         if rule.protect == rule.verdict.is_some() {
             return Err("a rule needs either a verdict or protect = true".into());

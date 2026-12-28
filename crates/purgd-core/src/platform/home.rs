@@ -1,18 +1,34 @@
 use std::env;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-const FOLDERS: [(&str, &str); 4] = [
+const FOLDERS: [(&str, &str); 7] = [
     ("XDG_CONFIG_HOME", ".config"),
     ("XDG_DATA_HOME", ".local/share"),
     ("XDG_CACHE_HOME", ".cache"),
     ("HF_HOME", ".cache/huggingface"),
+    ("HF_HUB_CACHE", ".cache/huggingface/hub"),
+    // Its older name.
+    ("HUGGINGFACE_HUB_CACHE", ".cache/huggingface/hub"),
+    ("OLLAMA_MODELS", ".ollama/models"),
+];
+
+/// What the catalog calls it, and what is between several folders. A variable can't have a zero.
+const LISTS: [(&str, &str, u8); 6] = [
+    ("CONDA_PKGS_DIRS", "CONDA_PKGS_DIRS", b','),
+    ("CONDA_ENVS_PATH", "CONDA_ENVS_PATH", b':'),
+    ("CONDA_ENVS_DIRS", "CONDA_ENVS_PATH", b':'),
+    ("MAMBA_ROOT_PREFIX", "MAMBA_ROOT_PREFIX", 0),
+    ("TORCH_HOME", "TORCH_HOME", 0),
+    ("HF_HOME", "HF_HOME", 0),
 ];
 
 #[derive(Clone, Debug)]
 pub struct Home {
     pub path: PathBuf,
-    /// Programs that don't know the variables still use the usual folder, so both count.
+    /// The usual folder, or the name from `LISTS`, and where it is now. Programs that don't know
+    /// the variables still use the usual folder, so both count.
     pub(crate) moved: Vec<(&'static str, PathBuf)>,
 }
 
@@ -36,7 +52,16 @@ impl Home {
             let is_moved = folder.is_absolute() && folder != path.join(usual);
             is_moved.then_some((*usual, folder))
         });
-        let moved = moved.collect();
+        let listed = LISTS.iter().flat_map(|(variable, name, between)| {
+            let list = value(variable).unwrap_or_default().into_vec();
+            let folders = list.split(|byte| byte == between).map(|folder| {
+                let folder = OsStr::from_bytes(folder.trim_ascii());
+                (*name, PathBuf::from(folder))
+            });
+            let folders = folders.filter(|(_, folder)| folder.is_absolute());
+            folders.collect::<Vec<_>>()
+        });
+        let moved = moved.chain(listed).collect();
         Self { path, moved }
     }
 
@@ -54,11 +79,10 @@ impl Home {
         folder.map_or_else(|| self.path.join(usual), |(_, folder)| folder.clone())
     }
 
-    /// Without the folders that were moved to the home itself or around it.
-    pub(crate) fn without_wide(&self) -> Self {
+    /// Only the moved folders that pass the test.
+    pub(crate) fn only(&self, test: impl Fn(&str, &Path) -> bool) -> Self {
         let mut home = self.clone();
-        home.moved
-            .retain(|(_, folder)| !home.path.starts_with(folder));
+        home.moved.retain(|(name, folder)| test(name, folder));
         home
     }
 

@@ -1,5 +1,7 @@
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use purgd_core::catalog::{Catalog, Clean, Match, Size, Verdict};
@@ -7,6 +9,18 @@ use purgd_core::platform::{Family, Home};
 use purgd_fixtures::Fixture;
 
 const FAMILIES: [Family; 4] = [Family::Apt, Family::Dnf, Family::Pacman, Family::Unknown];
+
+const VARIABLES: [&str; 9] = [
+    "HF_HOME",
+    "HF_HUB_CACHE",
+    "HUGGINGFACE_HUB_CACHE",
+    "OLLAMA_MODELS",
+    "TORCH_HOME",
+    "MAMBA_ROOT_PREFIX",
+    "CONDA_PKGS_DIRS",
+    "CONDA_ENVS_PATH",
+    "CONDA_ENVS_DIRS",
+];
 
 fn home() -> PathBuf {
     "/home/me".into()
@@ -63,7 +77,9 @@ fn tables(kind: &str) -> Vec<toml::Table> {
 #[test]
 fn every_built_in_entry_matches_its_own_path() {
     let catalogs = FAMILIES.map(|family| (family, built_in(family)));
-    for entry in tables("entry") {
+    // Without the variable, those have no place.
+    let has_place = |entry: &toml::Table| !entry.contains_key("variable");
+    for entry in tables("entry").into_iter().filter(has_place) {
         let text = |key: &str| entry[key].as_str().unwrap().to_owned();
         let pattern = text("path");
         let names = pattern.split('/').map(|name| match name {
@@ -129,9 +145,11 @@ fn built_in_entries_are_complete() {
             assert!(!entry.contains_key(key), "{path}: {key} is for user rules");
         }
         let roots = ["~/", "/var/", "/usr", "/boot", "/etc", "/opt", "/swap"];
-        assert!(roots.iter().any(|root| path.starts_with(root)), "{path}");
+        let has_root = roots.iter().any(|root| path.starts_with(root));
+        assert!(has_root != entry.contains_key("variable"), "{path}");
         assert!(verdict != "protected" || !path.contains("**"), "{path}");
-        assert!(paths.insert(path.to_owned()), "{path} is listed twice");
+        let is_new = paths.insert((path.to_owned(), format!("{:?}", entry.get("known"))));
+        assert!(is_new, "{path} is listed twice");
     }
 }
 
@@ -222,6 +240,8 @@ fn rules_with_other_mistakes() {
         ("verdict = 'safe'\ntool-command = 'rm'", "can't have clean"),
         ("verdict = 'safe'\nclean = 'tool'", "can't have clean"),
         ("verdict = 'safe'\nuser-dir = 'X'", "can't have clean"),
+        ("verdict = 'safe'\nvariable = 'X'", "can't have clean"),
+        ("verdict = 'safe'\nknown = ['/x']", "can't have clean"),
         (
             "verdict = 'safe'\ncolour = 'red'",
             "line 5: unknown field `colour`",
@@ -351,6 +371,10 @@ fn moved_folders_are_known_as_well() {
         "XDG_DATA_HOME /home/me/d ~/.local/share /keyrings",
         "XDG_CACHE_HOME /data/cache ~/.cache /pip",
         "HF_HOME /data/ai ~/.cache/huggingface /hub",
+        "OLLAMA_MODELS /data/ai ~/.ollama/models /blobs",
+        "HF_HUB_CACHE /data/hub ~/.cache/huggingface/hub /models--a--b",
+        "HF_HUB_CACHE /data/hub ~/.cache/huggingface/hub /datasets--a",
+        "HUGGINGFACE_HUB_CACHE /data/hub ~/.cache/huggingface/hub /spaces--a",
         // Settings right in the home: only what is protected counts.
         "XDG_CONFIG_HOME /home/me ~/.config /chromium",
     ] {
@@ -374,6 +398,7 @@ fn what_the_user_chose_or_made_needs_a_look() {
     let paths = "/usr/share/ollama/.ollama/models ~/.ollama/models ~/.lmstudio/models \
         ~/.cache/lm-studio/models ~/.cache/huggingface/hub ~/.cache/huggingface/datasets \
         ~/.local/share/nomic.ai/GPT4All/a.gguf ~/.cache/gpt4all \
+        ~/.var/app/io.gpt4all.gpt4all/data/nomic.ai/GPT4All/a.gguf \
         ~/miniconda3/envs ~/anaconda3/envs ~/miniforge3/envs ~/mambaforge/envs ~/.conda/envs \
         ~/.local/share/mamba/envs ~/micromamba/envs ~/.cache/pypoetry \
         ~/.local/share/containers/storage ~/.m2/repository ~/.cache/spotify ~/Downloads \
@@ -396,6 +421,7 @@ fn what_is_next_to_a_known_place_is_never_offered() {
         "~/.local/share/nomic.ai/GPT4All/gpt4all-1.chat",
         "~/.local/share/nomic.ai/GPT4All/localdocs_v3.db",
         "~/micromamba/bin",
+        "~/.var/app/io.gpt4all.gpt4all/data/nomic.ai/GPT4All/localdocs_v3.db",
         "/var/log/syslog",
         "/var/log/btmp",
         "/var/log/messages",
@@ -437,6 +463,193 @@ fn a_variable_does_not_open_a_protected_folder() {
     assert_eq!(podman, Verdict::Review);
 }
 
+/// All that a variable could name, with everything known that could be in it.
+#[test]
+fn a_variable_makes_nothing_cleanable_that_was_not() {
+    let bad = OsStr::from_bytes(b"/data/\xff").to_owned();
+    let folders = "|.|models|../me|/|/home|/home/me|/home/me/|/home/me/.|/home/me/x/..|\
+        /home/me/x/../.ssh|/home/me/.ssh|/home/me/.gnupg/x|/home/me/.config/chromium|\
+        /home/me/.local/share/keyrings|/home/me/Documents|/home/me/Documents/ai|\
+        /home/me/Downloads|/home/me/.rustup/toolchains|/home/me/.ollama|/home/me/.lmstudio/models|\
+        /home/me/.cache/huggingface/hub|/usr|/usr/share/ollama/.ollama/models|/opt|\
+        /opt/miniconda3|/etc|/var/lib/docker|pkgs|../envs|/home/me/x/../.ssh/pkgs|\
+        /home/me/.ssh/pkgs|/home/me/.gnupg/envs|/home/me/Documents/pkgs|/home/me/Documents/envs|\
+        /home/me/Downloads/pkgs|/home/me/.rustup/toolchains/envs|/home/me/miniconda3/pkgs|\
+        /home/me/miniconda3/envs|/opt/miniconda3/pkgs|/opt/miniconda3/envs|/usr/pkgs|/etc/envs";
+    let folders = folders.split('|').map(OsString::from);
+    let inside = "|hub|hub/a|blobs|pkgs|envs|models--a|datasets--a|spaces--a|datasets|xet|a|token";
+    let level = |catalog: &Catalog, path: &Path| match catalog.find(path) {
+        Some(found) if found.entry.clean == Clean::Trash => match found.entry.verdict() {
+            Verdict::Safe | Verdict::SafeIf => 2,
+            Verdict::Review => 1,
+            _ => 0,
+        },
+        _ => 0,
+    };
+    let usual = built_in(Family::Unknown);
+    for folder in folders {
+        let text = folder.to_str().unwrap();
+        // In a list, at each place.
+        let single = VARIABLES
+            .iter()
+            .map(|variable| (*variable, text.to_owned()));
+        let lists = [
+            ("CONDA_PKGS_DIRS", ","),
+            ("CONDA_ENVS_PATH", ":"),
+            ("CONDA_ENVS_DIRS", ":"),
+        ];
+        let lists = lists.into_iter().flat_map(|(variable, between)| {
+            let all = ["/data/pkgs", text, "/data/envs", text];
+            [&all[..2], &all[1..3], &all[..]].map(|list| (variable, list.join(between)))
+        });
+        for (variable, value) in single.chain(lists) {
+            let catalog = Catalog::new(&moved(variable, Path::new(&value)), Family::Unknown);
+            for inside in inside.split('|') {
+                for around in [
+                    Path::new(&folder),
+                    &home().join(&folder),
+                    Path::new("/home/me"),
+                ] {
+                    let path = around.join(inside);
+                    // Only what is right for this variable, and in a folder of its own.
+                    let is_own = folder == "/home/me/.ollama" && around == Path::new(&folder);
+                    let (now, before) = (level(&catalog, &path), level(&usual, &path));
+                    assert!(now <= before || is_own, "{variable}={folder:?}: {path:?}");
+                }
+            }
+            for path in ["~/.ollama/models", "~/.cache/pip", "/opt/miniconda3/pkgs"] {
+                assert_eq!(verdict(&catalog, path), verdict(&usual, path), "{folder:?}");
+            }
+        }
+    }
+    // It doesn't have to be readable text.
+    let catalog = Catalog::new(&moved("OLLAMA_MODELS", Path::new(&bad)), Family::Unknown);
+    let found = catalog.find(&Path::new(&bad).join("blobs")).unwrap();
+    assert_eq!(found.entry.verdict(), Verdict::Review);
+    // The folder itself can hold anything.
+    for variable in VARIABLES {
+        let catalog = Catalog::new(&moved(variable, Path::new("/data/x")), Family::Unknown);
+        for path in ["/data/x", "/data/x/mine", "/data", "/data/x/blobs2"] {
+            assert!(
+                catalog.find(Path::new(path)).is_none(),
+                "{variable}: {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn of_two_variables_for_one_folder_the_stricter_counts() {
+    for (torch, hugging_face) in [
+        ("/data/ai", "HF_HOME /data/ai"),
+        ("/data/ai/hub", "HF_HOME /data/ai"),
+        ("/data/hub/models--a", "HF_HUB_CACHE /data/hub"),
+    ] {
+        let (name, folder) = hugging_face.split_once(' ').unwrap();
+        let home = Home::with_variables(home(), |variable| match variable {
+            "TORCH_HOME" => Some(torch.into()),
+            _ => (variable == name).then(|| folder.into()),
+        });
+        let catalog = Catalog::new(&home, Family::Unknown);
+        let path = format!("{torch}/hub");
+        assert_eq!(verdict(&catalog, &path), Verdict::Review, "{path}");
+    }
+}
+
+#[test]
+fn moved_mamba_pytorch_and_hugging_face_need_a_look() {
+    let usual = built_in(Family::Unknown);
+    for (variable, inside) in [
+        ("MAMBA_ROOT_PREFIX", "pkgs"),
+        ("MAMBA_ROOT_PREFIX", "envs"),
+        ("TORCH_HOME", "hub"),
+        ("HF_HOME", "xet"),
+    ] {
+        for folder in ["~/dev", "/data/a:b,c"] {
+            let at = folder.replace('~', "/home/me");
+            let catalog = Catalog::new(&moved(variable, Path::new(&at)), Family::Unknown);
+            let found = find(&catalog, &format!("{folder}/{inside}/a"));
+            assert_eq!(found.entry.verdict(), Verdict::Review, "{folder}");
+            assert!(
+                found
+                    .entry
+                    .condition
+                    .as_ref()
+                    .unwrap()
+                    .contains("a setting chose")
+            );
+        }
+        // The usual rule holds for a usual place.
+        for folder in [
+            "~/.local/share/mamba",
+            "~/micromamba",
+            "~/miniforge3",
+            "~/.cache/torch",
+            "~/.cache/huggingface",
+        ] {
+            let at = folder.replace('~', "/home/me");
+            let catalog = Catalog::new(&moved(variable, Path::new(&at)), Family::Unknown);
+            let path = PathBuf::from(at).join(inside);
+            if let Some(known) = usual.find(&path) {
+                assert_eq!(catalog.find(&path).unwrap().entry, known.entry, "{path:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn of_a_list_only_folders_named_by_conda_count_and_they_need_a_look() {
+    for (variable, between, name) in [
+        ("CONDA_PKGS_DIRS", ',', "pkgs"),
+        ("CONDA_ENVS_PATH", ':', "envs"),
+        ("CONDA_ENVS_DIRS", ':', "envs"),
+    ] {
+        let bad = [b"/data/\xff/", name.as_bytes()].concat();
+        let list = "/a/N| /b/N/ |/home/me/N|/data/mine|/a/N2|/a/x.N|/home/me/my-N||N|/home/me/miniconda3/N"
+            .replace('N', name)
+            .replace('|', &between.to_string());
+        let list = [list.as_bytes(), &[between as u8], &bad].concat();
+        let home = Home::with_variables(home(), |asked| match asked {
+            // Two variables for one folder.
+            "MAMBA_ROOT_PREFIX" => Some("/a".into()),
+            "CONDA_ENVS_PATH" | "CONDA_ENVS_DIRS" if name == "envs" => {
+                Some(OsStr::from_bytes(&list).into())
+            }
+            _ => (asked == variable).then(|| OsStr::from_bytes(&list).into()),
+        });
+        let catalog = Catalog::new(&home, Family::Unknown);
+        let folders = ["/a", "/b", "/home/me"].map(|around| Path::new(around).join(name));
+        for folder in folders
+            .iter()
+            .map(|f| &**f)
+            .chain([Path::new(OsStr::from_bytes(&bad))])
+        {
+            let found = catalog.find(&folder.join("a")).unwrap();
+            assert_eq!(found.entry.verdict(), Verdict::Review, "{folder:?}");
+            assert!(
+                found
+                    .entry
+                    .condition
+                    .as_ref()
+                    .unwrap()
+                    .contains("a setting chose")
+            );
+            assert_eq!(found.folder, folder);
+        }
+        for other in ["/data/mine", "/a/N2", "/a/x.N", "/home/me/my-N", "/a/other"] {
+            let other = other.replace('N', name);
+            assert!(catalog.find(Path::new(&other)).is_none(), "{other}");
+        }
+        // The usual rule holds for a usual place.
+        let path = format!("~/miniconda3/{name}");
+        let usual = built_in(Family::Unknown);
+        assert_eq!(
+            find(&catalog, &path).entry.name,
+            find(&usual, &path).entry.name
+        );
+    }
+}
+
 #[test]
 fn only_known_entries_are_exceptions_inside_protected_folders() {
     const OLLAMA: &str = "/usr/share/ollama/.ollama/models";
@@ -451,12 +664,17 @@ fn only_known_entries_are_exceptions_inside_protected_folders() {
         let around = Path::new(&path).parent().unwrap().to_str().unwrap();
         let around = catalog.find(Path::new(&around.replace('~', "/home/me")));
         let is_inside = around.is_some_and(|m| m.entry.verdict() == Verdict::Protected);
-        assert_eq!(is_inside, [OLLAMA, PODMAN].contains(&&*path), "{path}");
+        let is_exception = [OLLAMA, PODMAN].contains(&&*path) || path.starts_with("/opt/");
+        assert_eq!(is_inside, is_exception, "{path}");
     }
     assert_eq!(verdict(&catalog, &format!("{OLLAMA}/x")), Verdict::Review);
     for path in [
         "/usr/share/ollama/.ollama",
         "/usr/share/ollama/.ollama/models2",
+        "/opt/miniconda3",
+        "/opt/miniconda3/bin",
+        "/opt/miniconda3/envs/a",
+        "/opt/other/pkgs",
         "/usr/bin",
     ] {
         assert_eq!(verdict(&catalog, path), Verdict::Protected, "{path}");

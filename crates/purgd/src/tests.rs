@@ -254,6 +254,56 @@ fn clean_without_a_terminal_only_shows_the_plan() {
     ]);
 }
 
+/// Other files can be in it.
+#[test]
+fn yes_never_takes_a_folder_that_a_setting_chose() {
+    let now = SystemTime::now();
+    let fixture = Demo::new()
+        .fixture
+        .file("me/data/pkgs/numpy-2/a", 3_000_000, now)
+        .file("me/data/pkgs/thesis.odt", 2_000_000, now)
+        .file("me/data/mine/a", 2_000_000, now)
+        .file("me/dev/pkgs/my-own-code", 2_000_000, now)
+        .file("me/dev/hub/my-own-code", 2_000_000, now)
+        .file("me/dev/xet/my-own-code", 2_000_000, now);
+    let root = fixture.root();
+    let list = format!(
+        "{0}/me/data/pkgs,{0}/me/data/mine,{0}/me/data/pkgs",
+        root.display()
+    );
+    let home = Home::with_variables(root.join("me"), |name| match name {
+        "CONDA_PKGS_DIRS" => Some(list.clone().into()),
+        "MAMBA_ROOT_PREFIX" | "TORCH_HOME" | "HF_HOME" => Some(root.join("me/dev").into()),
+        _ => None,
+    });
+    let mut engine = Engine::new(home, Vec::new()).unwrap();
+    engine.root = root;
+    let demo = Demo { fixture, engine };
+    let scan = demo.plain("scan --all");
+    assert_eq!(
+        scan.text.matches("conda packages").count(),
+        1,
+        "{}",
+        scan.text
+    );
+    demo.plain("explain moved-conda")
+        .has(&["Needs a look", "a setting chose this folder"]);
+    assert!(
+        demo.plain("clean moved-conda --yes")
+            .text
+            .contains("Not moved")
+    );
+    demo.plain("clean --yes");
+    assert!(
+        demo.path("data/pkgs/numpy-2/a").exists() && demo.path("data/pkgs/thesis.odt").exists()
+    );
+    assert!(
+        demo.path("dev/pkgs/my-own-code").exists() && demo.path("dev/hub/my-own-code").exists()
+    );
+    assert!(demo.path("dev/xet/my-own-code").exists());
+    assert!(!demo.path(".cache/pip").exists());
+}
+
 #[test]
 fn yes_never_takes_review_items() {
     let demo = Demo::new();

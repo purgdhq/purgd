@@ -9,6 +9,10 @@
 #             is, as in other languages. `path` is only used if there is no such file.
 # verdict     safe, safe-if (with a condition), review, keep or protected.
 # comes-back  Whether it is made or downloaded again by itself.
+# known       What counts if a variable, such as OLLAMA_MODELS, names the folder of `path`
+#             itself. Left out, nothing does: the user can keep other things there too.
+# variable    A variable that names the folders this is about, one or several. Only those with
+#             the name in `path` count, and in them what is `known`, or else all.
 # clean       trash (the default), or tool with a tool-command for the user to run.
 # families    Only on these distros: apt, dnf, pacman. All, if left out.
 
@@ -559,6 +563,71 @@ what = "Packages that Maven downloaded, and those you installed yourself"
 if-removed = "Downloaded packages come back on the next build. Those you installed yourself don't"
 comes-back = true
 
+# Before the usual folders: if one of those is moved to the same place, this stricter one counts.
+[[entry]]
+name = "Moved conda packages"
+path = "/pkgs"
+variable = "CONDA_PKGS_DIRS"
+verdict = "review"
+what = "Packages that conda downloaded, in a folder that the setting CONDA_PKGS_DIRS names"
+if-removed = "Packages are downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only you know whether other files are in it too, because a setting chose this folder"
+
+[[entry]]
+name = "Moved conda environments"
+path = "/envs"
+variable = "CONDA_ENVS_PATH"
+verdict = "review"
+what = "Python environments that you made with conda, in a folder that the setting CONDA_ENVS_PATH or CONDA_ENVS_DIRS names"
+if-removed = "What you run in them stops working until you make them again"
+comes-back = false
+condition = "Only you know whether other files are in it too, because a setting chose this folder"
+
+[[entry]]
+name = "Moved mamba packages"
+path = "/*"
+known = ["/pkgs"]
+variable = "MAMBA_ROOT_PREFIX"
+verdict = "review"
+what = "Packages that mamba downloaded, in a folder that the setting MAMBA_ROOT_PREFIX names"
+if-removed = "Packages are downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only you know whether other files are in it too, because a setting chose this folder"
+
+[[entry]]
+name = "Moved mamba environments"
+path = "/*"
+known = ["/envs"]
+variable = "MAMBA_ROOT_PREFIX"
+verdict = "review"
+what = "Python environments that you made with mamba, in a folder that the setting MAMBA_ROOT_PREFIX names"
+if-removed = "What you run in them stops working until you make them again"
+comes-back = false
+condition = "Only you know whether other files are in it too, because a setting chose this folder"
+
+[[entry]]
+name = "Moved PyTorch models"
+path = "/*"
+known = ["/hub"]
+variable = "TORCH_HOME"
+verdict = "review"
+what = "AI models that PyTorch downloaded by itself, in a folder that the setting TORCH_HOME names"
+if-removed = "Downloaded again when needed, which can take a while"
+comes-back = true
+condition = "Only you know whether other files are in it too, because a setting chose this folder"
+
+[[entry]]
+name = "Moved Hugging Face upload cache"
+path = "/*"
+known = ["/xet"]
+variable = "HF_HOME"
+verdict = "review"
+what = "Parts of files, kept to make uploads faster, in a folder that the setting HF_HOME names"
+if-removed = "An upload that stopped halfway starts from the beginning"
+comes-back = true
+condition = "Only you know whether other files are in it too, because a setting chose this folder"
+
 [[entry]]
 name = "Miniconda packages"
 path = "~/miniconda3/pkgs"
@@ -621,6 +690,50 @@ what = "Packages that mamba downloaded"
 if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
 condition = "Only when mamba isn't running"
+
+[[entry]]
+name = "conda packages of the system"
+path = "/opt/miniconda3/pkgs"
+verdict = "safe-if"
+what = "Packages that conda downloaded"
+if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only when conda isn't running"
+clean = "tool"
+tool-command = "sudo /opt/miniconda3/bin/conda clean --packages --tarballs"
+
+[[entry]]
+name = "conda packages of the system"
+path = "/opt/anaconda3/pkgs"
+verdict = "safe-if"
+what = "Packages that conda downloaded"
+if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only when conda isn't running"
+clean = "tool"
+tool-command = "sudo /opt/anaconda3/bin/conda clean --packages --tarballs"
+
+[[entry]]
+name = "conda packages of the system"
+path = "/opt/anaconda/pkgs"
+verdict = "safe-if"
+what = "Packages that conda downloaded"
+if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only when conda isn't running"
+clean = "tool"
+tool-command = "sudo /opt/anaconda/bin/conda clean --packages --tarballs"
+
+[[entry]]
+name = "conda packages of the system"
+path = "/opt/conda/pkgs"
+verdict = "safe-if"
+what = "Packages that conda downloaded"
+if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+comes-back = true
+condition = "Only when conda isn't running"
+clean = "tool"
+tool-command = "sudo /opt/conda/bin/conda clean --packages --tarballs"
 
 # ---- Developer tools: installed versions ----
 
@@ -1150,6 +1263,7 @@ condition = "Only when no JetBrains program is running"
 [[entry]]
 name = "Ollama models"
 path = "~/.ollama/models"
+known = ["/blobs"]
 verdict = "review"
 what = "AI models that you downloaded"
 if-removed = "The programs that use a model have to download it again, which can take hours"
@@ -1168,6 +1282,7 @@ tool-command = "ollama rm <model>"
 [[entry]]
 name = "Hugging Face models"
 path = "~/.cache/huggingface/hub"
+known = ["/models--*", "/datasets--*", "/spaces--*"]
 verdict = "review"
 what = "AI models and data that you downloaded"
 if-removed = "The programs that use a model have to download it again, which can take hours. Some need a login"
@@ -1210,6 +1325,14 @@ comes-back = true
 [[entry]]
 name = "GPT4All models"
 path = "~/.local/share/nomic.ai/GPT4All/*.gguf"
+verdict = "review"
+what = "An AI model that you downloaded"
+if-removed = "You can't chat with this model until you download it again. A model you added by hand does not come back"
+comes-back = true
+
+[[entry]]
+name = "GPT4All models"
+path = "~/.var/app/io.gpt4all.gpt4all/data/nomic.ai/GPT4All/*.gguf"
 verdict = "review"
 what = "An AI model that you downloaded"
 if-removed = "You can't chat with this model until you download it again. A model you added by hand does not come back"

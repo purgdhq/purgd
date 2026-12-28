@@ -4,6 +4,17 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+### Added
+
+- AI models and Python packages that you moved are found too: `OLLAMA_MODELS`, `HF_HUB_CACHE`, `TORCH_HOME`, `MAMBA_ROOT_PREFIX`, `CONDA_PKGS_DIRS`, `CONDA_ENVS_PATH` and `CONDA_ENVS_DIRS`. In a moved folder, only what purgd knows is offered.
+- Moved conda, mamba and PyTorch folders, and a moved Hugging Face upload cache, always need a look, as other files can be in them. From the conda settings, only folders named `pkgs` or `envs` count.
+- conda packages in `/opt`, with the command that cleans them.
+- Models of the GPT4All Flatpak.
+
+### Changed
+
+- A folder that a variable names is left out if it is inside a place that has to stay or needs a look.
+
 ## [0.1.1] - 2026-12-28
 
 Calmer screens, a safer installer and more known locations.

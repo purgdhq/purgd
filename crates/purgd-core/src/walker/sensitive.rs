@@ -33,7 +33,7 @@ impl Sensitive {
         let places = |home: &Home| {
             SENSITIVE
                 .iter()
-                .flat_map(|p| p.places(home))
+                .flat_map(|p| p.places(home, &[]))
                 .collect::<Vec<_>>()
         };
         let resolved = homes

@@ -39,12 +39,18 @@ pub struct Mount {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Space {
     pub used: u64,
+    /// Free, but only for root.
+    pub reserved: u64,
+    /// Free for everyone.
+    pub available: u64,
 }
 
 pub fn space(path: &Path) -> Option<Space> {
     let disk = rustix::fs::statvfs(path).ok()?;
     Some(Space {
         used: disk.f_blocks.saturating_sub(disk.f_bfree) * disk.f_frsize,
+        reserved: disk.f_bfree.saturating_sub(disk.f_bavail) * disk.f_frsize,
+        available: disk.f_bavail * disk.f_frsize,
     })
 }
 
@@ -115,7 +121,7 @@ fn text(field: &[u8]) -> String {
 }
 
 /// Spaces, tabs, newlines and backslashes are written as `\ooo` (octal).
-pub(super) fn unescape(field: &[u8]) -> Vec<u8> {
+pub(crate) fn unescape(field: &[u8]) -> Vec<u8> {
     let mut result = Vec::with_capacity(field.len());
     let mut rest = field;
     while let [first, tail @ ..] = rest {
@@ -127,14 +133,18 @@ pub(super) fn unescape(field: &[u8]) -> Vec<u8> {
     result
 }
 
+pub(crate) fn is_local_disk(fs_type: &str) -> bool {
+    const TYPES: &str = "ext2 ext3 ext4 xfs btrfs bcachefs f2fs zfs jfs nilfs2 reiserfs \
+        vfat msdos exfat ntfs ntfs3 fuseblk hfsplus";
+    TYPES.split_whitespace().any(|t| t == fs_type)
+}
+
 /// The type decides before the place, so an NFS share under `/run` is still Network. So is
 /// autofs, as looking inside can mount a share. Unknown types are better skipped than scanned.
 fn classify(mount_point: &Path, fs_type: &str) -> MountKind {
     const NETWORK: &str = "autofs nfs nfs4 cifs smb3 smbfs afs ceph 9p glusterfs lustre fuse.sshfs \
         fuse.rclone fuse.s3fs fuse.gcsfuse fuse.davfs fuse.davfs2 fuse.curlftpfs \
         fuse.glusterfs fuse.ceph fuse.ceph-fuse fuse.gvfsd-fuse";
-    const LOCAL_DISK: &str = "ext2 ext3 ext4 xfs btrfs bcachefs f2fs zfs jfs nilfs2 reiserfs \
-        vfat msdos exfat ntfs ntfs3 fuseblk hfsplus";
     let is_in = |types: &str| types.split_whitespace().any(|t| t == fs_type);
     let under = |folders: &[&str]| folders.iter().any(|f| mount_point.starts_with(f));
 
@@ -144,7 +154,7 @@ fn classify(mount_point: &Path, fs_type: &str) -> MountKind {
         || under(&["/var/lib/docker", "/var/lib/containers", "/snap"])
     {
         MountKind::Container
-    } else if !is_in(LOCAL_DISK)
+    } else if !is_local_disk(fs_type)
         || under(&["/proc", "/sys", "/dev", "/run"]) && !under(&["/run/media"])
     {
         MountKind::Virtual

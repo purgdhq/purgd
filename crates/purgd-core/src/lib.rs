@@ -5,6 +5,7 @@ pub mod assess;
 pub mod catalog;
 pub mod clean;
 pub mod engine;
+pub mod hidden;
 pub mod leftovers;
 pub mod platform;
 pub mod store;

@@ -31,7 +31,11 @@ fn every_disk_and_every_zfs_dataset_counts_once() {
                 "/var" => 100,
                 _ => return None,
             };
-            Some(Space { used })
+            Some(Space {
+                used,
+                reserved: 0,
+                available: 0,
+            })
         };
         assert_eq!(engine.used().1, expected, "{mounts}");
     }

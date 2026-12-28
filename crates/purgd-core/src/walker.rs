@@ -88,6 +88,9 @@ pub struct Scan {
     pub unreadable_sensitive: usize,
     /// Something in these could not be read. For a sensitive folder, that is anywhere inside.
     pub incomplete: HashSet<u32>,
+    /// A folder is in here for each one that this user may not open: itself, or the sensitive one
+    /// that it is in.
+    pub refused: Vec<u32>,
     /// By device and inode. Their space is only free again once all names are gone. Some systems
     /// have millions, so little is kept.
     pub(crate) links: HashMap<u64, HashMap<u64, Link>>,
@@ -149,6 +152,7 @@ struct Found {
     boundaries: Vec<PathBuf>,
     subvolumes: Vec<PathBuf>,
     unreadable: bool,
+    refused: bool,
 }
 
 impl Scan {
@@ -282,7 +286,10 @@ impl<'a> Walker<'a> {
                 state.busy += 1;
                 drop(state);
                 let mut found = Found::default();
-                found.unreadable = self.read_folder(&job, &mut found).is_err();
+                if let Err(error) = self.read_folder(&job, &mut found) {
+                    found.unreadable = true;
+                    found.refused = error.kind() == ErrorKind::PermissionDenied;
+                }
                 state = self.state.lock().unwrap();
                 state.busy -= 1;
                 state.merge(job, found);
@@ -387,6 +394,9 @@ impl State {
         }
         if found.unreadable {
             self.scan.incomplete.insert(job.folder);
+        }
+        if found.refused {
+            self.scan.refused.push(job.folder);
         }
         if job.sensitive {
             self.scan.unreadable_sensitive += usize::from(found.unreadable);

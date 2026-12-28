@@ -2,6 +2,7 @@
 
 mod clean;
 mod explain;
+mod hidden;
 mod history;
 mod keys;
 #[cfg(test)]
@@ -61,7 +62,7 @@ enum Command {
     },
     /// Details for one item
     Explain {
-        /// Its name or path from `purgd scan --all`
+        /// Its name or path from `purgd scan --all`, or `hidden` for hidden space
         item: String,
     },
     /// Plan, confirm, move to the Trash
@@ -138,6 +139,8 @@ fn obey(command: &Command, engine: &Engine, screen: &mut Screen) -> Outcome {
             Some(path) => Err(engine.not_scanned(path)),
             None => scan::scan(engine, screen, *all),
         },
+        // A folder with this name is `./hidden`.
+        Command::Explain { item } if item == "hidden" => hidden::explain(engine, screen),
         Command::Explain { item } => explain::explain(engine, screen, item),
         Command::Clean(args) => clean::clean(engine, screen, args),
         Command::Trash { command } => trash::trash(engine, screen, command.as_ref()),

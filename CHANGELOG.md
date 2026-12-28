@@ -10,6 +10,7 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 - Moved conda, mamba and PyTorch folders, and a moved Hugging Face upload cache, always need a look, as other files can be in them. From the conda settings, only folders named `pkgs` or `envs` count.
 - conda packages in `/opt`, with the command that cleans them.
 - Models of the GPT4All Flatpak.
+- `purgd scan` tells when much of the used space is in no file it can see, and `purgd explain hidden` says where it is: folders that need root, deleted files that a program still has open, swap, snapshots, and space that is kept free for root. It only explains.
 
 ### Changed
 

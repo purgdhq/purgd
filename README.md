@@ -56,6 +56,7 @@ Most cleaners show a big number and a button. purgd tells you what each item is 
 |---|---|
 | `purgd scan` | Shows what takes space, grouped by how safe it is to clean |
 | `purgd explain <item>` | Explains one item, and what happens if it goes |
+| `purgd explain hidden` | Says where used space is that no file accounts for |
 | `purgd clean` | Shows the plan, asks, then moves the chosen items to the Trash |
 | `purgd clean --yes` | Moves every Safe item without asking. Never touches Needs a look |
 | `purgd trash` | Lists what purgd moved, to restore or delete for good |

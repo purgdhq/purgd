@@ -17,6 +17,8 @@ pub type FileId = (u64, u64);
 pub struct OpenFiles {
     /// Program names by open file, mapped file and working folder.
     pub in_use: BTreeMap<FileId, BTreeSet<String>>,
+    /// How much space the open files take that no folder has a name for any more.
+    pub deleted: BTreeMap<FileId, u64>,
     pub read: usize,
     /// Usually because they belong to another user or run in a container.
     pub incomplete: usize,
@@ -126,7 +128,11 @@ impl OpenFiles {
         let id = lines.next().and_then(|id| id.trim().parse().ok());
         if can_stat(program.any_mount(|mount| Some(mount.id) == id))? {
             // Follows the link on purpose: here it leads to the open file itself.
-            self.add(id_of(&fs::metadata(&link)?), program);
+            let meta = fs::metadata(&link)?;
+            if meta.is_file() && meta.nlink() == 0 {
+                self.deleted.insert(id_of(&meta), meta.blocks() * 512);
+            }
+            self.add(id_of(&meta), program);
         }
         Ok(())
     }

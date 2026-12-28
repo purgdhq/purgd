@@ -7,13 +7,14 @@ use purgd_core::engine::{Engine, Failure, Found, Group, Progress, Report, Sum};
 use serde_json::json;
 
 use crate::Outcome;
+use crate::hidden;
 use crate::screen::{
     Line, Screen, Span, alarm, bar, bold, count, dim, green, label, look_first, next, plain, size,
     yellow,
 };
 
 /// Items below this are only counted.
-const SMALL: u64 = 1_000_000;
+pub const SMALL: u64 = 1_000_000;
 
 #[derive(Clone, Copy, Default)]
 struct State {
@@ -155,6 +156,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     }
     let about = "  purgd can't clean these itself. Run the command shown.";
     parts.push(list(vec![label("System"), dim(about)], &system));
+    parts.push(hidden::part(&report, screen));
     if screen.options.verbose {
         let folders = count(report.unreadable, "folder");
         let text = format!("  Couldn't read {folders}, so some sizes are too low.");

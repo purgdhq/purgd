@@ -28,10 +28,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
         Group::Kept => dim("●  Kept"),
         Group::System => dim("●  System"),
     };
-    let (name, bytes) = (label(&entry.name), bold(size(finding.freed)));
-    let used = name.width() + state.width() + 4;
-    let space = screen.inner().saturating_sub(used).max(bytes.width());
-    let head = vec![name, plain("  "), state, bytes.right(space)];
+    let head = head(&entry.name, state, finding.freed, screen);
 
     let mut about = vec![
         fact("Where", screen.tidy(&finding.path)),
@@ -164,7 +161,14 @@ fn inside(details: &Details, screen: &Screen) -> Vec<Line> {
     lines
 }
 
-fn fact(name: &str, text: String) -> Line {
+pub fn head(name: &str, state: Span, bytes: u64, screen: &Screen) -> Line {
+    let (name, bytes) = (label(name), bold(size(bytes)));
+    let used = name.width() + state.width() + 4;
+    let space = screen.inner().saturating_sub(used).max(bytes.width());
+    vec![name, plain("  "), state, bytes.right(space)]
+}
+
+pub fn fact(name: &str, text: String) -> Line {
     vec![plain("  "), dim(name).left(15), plain(text)]
 }
 

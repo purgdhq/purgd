@@ -13,6 +13,7 @@ use serde::Serialize;
 use crate::assess::{About, Assessment, Finding, Source, assess};
 use crate::catalog::{BUILT_IN, Catalog, Entry, RulesError, Size, Verdict};
 use crate::clean::{self, Plan, PlanItem, Step};
+use crate::hidden::{self, Hidden};
 use crate::leftovers::{self, Places};
 use crate::platform::{
     Distro, Home, Mount, MountKind, OpenFiles, Space, id_of, mount_holding, space,
@@ -83,6 +84,7 @@ pub struct Found<'a> {
     scan: Scan,
     assessment: Assessment<'a>,
     open: OpenFiles,
+    hidden: Hidden,
     seconds: f64,
 }
 
@@ -97,6 +99,7 @@ pub struct Report<'f> {
     pub kept_bytes: u64,
     pub unchecked: &'f BTreeSet<String>,
     pub unreadable: usize,
+    pub hidden: &'f Hidden,
     pub items: Vec<Item<'f>>,
 }
 
@@ -297,6 +300,7 @@ impl Engine {
             },
         }
         .run();
+        let hidden = hidden::explain(&scan, &open, &self.mounts, &self.root, self.space);
         let seconds = start.elapsed().as_secs_f64();
         progress(Progress::Explaining);
 
@@ -319,6 +323,7 @@ impl Engine {
             scan,
             assessment,
             open,
+            hidden,
             seconds,
         })
     }
@@ -543,6 +548,7 @@ impl Found<'_> {
             kept_bytes: home.saturating_sub(safe.bytes + review.bytes + trash),
             unchecked: &self.open.unchecked,
             unreadable: self.scan.unreadable.len() + self.scan.unreadable_sensitive,
+            hidden: &self.hidden,
             items,
         }
     }

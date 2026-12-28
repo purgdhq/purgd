@@ -4,7 +4,8 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -12,7 +13,7 @@ use std::time::SystemTime;
 
 use clap::Parser;
 use purgd_core::engine::Engine;
-use purgd_core::platform::Home;
+use purgd_core::platform::{Home, Space, parse_mounts};
 use purgd_fixtures::Fixture;
 use serde_json::Value;
 
@@ -666,6 +667,80 @@ fn every_screen_is_spaced_the_same_and_ends_with_one_hint() {
     }
     let trash = demo.show("trash", Some(100), &[]).text;
     assert!(trash.contains("column   Long"), "{trash}");
+}
+
+/// Made-up numbers for a disk with these files. Programs outside the test can have deleted files
+/// on the real one, so the numbers are far above those.
+fn with_disk(demo: Demo, fs_type: &str, space: fn(&Path) -> Option<Space>) -> Demo {
+    let root = demo.fixture.root();
+    let line = format!("1 0 8:1 / {} rw - {fs_type} /dev/a rw\n", root.display());
+    let mounts = parse_mounts(line.as_bytes()).unwrap();
+    let mut engine = Engine::new(Home::new(root.join("me")), mounts).unwrap();
+    (engine.root, engine.space) = (root, space);
+    Demo { engine, ..demo }
+}
+
+#[test]
+fn hidden_space_is_shown_only_if_it_is_much() {
+    const GB: u64 = 1_000_000_000;
+    fn numbers(used: u64, reserved: u64, available: u64) -> Option<Space> {
+        Some(Space {
+            used,
+            reserved,
+            available,
+        })
+    }
+    let demo = with_disk(Demo::new(), "ext4", |_| None);
+    assert!(!demo.plain("scan").text.contains("Hidden space"));
+    demo.plain("explain hidden")
+        .has(&["purgd can't tell on this filesystem."]);
+
+    let mut demo = with_disk(demo, "ext4", |_| numbers(40_000 * GB, 2 * GB, 90_000 * GB));
+    let locked = demo.path("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).unwrap();
+    let scan = demo.plain("scan");
+    scan.has(&[
+        "\nHidden space  In no file that purgd can see.\n",
+        "40.0 TB  Not visible to purgd ",
+        "1 folder needs root\n",
+        "To see more: purgd explain hidden\n",
+    ]);
+    assert!(!scan.text.contains("Kept free") && !scan.text.contains("Snapshots"));
+    let du = format!("sudo du -xsh {}   It only reads.", locked.display());
+    demo.plain("explain hidden").has(&[
+        "Used           40.0 TB\n",
+        "Not visible    40.0 TB\n",
+        "1 folder needs root: ",
+        "2.0 GB, for root and the system. It counts as free, but only they can use it.\n",
+        &du,
+    ]);
+    let (hidden, _) = demo.json("explain hidden");
+    assert_eq!(hidden["disks"][0]["kept_free_bytes"], 2 * GB);
+    let bytes = |name: &str| hidden["disks"][0][name].as_u64().unwrap();
+    let sum = bytes("scanned_bytes") + bytes("deleted_bytes") + bytes("not_visible_bytes");
+    assert_eq!(sum, 40_000 * GB);
+    assert!(demo.json("scan").0["hidden"]["disks"].is_array());
+    for words in ["scan", "explain hidden", "explain hidden -v"] {
+        for columns in [100, 80, 50, 30, 5] {
+            let text = demo.show(words, Some(columns), &[]).text;
+            let text = text.rsplit('⠋').next().unwrap();
+            let widest = text.lines().map(width_of).max();
+            assert!(columns < 50 || widest <= Some(columns), "{columns}: {text}");
+            assert_eq!(text.matches("\n\n┃").count(), 1, "{text}");
+        }
+    }
+
+    // Little is free, but nothing is hidden.
+    fs::remove_dir(&locked).unwrap();
+    demo.engine.space = |_| numbers(0, 2 * GB, GB / 100);
+    let shown = demo.plain("scan");
+    shown.has(&["2.0 GB  Kept free ", "only for root\n"]);
+    assert!(!shown.text.contains("Not visible"), "{}", shown.text);
+
+    // A folder with this name is still found by its path.
+    fs::create_dir(demo.path("hidden")).unwrap();
+    demo.refuses("explain ~/hidden", &["purgd knows nothing about"]);
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use purgd_core::engine::Engine;
 use purgd_core::platform::Home;
-use purgd_core::store::{Store, StoreError};
+use purgd_core::store::{Store, StoreError, What};
 use purgd_fixtures::Fixture;
 use rusqlite::Connection;
 
@@ -155,4 +155,68 @@ fn history_names_the_largest_first() {
     let runs = engine.history().unwrap().runs;
     assert_eq!((runs.len(), runs[0].bytes), (1, 70));
     assert_eq!(runs[0].items, ["a", "b", "c", "d", "e"]);
+}
+
+/// The rows are as 0.1.1 wrote them, with both sentences in one text.
+#[test]
+fn history_reads_the_log_of_an_older_purgd() {
+    let home = Home::new(Fixture::new().root().join("me"));
+    let path = home.data().join("purgd/purgd.db");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = Connection::open(&path).unwrap();
+    for step in [
+        include_str!("../src/store/1.sql"),
+        include_str!("../src/store/2.sql"),
+        include_str!("../src/store/3.sql"),
+        include_str!("../src/store/4.sql"),
+        "PRAGMA user_version = 4",
+    ] {
+        db.execute_batch(step).unwrap();
+    }
+    let rules = "Your rules can't be used, so nothing is cleaned until this is fixed.";
+    let rows = [
+        ("clean", "In use by a, b.", "Close them, then run again."),
+        ("clean", "It has to stay: Mine.", ""),
+        ("clean", rules, "/home/a. b/rules.toml, line 1: x."),
+        ("clean", "/home/a. b is inside and has to stay.", ""),
+        (
+            "restore",
+            "It's something else now.",
+            "List the Trash again.",
+        ),
+        (
+            "delete",
+            "Your Trash can't be used: x.",
+            "Check its permissions.",
+        ),
+    ];
+    let add = "INSERT INTO actions (time, what, path, bytes, result, item, run)
+        VALUES (1798000000 + ?1, ?2, x'2F61', 1, ?3, 'pip cache', ?1)";
+    db.execute(add, (0, "clean", "done")).unwrap();
+    db.execute(add, (1, "delete", "started")).unwrap();
+    for (i, (what, error, next)) in (2..).zip(rows) {
+        let text = format!("{error} {next}");
+        db.execute(add, (i, what, text.trim_end())).unwrap();
+    }
+    drop(db);
+
+    let engine = Engine::new(home, Vec::new()).unwrap();
+    let mut runs = engine.history().unwrap().runs;
+    runs.reverse();
+    assert_eq!((runs[0].what, &runs[0].error), (What::Clean, &None));
+    assert_eq!((runs[1].what, runs[1].is_known), (What::Delete, false));
+    for (run, (_, error, next)) in runs[2..].iter().zip(rows) {
+        let why = run.error.as_ref().unwrap();
+        assert_eq!((&*why.error, &*why.next), (error, next));
+        assert!(run.is_known);
+    }
+    // Reading doesn't change it.
+    let db = Connection::open(&path).unwrap();
+    let query =
+        "SELECT user_version, (SELECT result FROM actions WHERE id = 3) FROM pragma_user_version";
+    let found: (i64, String) = db.query_row(query, [], |row| row.try_into()).unwrap();
+    assert_eq!(
+        found,
+        (4, "In use by a, b. Close them, then run again.".to_owned())
+    );
 }

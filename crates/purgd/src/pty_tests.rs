@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitStatus, exit};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use std::{env, thread};
 
 use clap::Parser;
@@ -46,6 +46,32 @@ fn inside() {
     let engine = Demo::engine_in(root.into());
     let result = obey(&cli.command.unwrap(), &engine, &mut screen);
     exit(finish(result, &mut screen).into());
+}
+
+/// Paths can have codes in them, and stderr is often a terminal when stdout isn't.
+#[test]
+fn codes_in_a_path_never_reach_stderr() {
+    let root = "a\x1b[31mb\x1b]0;title\x07";
+    let fixture = Fixture::new().file(&format!("{root}/me/.local"), 1, SystemTime::now());
+    // The first is a failure, the second a warning beside the result.
+    for (words, text) in [
+        ("history", "Can't create "),
+        ("scan -q", "!  This scan wasn't saved. "),
+    ] {
+        let mut command = Command::new(env::current_exe().unwrap());
+        command.args(["--exact", "pty_tests::inside", "--ignored", "--nocapture"]);
+        command
+            .env("ROOT", fixture.root().join(root))
+            .env("WORDS", words);
+        let output = command.output().unwrap();
+        let shown = String::from_utf8(output.stderr).unwrap();
+        let line = shown.lines().find(|line| line.starts_with(text));
+        assert!(
+            line.unwrap().contains("/a?[31mb?]0;title?/me/.local/"),
+            "{shown}"
+        );
+        assert!(!shown.contains(['\x1b', '\x07']), "{shown:?}");
+    }
 }
 
 /// As much of a terminal as purgd uses. It doesn't fold lines again when it gets narrower.

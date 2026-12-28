@@ -60,6 +60,37 @@ fn failures_have_an_exit_code() {
     assert!(purgd(&home, &["--help"], None).status.success());
 }
 
+/// A pair of ours and theirs.
+fn terminal() -> (File, File) {
+    let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&ours).unwrap();
+    unlockpt(&ours).unwrap();
+    let path = ptsname(&ours, Vec::new()).unwrap().into_string().unwrap();
+    let theirs = File::options().read(true).write(true).open(path).unwrap();
+    (ours.into(), theirs)
+}
+
+#[test]
+fn words_with_codes_do_nothing_to_the_terminal() {
+    let home = Fixture::new();
+    let word = "x\x1b[31m\x1b]0;t\x07";
+    for (words, code) in [(&["trash", "restore", word][..], 1), (&[word][..], 2)] {
+        let (mut ours, theirs) = terminal();
+        let mut command = command(&home, words);
+        let status = command.stderr(theirs).status().unwrap();
+        // Then nobody else has the terminal open, so reading it ends.
+        drop(command);
+        let mut shown = Vec::new();
+        let _ = ours.read_to_end(&mut shown);
+        let shown = String::from_utf8(shown).unwrap();
+        assert_eq!(status.code(), Some(code), "{shown}");
+        assert!(
+            shown.contains('x') && !shown.contains(['\x1b', '\x07']),
+            "{shown:?}"
+        );
+    }
+}
+
 #[test]
 fn signals_leave_the_terminal_as_it_was() {
     let now = SystemTime::now();
@@ -67,17 +98,13 @@ fn signals_leave_the_terminal_as_it_was() {
         .file(".local/share/Trash/files/x", 1, now)
         .dir(".local/share/Trash/info");
     for signal in [Signal::TERM, Signal::HUP, Signal::INT, Signal::QUIT] {
-        let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
-        grantpt(&ours).unwrap();
-        unlockpt(&ours).unwrap();
-        let path = ptsname(&ours, Vec::new()).unwrap().into_string().unwrap();
-        let theirs = File::options().read(true).write(true).open(path).unwrap();
+        let (ours, theirs) = terminal();
         let before = tcgetattr(&theirs).unwrap();
         let mut command = command(&home, &["trash"]);
         command.stdin(theirs.try_clone().unwrap());
         let mut child = command.stdout(theirs.try_clone().unwrap()).spawn().unwrap();
 
-        let (mut ours, mut shown) = (File::from(ours), String::new());
+        let (mut ours, mut shown) = (ours, String::new());
         let mut read = |shown: &mut String, end: &str| {
             while !shown.contains(end) {
                 let mut bytes = [0; 4096];

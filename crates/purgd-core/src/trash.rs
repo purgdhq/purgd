@@ -18,8 +18,9 @@ use rustix::fs::{self as unix, AtFlags, CWD, Dir, FileType, Mode, OFlags, Rename
 use rustix::fs::{ResolveFlags, Stat};
 use rustix::io::Errno;
 
+use crate::failure::Failure;
 use crate::platform::{FileId, Home, Mount};
-use crate::store::{Action, Store, StoreError};
+use crate::store::{Action, Status, Store, StoreError, What};
 use crate::walker::{Scan, Walk};
 
 /// For looking things up in a folder, which needs no right to list it.
@@ -86,7 +87,7 @@ impl<'a> Trash<'a> {
 
     /// Only if it still is the one with this `id`. Its space is not free yet.
     pub fn trash(&self, store: &Store, path: &Path, id: FileId, item: &str) -> Result<Action> {
-        logged(store, "clean", path, |action| {
+        logged(store, What::Clean, path, |action| {
             action.item = Some(item.to_owned());
             let (parent, name) = split(path)?;
             if path.starts_with(&self.path) || self.path.starts_with(path) {
@@ -146,7 +147,7 @@ impl<'a> Trash<'a> {
     }
 
     pub fn restore(&self, store: &Store, item: &TrashItem) -> Result<Action> {
-        self.change(store, "restore", item, |trash, action| {
+        self.change(store, What::Restore, item, |trash, action| {
             let original = item.original.as_deref().ok_or(TrashError::NoOrigin)?;
             item.id.ok_or(TrashError::Gone)?;
             let (parent, name) = split(original)?;
@@ -161,7 +162,7 @@ impl<'a> Trash<'a> {
 
     /// The caller must have shown exactly this item to the user, who said yes.
     pub fn delete(&self, store: &Store, item: &TrashItem) -> Result<Action> {
-        self.change(store, "delete", item, |trash, action| {
+        self.change(store, What::Delete, item, |trash, action| {
             if item.id.is_some() {
                 remove(&trash.files, &item.name, &mut action.bytes)?;
             }
@@ -176,7 +177,7 @@ impl<'a> Trash<'a> {
     fn change(
         &self,
         store: &Store,
-        what: &str,
+        what: What,
         item: &TrashItem,
         act: impl FnOnce(&Folders, &mut Action) -> Result<()>,
     ) -> Result<Action> {
@@ -289,21 +290,21 @@ impl Folders {
 /// The log knows about it before it starts.
 fn logged(
     store: &Store,
-    what: &str,
+    what: What,
     path: &Path,
     act: impl FnOnce(&mut Action) -> Result<()>,
 ) -> Result<Action> {
-    let mut action = Action::new(what, path, 0, "started");
+    let mut action = Action::new(what, path, 0, Status::Started);
     let row = match store.log(None, &action) {
         Ok(row) => Some(row),
         // Deleting makes room for the log.
-        Err(StoreError::Full) if what == "delete" => None,
+        Err(StoreError::Full) if what == What::Delete => None,
         Err(error) => return Err(TrashError::Log(error)),
     };
     let result = act(&mut action);
     action.result = match &result {
-        Ok(()) => "done".to_owned(),
-        Err(error) => error.to_string(),
+        Ok(()) => Status::Done,
+        Err(error) => Status::Failed(error.into()),
     };
     let saved = store.log(row, &action);
     result?;
@@ -409,28 +410,60 @@ impl From<Errno> for TrashError {
     }
 }
 
+impl From<&TrashError> for Failure {
+    fn from(error: &TrashError) -> Self {
+        let (error, next) = match error {
+            TrashError::BadPath => ("Not a full path to a file or folder.", ""),
+            TrashError::InTrash => ("It's in the Trash, or the Trash is in it.", ""),
+            TrashError::Symlink => (
+                "It is or goes through a symlink.",
+                "Use the real path instead.",
+            ),
+            TrashError::OtherDrive => (
+                "It's on another drive; purgd only moves to the Trash on your home drive.",
+                "",
+            ),
+            TrashError::Exists => (
+                "A file already exists there; rename it or move it first.",
+                "",
+            ),
+            TrashError::NoParent => ("The folder it was in is gone.", "Create that first."),
+            TrashError::NoOrigin => (
+                "The Trash doesn't say where it was.",
+                "Move it out yourself.",
+            ),
+            TrashError::Changed => ("It's something else now.", "List the Trash again."),
+            TrashError::Gone => ("It no longer exists.", ""),
+            TrashError::Denied => (
+                "You may not change it.",
+                "Check who owns it and its folder.",
+            ),
+            TrashError::OldKernel => ("purgd needs Linux 5.6 or newer to clean safely.", ""),
+            TrashError::NoTrash(error) => {
+                let error = format!("Your Trash can't be used: {error}.");
+                return Self::new(error, "Check its permissions.");
+            }
+            TrashError::Other(error) => {
+                return Self::new(format!("It can't be changed: {error}."), "");
+            }
+            TrashError::Log(error) => {
+                let next = error.to_string();
+                return Self::new("Not done, as it can't be logged.", next);
+            }
+        };
+        Self::new(error, next)
+    }
+}
+
+impl From<TrashError> for Failure {
+    fn from(error: TrashError) -> Self {
+        Self::from(&error)
+    }
+}
+
 impl std::fmt::Display for TrashError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::BadPath => "Not a full path to a file or folder.",
-            Self::InTrash => "It's in the Trash, or the Trash is in it.",
-            Self::Symlink => "It is or goes through a symlink. Use the real path instead.",
-            Self::OtherDrive => {
-                "It's on another drive; purgd only moves to the Trash on your home drive."
-            }
-            Self::Exists => "A file already exists there; rename it or move it first.",
-            Self::NoParent => "The folder it was in is gone. Create that first.",
-            Self::NoOrigin => "The Trash doesn't say where it was. Move it out yourself.",
-            Self::Changed => "It's something else now. List the Trash again.",
-            Self::Gone => "It no longer exists.",
-            Self::Denied => "You may not change it. Check who owns it and its folder.",
-            Self::OldKernel => "purgd needs Linux 5.6 or newer to clean safely.",
-            Self::NoTrash(e) => {
-                return write!(f, "Your Trash can't be used: {e}. Check its permissions.");
-            }
-            Self::Other(e) => return write!(f, "It can't be changed: {e}."),
-            Self::Log(e) => return write!(f, "Not done, as it can't be logged. {e}"),
-        })
+        Failure::from(self).fmt(f)
     }
 }
 

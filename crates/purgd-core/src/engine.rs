@@ -1,7 +1,6 @@
 //! One door in: everything that the CLI and the app can do.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::error::Error;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -13,12 +12,14 @@ use serde::Serialize;
 use crate::assess::{About, Assessment, Finding, Source, assess};
 use crate::catalog::{BUILT_IN, Catalog, Entry, RulesError, Size, Verdict};
 use crate::clean::{self, Plan, PlanItem, Step};
+use crate::failure::joined;
+pub use crate::failure::{Failure, Reason};
 use crate::hidden::{self, Hidden};
 use crate::leftovers::{self, Places};
 use crate::platform::{
     Distro, Home, Mount, MountKind, OpenFiles, Space, id_of, mount_holding, space,
 };
-use crate::store::{Action, Store, StoreError};
+use crate::store::{Action, Status, Store, StoreError, What};
 use crate::trash::{Trash, TrashItem};
 use crate::walker::{Scan, Walk, now, user_homes};
 
@@ -32,13 +33,6 @@ pub struct Engine {
     catalog: Catalog,
     /// Set this to stop early. What was started is finished first.
     pub stop: AtomicBool,
-}
-
-/// What went wrong, and what the user can do.
-#[derive(Debug, Serialize)]
-pub struct Failure {
-    pub error: String,
-    pub next: String,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -151,13 +145,13 @@ pub struct History {
 pub struct Run {
     /// Local time, like `2026-12-31T23:59:59`.
     pub when: String,
-    /// `clean`, `restore` or `delete`.
-    pub what: String,
+    pub what: What,
     pub bytes: u64,
     /// Largest first.
     pub items: Vec<String>,
     /// Why it was not done, or not known.
-    pub error: Option<String>,
+    #[serde(serialize_with = "joined")]
+    pub error: Option<Failure>,
     /// Whether the log says how it ended.
     pub is_known: bool,
     #[serde(skip)]
@@ -179,22 +173,6 @@ pub struct Rule {
 }
 
 type Result<T, E = Failure> = std::result::Result<T, E>;
-
-impl Failure {
-    pub fn new(error: impl Into<String>, next: impl Into<String>) -> Self {
-        let (error, next) = (error.into(), next.into());
-        Self { error, next }
-    }
-}
-
-impl<E: Error> From<E> for Failure {
-    /// Every message ends with what to do next.
-    fn from(error: E) -> Self {
-        let text = error.to_string();
-        let (error, next) = text.split_once(". ").unwrap_or((&text, ""));
-        Self::new(format!("{}.", error.trim_end_matches('.')), next)
-    }
-}
 
 impl Engine {
     /// `mounts` are all mounts. The home is always scanned, also without any.
@@ -356,8 +334,8 @@ impl Engine {
     pub fn clean(&self, plan: &Plan, on_item: &mut dyn FnMut(&Action)) -> Result<Vec<Action>> {
         let (store, trash) = (self.store()?, Trash::new(&self.home, &self.mounts));
         let mut all = Vec::new();
-        let mut each = |item: &PlanItem, result: &Result<Action, String>| {
-            all.push(done("clean", &item.path, item.bytes, result));
+        let mut each = |item: &PlanItem, result: &Result<Action, Failure>| {
+            all.push(done(What::Clean, &item.path, item.bytes, result));
             on_item(&all[all.len() - 1]);
         };
         clean::apply(plan, &self.catalog, &trash, &store, &self.stop, &mut each);
@@ -370,7 +348,7 @@ impl Engine {
         let mut cleaned = HashMap::new();
         for action in store.actions()? {
             // If it is in the Trash, one that only started was moved too.
-            if action.what == "clean" && matches!(&*action.result, "done" | "started") {
+            if action.what == What::Clean && !matches!(action.result, Status::Failed(_)) {
                 let key = (Some(action.path), Some(store.local_time(action.time)?));
                 cleaned.insert(key, action.item);
             }
@@ -412,17 +390,17 @@ impl Engine {
 
     /// Moves these back to where they were.
     pub fn restore(&self, items: &[&Trashed]) -> Result<Vec<Action>> {
-        self.each("restore", items)
+        self.each(What::Restore, items)
     }
 
     /// Deletes these for good. The caller must have shown exactly these to the user, who said yes.
     pub fn delete(&self, items: &[&Trashed]) -> Result<Vec<Action>> {
-        self.each("delete", items)
+        self.each(What::Delete, items)
     }
 
-    fn each(&self, what: &str, items: &[&Trashed]) -> Result<Vec<Action>> {
+    fn each(&self, what: What, items: &[&Trashed]) -> Result<Vec<Action>> {
         let (mut store, mut is_real) = match what {
-            "delete" => self.store_or_memory()?,
+            What::Delete => self.store_or_memory()?,
             _ => (self.store()?, true),
         };
         let trash = Trash::new(&self.home, &self.mounts);
@@ -432,10 +410,10 @@ impl Engine {
                 break;
             }
             let result = match what {
-                "delete" => trash.delete(&store, &item.item),
+                What::Delete => trash.delete(&store, &item.item),
                 _ => trash.restore(&store, &item.item),
             };
-            let result = result.map_err(|error| error.to_string());
+            let result = result.map_err(Failure::from);
             all.push(done(what, &item.path, item.bytes, &result));
             if is_real {
                 continue;
@@ -463,7 +441,7 @@ impl Engine {
         let mut runs: Vec<Run> = Vec::new();
         for action in store.actions()? {
             let when = store.local_time(action.time)?;
-            if action.what == "delete" {
+            if action.what == What::Delete {
                 *months.entry(when[..7].to_owned()).or_default() += action.bytes;
             }
             if let Some(name) = action.item {
@@ -471,10 +449,11 @@ impl Engine {
             }
             let name = names.get(&action.path).cloned();
             let name = name.unwrap_or_else(|| action.path.display().to_string());
-            let error = match &*action.result {
-                "done" => None,
-                "started" => Some("the log doesn't say how it ended".to_owned()),
-                error => Some(error.to_owned()),
+            let is_known = action.result != Status::Started;
+            let error = match action.result {
+                Status::Done => None,
+                Status::Started => Some(Failure::new("the log doesn't say how it ended", "")),
+                Status::Failed(why) => Some(why),
             };
             match runs.last_mut() {
                 Some(last)
@@ -494,7 +473,7 @@ impl Engine {
                     bytes: action.bytes,
                     items: vec![name],
                     error,
-                    is_known: action.result != "started",
+                    is_known,
                     run: action.run,
                     sizes: vec![action.bytes],
                 }),
@@ -581,7 +560,8 @@ impl Found<'_> {
             item,
             in_use: clean::check_unused(&finding.path, &self.open)
                 .err()
-                .filter(|_| can_go),
+                .filter(|_| can_go)
+                .map(|reason| reason.to_string()),
             shared_with: others.collect(),
             inside: if can_go {
                 self.inside(finding)
@@ -738,9 +718,9 @@ pub fn find(text: &str, home: &Path, items: &[(&str, &Path)]) -> Result<Option<u
     Ok(None)
 }
 
-fn done(what: &str, path: &Path, bytes: u64, result: &Result<Action, String>) -> Action {
-    let refused = |error: &String| Action::new(what, path, bytes, error);
-    result.clone().unwrap_or_else(|error| refused(&error))
+fn done(what: What, path: &Path, bytes: u64, result: &Result<Action, Failure>) -> Action {
+    let refused = |why| Action::new(what, path, bytes, Status::Failed(why));
+    result.clone().unwrap_or_else(refused)
 }
 
 fn slug(name: &str) -> String {

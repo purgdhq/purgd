@@ -18,6 +18,8 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 
 ### Fixed
 
+- Errors with a full stop in a path are no longer cut there, also in `--json` and in the history.
+- Codes in file names or in what you type can't change the terminal in error messages and warnings.
 - On zfs, the progress of a scan counts all datasets, not only one of each pool.
 
 ## [0.1.1] - 2026-12-28

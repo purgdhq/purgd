@@ -312,10 +312,10 @@ impl Screen {
     /// Not among the output, which can be JSON.
     pub fn warn_aside(&self, text: &str) {
         let sign = match self.is_fancy && io::stderr().is_terminal() {
-            true => "\x1b[33m!\x1b[0m",
-            false => "!",
+            true => "\x1b[33m!\x1b[0m  ",
+            false => "!  ",
         };
-        eprintln!("{sign}  {text}");
+        complain(sign, text);
     }
 
     /// The first ones, then how many `more` there are.
@@ -595,13 +595,19 @@ pub fn count(number: usize, what: &str) -> String {
     format!("{number} {what}{end}")
 }
 
+/// Every line for stderr goes through here. The `sign` can have a colour.
+pub fn complain(sign: &str, line: &str) {
+    eprintln!("{sign}{}", printable(line));
+}
+
 /// File names can have codes in them that change what the terminal does or shows.
 fn printable(text: &str) -> String {
-    let is_hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    };
-    text.replace(is_hidden, "?")
+    text.replace(is_code, "?")
+}
+
+pub fn is_code(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// In the middle, as the end of a path says the most.

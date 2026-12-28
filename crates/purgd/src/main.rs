@@ -15,6 +15,7 @@ mod tests;
 mod trash;
 
 use std::env;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -23,7 +24,7 @@ use purgd_core::engine::{Engine, Failure};
 use purgd_core::platform::{Home, current_mounts};
 use serde_json::json;
 
-use screen::{Line, Screen, alarm, bold, dim, green, label, plain, red};
+use screen::{Line, Screen, alarm, bold, complain, dim, green, is_code, label, plain, red};
 
 /// Whether it worked. If not, the user was told already.
 type Outcome = Result<bool, Failure>;
@@ -102,10 +103,24 @@ fn main() -> ExitCode {
             let text = text.trim_start_matches("error: ");
             Err(Failure::new(text, "To see how it works: purgd --help"))
         }
-        Err(error) => error.exit(),
+        Err(error) => return explain_words(&error, &words),
         Ok(cli) => run(cli, &mut screen),
     };
     ExitCode::from(finish(result, &mut screen))
+}
+
+/// Help, or what is wrong with the words. These can have codes in them, like file names, and clap
+/// only takes them out if this isn't a terminal.
+fn explain_words(error: &clap::Error, words: &[OsString]) -> ExitCode {
+    let has_codes = |word: &OsString| word.to_string_lossy().contains(is_code);
+    match words.iter().any(has_codes) {
+        true => error
+            .to_string()
+            .lines()
+            .for_each(|line| complain("", line)),
+        false => drop(error.print()),
+    }
+    ExitCode::from(error.exit_code() as u8)
 }
 
 /// Ctrl+C has the code that shells give it, so that `purgd clean && …` ends there.
@@ -154,8 +169,11 @@ fn fail(failure: &Failure, screen: &mut Screen) {
         return screen.json(&json!(failure));
     }
     if !screen.is_fancy {
-        let text = format!("{}\n{}", failure.error, failure.next);
-        return eprintln!("{}", text.trim_end());
+        complain("", &failure.error);
+        if !failure.next.is_empty() {
+            complain("", &failure.next);
+        }
+        return;
     }
     screen.print([red("✕  "), bold(&failure.error)]);
     if !failure.next.is_empty() {

@@ -13,6 +13,7 @@ use common::walk;
 use purgd_core::assess::assess;
 use purgd_core::catalog::Catalog;
 use purgd_core::clean::{Plan, Step, apply, plan};
+use purgd_core::engine::{Failure, Reason};
 use purgd_core::platform::{Family, Home, OpenFiles};
 use purgd_core::store::{Action, Store};
 use purgd_core::trash::Trash;
@@ -71,7 +72,7 @@ impl Setup {
         plan(&assessment, &self.catalog, &selection, &confirmed)
     }
 
-    fn apply(&self, plan: &Plan) -> Vec<Result<Action, String>> {
+    fn apply(&self, plan: &Plan) -> Vec<Result<Action, Failure>> {
         let store = Store::open(&self.path("log/purgd.db")).unwrap();
         let mut seen = Vec::new();
         let trash = Trash::new(&self.home, &[]);
@@ -118,7 +119,7 @@ fn only_what_may_go_is_ready() {
         let Step::Refused(given) = &plan.items[0].step else {
             panic!("{path}: {:?}", plan.items[0].step);
         };
-        assert!(given.starts_with(reason), "{path}: {given}");
+        assert!(given.to_string().starts_with(reason), "{path}: {given}");
         assert_eq!(plan.bytes, 0);
         assert!(setup.apply(&plan).is_empty());
         assert!(setup.path(path).exists());
@@ -139,7 +140,7 @@ fn only_what_may_go_is_ready() {
 
     let broken = Setup::new(files, "[[entry]]\nnam = 1\n").plan("me/.cache/pip !me/env");
     for item in broken.items {
-        let is_error = |reason: &String| reason.starts_with("Your rules can't be used");
+        let is_error = |reason: &Reason| reason.to_string().starts_with("Your rules can't be used");
         assert!(matches!(&item.step, Step::Refused(reason) if is_error(reason)));
     }
 }
@@ -187,7 +188,7 @@ fn an_inner_finding_is_not_taken_along() {
             .collect::<Vec<_>>()
     };
     let names_inner = |step: &Step| match step {
-        Step::Refused(reason) => reason.starts_with(inner.to_str().unwrap()),
+        Step::Refused(reason) => reason.to_string().starts_with(inner.to_str().unwrap()),
         _ => false,
     };
     assert!(names_inner(&steps("me/.npm/_npx")[0]));
@@ -203,10 +204,14 @@ fn an_inner_finding_is_not_taken_along() {
         results[0]
             .as_ref()
             .unwrap_err()
+            .error
             .starts_with("In use by sleep.")
     );
     let error = results[1].as_ref().unwrap_err();
-    assert!(error.ends_with("is inside and has to stay."), "{error}");
+    assert!(
+        error.error.ends_with("is inside and has to stay."),
+        "{error}"
+    );
     stop(&mut program);
     assert!(setup.apply(&both).iter().all(Result::is_ok));
     assert!(!setup.path("me/.npm/_npx").exists());
@@ -249,7 +254,7 @@ fn everything_is_checked_again_before_it_moves() {
         let trash = Trash::new(&setup.home, &[]);
         let results = apply(&plan, &setup.catalog, &trash, &store, &RUN, &mut |_, _| {});
         let error = results[0].as_ref().unwrap_err();
-        assert!(error.starts_with(reason), "{error}");
+        assert!(error.error.starts_with(reason), "{error}");
         assert!(trash.list().unwrap().is_empty());
         if path.join("a").exists() {
             set_mode(&path.join("a"), 0o700);
@@ -274,7 +279,10 @@ fn what_is_in_use_stays_and_the_rest_moves() {
     stop(&mut other);
     let errors: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
     assert_eq!(errors.len(), 2, "{errors:?}");
-    assert!(errors.contains(&&"In use by sleep. Close it, then run again.".to_owned()));
+    assert!(errors.contains(&&Failure::new(
+        "In use by sleep.",
+        "Close it, then run again."
+    )));
 
     let moved: Vec<_> = results.into_iter().flatten().collect();
     assert_eq!(

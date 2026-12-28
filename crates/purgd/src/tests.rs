@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use clap::Parser;
-use purgd_core::engine::Engine;
+use purgd_core::engine::{Engine, Failure};
 use purgd_core::platform::{Home, Space, parse_mounts};
 use purgd_fixtures::Fixture;
 use serde_json::Value;
@@ -796,7 +796,7 @@ fn history_never_says_not_moved_when_it_is_not_known() {
     demo.plain("clean pip --yes");
     let mut history = demo.engine.history().unwrap();
     let mut run = history.runs.remove(0);
-    run.error = Some("the log doesn't say how it ended".to_owned());
+    run.error = Some(Failure::new("the log doesn't say how it ended", ""));
     let screen = Screen::new(Box::new(Output::default()), 100, false);
     for (is_known, what) in [(false, "!  Not known"), (true, "!  Not moved")] {
         run.is_known = is_known;
@@ -805,6 +805,35 @@ fn history_never_says_not_moved_when_it_is_not_known() {
         assert!(text.contains(what), "{text}");
         assert!(text.ends_with("pip cache, the log doesn't say how it ended"));
     }
+    // What to do next only helped at the time.
+    run.error = Some(Failure::new(
+        "In use by a, b.",
+        "Close them, then run again.",
+    ));
+    let lines = crate::history::row(&run, &history, &screen);
+    assert!(
+        lines[0]
+            .last()
+            .unwrap()
+            .1
+            .ends_with("pip cache, in use by a, b")
+    );
+}
+
+#[test]
+fn a_path_with_a_full_stop_comes_out_whole() {
+    let fixture = Fixture::new().file("a. b/me/.local", 1, SystemTime::now());
+    let engine = Demo::engine_in(fixture.root().join("a. b"));
+    let demo = Demo { fixture, engine };
+    let (json, is_done) = demo.json("history");
+    let path = demo.engine.home.path.join(".local/share/purgd/purgd.db");
+    let expected = format!(
+        "Can't create {}: Not a directory (os error 20).",
+        path.display()
+    );
+    assert!(!is_done);
+    assert_eq!(json["error"], expected);
+    assert_eq!(json["next"], "Check that you may write there.");
 }
 
 #[test]

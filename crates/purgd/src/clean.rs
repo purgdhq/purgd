@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use clap::Args;
 use purgd_core::catalog::Clean;
 use purgd_core::clean::{Plan, Step};
-use purgd_core::engine::{Engine, Failure, Found, Group, Report};
-use purgd_core::store::Action;
+use purgd_core::engine::{Engine, Failure, Found, Group, Reason, Report};
+use purgd_core::store::{Action, Status};
 use serde_json::json;
 
 use crate::Outcome;
@@ -35,7 +35,7 @@ struct View<'v> {
     report: &'v Report<'v>,
     /// Items that can go, with the space that each gives back.
     ready: Vec<(usize, u64)>,
-    left: Vec<(usize, String)>,
+    left: Vec<(usize, Reason)>,
     is_all: bool,
 }
 
@@ -148,26 +148,28 @@ impl View<'_> {
         screen.tidy(&self.report.items[item].finding.path)
     }
 
-    fn look_first(&self, item: usize, screen: &Screen) -> String {
+    fn look_first(&self, item: usize, screen: &Screen) -> Reason {
         if self.report.items[item].finding.clean != Some(Clean::Trash) {
-            return "purgd never cleans all of it.".to_owned();
+            return Failure::new("purgd never cleans all of it.", "").into();
         }
         let short = self.report.short(item, &screen.home);
-        format!("Needs a look first: purgd explain {}", quote(&short))
+        let text = format!("Needs a look first: purgd explain {}", quote(&short));
+        Failure::new(text, "").into()
     }
 
     /// `Ok` is the space that it gives back, `Err` why it has to stay.
-    fn reason(&self, plan: &Plan, item: usize, screen: &Screen) -> Result<u64, String> {
+    fn reason(&self, plan: &Plan, item: usize, screen: &Screen) -> Result<u64, Reason> {
         let path = &self.report.items[item].finding.path;
         let Some(planned) = plan.items.iter().find(|planned| planned.path == *path) else {
-            return Err("It no longer exists.".to_owned());
+            return Err(Failure::new("It no longer exists.", "").into());
         };
         match &planned.step {
             Step::Ready => Ok(planned.bytes),
-            Step::Run(command) => Err(format!("Run this yourself: {command}")),
-            Step::Refused(reason) if reason.starts_with("Look at it first") => {
-                Err(self.look_first(item, screen))
+            Step::Run(command) => {
+                let text = format!("Run this yourself: {command}");
+                Err(Failure::new(text, "").into())
             }
+            Step::Refused(Reason::NeedsLook) => Err(self.look_first(item, screen)),
             Step::Refused(reason) => Err(reason.clone()),
         }
     }
@@ -241,7 +243,7 @@ impl View<'_> {
             let bytes = dim(size(self.report.items[*item].finding.freed));
             let path = plain(self.path(*item, screen)).tab(screen.name(18));
             let line = vec![yellow("  !  "), bytes.right(9), plain("  "), path];
-            lines.extend(screen.beside(line, 16, dim(reason)));
+            lines.extend(screen.beside(line, 16, dim(reason.to_string())));
         }
         if self.left.len() > FEW {
             let more = self.left.len() - FEW;
@@ -284,16 +286,19 @@ impl View<'_> {
         }
         let mut parts = Vec::new();
         for (item, reason) in self.left.iter().take(FEW) {
-            let used = reason.strip_prefix("In use by ");
-            let (title, next) = match used.and_then(|text| text.split_once(". ")) {
-                Some((names, next)) => {
-                    let verb = if names.contains(", ") { "are" } else { "is" };
-                    let next = next.replace("run again", "run the same command again");
+            let (title, next) = match reason {
+                Reason::InUse(programs) => {
+                    let names = programs.join(", ");
+                    let (verb, them) = match programs.len() {
+                        1 => ("is", "it"),
+                        _ => ("are", "them"),
+                    };
+                    let next = format!("Close {them}, then run the same command again.");
                     (format!("Not moved: {names} {verb} using it."), next)
                 }
-                None => (
+                _ => (
                     "Not moved: it stays where it is.".to_owned(),
-                    reason.clone(),
+                    reason.to_string(),
                 ),
             };
             let bytes = size(self.report.items[*item].finding.freed);
@@ -314,10 +319,10 @@ impl View<'_> {
         Ok(false)
     }
 
-    fn json(&self, bytes: u64, moved: &[&Action], left: &[(usize, String)], screen: &mut Screen) {
+    fn json(&self, bytes: u64, moved: &[&Action], left: &[(usize, Reason)], screen: &mut Screen) {
         let left = left.iter().map(|(item, reason)| {
             let path = self.report.items[*item].finding.path.to_string_lossy();
-            json!({ "path": path, "reason": reason })
+            json!({ "path": path, "reason": reason.to_string() })
         });
         let left: Vec<_> = left.collect();
         screen.json(&json!({ "moved_bytes": bytes, "moved": moved, "left": left }));
@@ -326,14 +331,21 @@ impl View<'_> {
     fn finish(&self, plan: &Plan, results: &[Action], screen: &mut Screen) -> Outcome {
         let items = self.report.items.iter();
         let at = |path: &Path| items.clone().position(|item| item.finding.path == path);
-        let (done, failed): (Vec<_>, Vec<_>) = results.iter().partition(|a| a.result == "done");
+        let (done, failed): (Vec<_>, Vec<_>) =
+            results.iter().partition(|a| a.result == Status::Done);
         let moved: HashSet<_> = done.iter().filter_map(|action| at(&action.path)).collect();
         let mut left = self.left.clone();
         // A choice can make others impossible, such as a folder with something in it that stays.
         let planned = plan.items.iter().filter_map(|item| at(&item.path));
         left.extend(planned.filter_map(|i| Some((i, self.reason(plan, i, screen).err()?))));
-        let failed = failed.into_iter();
-        left.extend(failed.filter_map(|action| Some((at(&action.path)?, action.result.clone()))));
+        left.extend(
+            failed
+                .into_iter()
+                .filter_map(|action| match &action.result {
+                    Status::Failed(why) => Some((at(&action.path)?, why.clone().into())),
+                    _ => None,
+                }),
+        );
         let ready = self.ready.iter();
         let ready: Vec<_> = ready.filter(|(item, _)| moved.contains(item)).collect();
         let bytes = self.bytes(&ready);

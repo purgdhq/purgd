@@ -1,4 +1,5 @@
 use purgd_core::engine::{Engine, History, Run};
+use purgd_core::store::What;
 use serde_json::json;
 
 use crate::Outcome;
@@ -98,27 +99,25 @@ pub fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
         false if history.now.starts_with(year) => format!("{} {day}", month(&run.when)),
         false => format!("{} {day} {year}", month(&run.when)),
     };
-    let what = match (&*run.what, &run.error) {
+    let what = match (run.what, &run.error) {
         _ if !run.is_known => yellow("!  Not known"),
-        ("clean", None) => plain("Moved to Trash"),
-        ("restore", None) => plain("Restored"),
+        (What::Clean, None) => plain("Moved to Trash"),
+        (What::Restore, None) => plain("Restored"),
         (_, None) => green("Deleted for good"),
-        ("clean", _) => yellow("!  Not moved"),
-        ("restore", _) => yellow("!  Not restored"),
+        (What::Clean, _) => yellow("!  Not moved"),
+        (What::Restore, _) => yellow("!  Not restored"),
         _ => yellow("!  Not deleted"),
     };
     let mut names = match &run.items[..] {
-        [_, _, ..] if run.what == "delete" => format!("{} items from the Trash", run.items.len()),
+        [_, _, ..] if run.what == What::Delete => {
+            format!("{} items from the Trash", run.items.len())
+        }
         [first, second, _, ..] => format!("{first}, {second}, {} more", run.items.len() - 2),
         names => names.join(", "),
     };
-    if let Some(error) = &run.error {
+    if let Some(why) = &run.error {
         // What to do next only helped at the time.
-        let reason = error
-            .split(". ")
-            .next()
-            .unwrap_or_default()
-            .trim_end_matches('.');
+        let reason = why.error.trim_end_matches('.');
         let (first, rest) = reason.split_at(reason.chars().next().map_or(0, char::len_utf8));
         names += &format!(", {}{rest}", first.to_lowercase());
     }

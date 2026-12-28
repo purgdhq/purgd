@@ -11,9 +11,10 @@ use std::time::{Duration, SystemTime};
 
 use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{Connection, ErrorCode, Row, params};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::assess::Finding;
+use crate::failure::Failure;
 use crate::platform::FileId;
 use crate::walker::now;
 
@@ -33,11 +34,26 @@ pub struct Store {
     run: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum What {
+    /// Moved to the Trash.
+    Clean,
+    Restore,
+    Delete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Started,
+    Done,
+    Failed(Failure),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Action {
     pub time: i64,
-    /// `clean` (moved to the Trash), `restore` or `delete`.
-    pub what: String,
+    pub what: What,
     /// Where it was before it was in the Trash.
     #[serde(serialize_with = "crate::lossy")]
     pub path: PathBuf,
@@ -45,8 +61,7 @@ pub struct Action {
     pub name: Option<OsString>,
     /// Only those of a `delete` are free again.
     pub bytes: u64,
-    /// `done`, or why not.
-    pub result: String,
+    pub result: Status,
     /// Only for a `clean`.
     pub item: Option<String>,
     /// Why the log doesn't say that this was done.
@@ -57,15 +72,60 @@ pub struct Action {
     pub run: i64,
 }
 
+impl What {
+    /// In the log.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::Restore => "restore",
+            Self::Delete => "delete",
+        }
+    }
+
+    /// The database allows no others.
+    fn from_log(text: &str) -> Self {
+        let all = [Self::Clean, Self::Restore];
+        let found = all.into_iter().find(|what| what.as_str() == text);
+        found.unwrap_or(Self::Delete)
+    }
+}
+
+impl Status {
+    fn from_log(text: &str) -> Self {
+        match text {
+            "started" => Self::Started,
+            "done" => Self::Done,
+            why => Self::Failed(Failure::from_log(why)),
+        }
+    }
+}
+
+/// The same in the log and in JSON.
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Started => f.write_str("started"),
+            Self::Done => f.write_str("done"),
+            Self::Failed(why) => why.fmt(f),
+        }
+    }
+}
+
+impl Serialize for Status {
+    fn serialize<S: Serializer>(&self, json: S) -> std::result::Result<S::Ok, S::Error> {
+        json.collect_str(self)
+    }
+}
+
 impl Action {
-    pub(crate) fn new(what: &str, path: &Path, bytes: u64, result: &str) -> Self {
+    pub(crate) fn new(what: What, path: &Path, bytes: u64, result: Status) -> Self {
         Self {
             time: now(),
-            what: what.to_owned(),
+            what,
             path: path.to_owned(),
             name: None,
             bytes,
-            result: result.to_owned(),
+            result,
             item: None,
             unlogged: None,
             run: 0,
@@ -125,17 +185,19 @@ impl Store {
 
     /// Replaces the action in this row, if there is one. Returns the row.
     pub(crate) fn log(&self, row: Option<i64>, action: &Action) -> Result<i64> {
+        let result = action.result.to_string();
+        debug_assert_eq!(Status::from_log(&result), action.result);
         let done = self.db.execute(
             "INSERT OR REPLACE INTO actions (id, time, what, path, name, bytes, result, item, run)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 row,
                 action.time,
-                action.what,
+                action.what.as_str(),
                 action.path.as_os_str().as_bytes(),
                 action.name.as_ref().map(|name| name.as_bytes()),
                 action.bytes as i64,
-                action.result,
+                result,
                 action.item,
                 self.run,
             ],
@@ -161,11 +223,11 @@ impl Store {
         let rows = query.query_map([], |row| {
             Ok(Action {
                 time: row.get(0)?,
-                what: row.get(1)?,
+                what: What::from_log(row.get_ref(1)?.as_str()?),
                 path: OsString::from_vec(row.get(2)?).into(),
                 name: row.get::<_, Option<_>>(3)?.map(OsString::from_vec),
                 bytes: number(row, 4)?,
-                result: row.get(5)?,
+                result: Status::from_log(row.get_ref(5)?.as_str()?),
                 item: row.get(6)?,
                 unlogged: None,
                 run: row.get(7)?,
@@ -300,36 +362,49 @@ impl From<rusqlite::Error> for StoreError {
     }
 }
 
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self {
-            Self::Full => {
-                "The disk is full, so the scan history can't be saved. Free some space first."
+impl From<&StoreError> for Failure {
+    fn from(error: &StoreError) -> Self {
+        let (error, next) = match error {
+            StoreError::Full => (
+                "The disk is full, so the scan history can't be saved.",
+                "Free some space first.",
+            ),
+            StoreError::Newer => (
+                "The scan history is from a newer purgd.",
+                "Update purgd to use it.",
+            ),
+            StoreError::Create { path, source } => {
+                let error = format!("Can't create {}: {source}.", path.display());
+                return Self::new(error, "Check that you may write there.");
             }
-            Self::Newer => "The scan history is from a newer purgd. Update purgd to use it.",
-            Self::Create { path, source } => {
-                let path = path.display();
-                return write!(
-                    f,
-                    "Can't create {path}: {source}. Check that you may write there."
-                );
-            }
-            Self::Database(error) => match error.sqlite_error_code() {
-                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => {
-                    "The scan history is in use by another purgd. Try again when it is done."
-                }
-                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => {
-                    "The scan history is damaged. Move purgd.db elsewhere and scan again."
-                }
+            StoreError::Database(error) => match error.sqlite_error_code() {
+                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => (
+                    "The scan history is in use by another purgd.",
+                    "Try again when it is done.",
+                ),
+                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => (
+                    "The scan history is damaged.",
+                    "Move purgd.db elsewhere and scan again.",
+                ),
                 _ => {
-                    return write!(
-                        f,
-                        "Can't use the scan history: {error}. Check its permissions."
-                    );
+                    let error = format!("Can't use the scan history: {error}.");
+                    return Self::new(error, "Check its permissions.");
                 }
             },
         };
-        f.write_str(text)
+        Self::new(error, next)
+    }
+}
+
+impl From<StoreError> for Failure {
+    fn from(error: StoreError) -> Self {
+        Self::from(&error)
+    }
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Failure::from(self).fmt(f)
     }
 }
 

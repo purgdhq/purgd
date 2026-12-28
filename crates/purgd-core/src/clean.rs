@@ -13,8 +13,9 @@ use rustix::fs::{FsWord, OFlags};
 
 use crate::assess::{Assessment, Finding};
 use crate::catalog::{Catalog, Clean, Entry, Verdict};
+use crate::failure::{Failure, Reason};
 use crate::platform::{FileId, OpenFiles, id_of};
-use crate::store::{Action, Store};
+use crate::store::{Action, Status, Store, What};
 use crate::trash::{Trash, TrashError};
 
 #[derive(Debug)]
@@ -41,7 +42,7 @@ pub enum Step {
     Ready,
     /// The user can run this command. purgd doesn't.
     Run(String),
-    Refused(String),
+    Refused(Reason),
 }
 
 /// `confirmed` are those that the user opened and agreed to, which Review needs.
@@ -60,9 +61,8 @@ pub fn plan(
         let mut step = next_step(finding, catalog, confirmed.contains(&i));
         if let (Step::Ready, Some(inner)) = (&step, stays[i]) {
             let inner = inner.display();
-            step = Step::Refused(format!(
-                "{inner} is inside and would move too. Select both."
-            ));
+            let error = format!("{inner} is inside and would move too.");
+            step = Step::Refused(Failure::new(error, "Select both.").into());
         }
         if is_selected && step == Step::Ready {
             ready.push(i);
@@ -145,8 +145,8 @@ fn open_quietly(path: &Path) -> io::Result<File> {
 }
 
 fn next_step(finding: &Finding, catalog: &Catalog, is_confirmed: bool) -> Step {
-    let reason = if let Some(error) = catalog.rules_error() {
-        &error.to_string()
+    let error = if let Some(error) = catalog.rules_error() {
+        return Step::Refused(Reason::Other(error.into()));
     } else if let Some(reason) = &finding.reason {
         reason
     } else if finding.clean.is_none() {
@@ -154,21 +154,23 @@ fn next_step(finding: &Finding, catalog: &Catalog, is_confirmed: bool) -> Step {
     } else if finding.clean == Some(Clean::Tool) {
         return Step::Run(finding.entry.tool_command.clone().unwrap_or_default());
     } else if finding.clean == Some(Clean::NeverWhole) {
-        "purgd never cleans all of it, as only you know what you need in there. Remove what you don't need yourself."
+        let error = "purgd never cleans all of it, as only you know what you need in there.";
+        let next = "Remove what you don't need yourself.";
+        return Step::Refused(Failure::new(error, next).into());
     } else if !finding.path.starts_with(&catalog.home) {
         "It's outside your home folder, and purgd can't clean there yet."
     } else if finding.size_incomplete {
         "purgd can't read all of it, so it can't tell whether it is in use."
     } else if finding.verdict == Verdict::Review && !is_confirmed {
-        "Look at it first and confirm it: only you know whether you still need it."
+        return Step::Refused(Reason::NeedsLook);
     } else {
         return Step::Ready;
     };
-    Step::Refused(reason.to_owned())
+    Step::Refused(Failure::new(error, "").into())
 }
 
-fn must_stay(entry: &Entry) -> String {
-    format!("It has to stay: {}.", entry.name)
+fn must_stay(entry: &Entry) -> Reason {
+    Failure::new(format!("It has to stay: {}.", entry.name), "").into()
 }
 
 /// An item that fails a check stays where it is. Once `stop` is set, so does the rest.
@@ -178,28 +180,37 @@ pub fn apply(
     trash: &Trash,
     store: &Store,
     stop: &AtomicBool,
-    on_item: &mut dyn FnMut(&PlanItem, &Result<Action, String>),
-) -> Vec<Result<Action, String>> {
+    on_item: &mut dyn FnMut(&PlanItem, &Result<Action, Failure>),
+) -> Vec<Result<Action, Failure>> {
     let mut stayed: Vec<&Path> = Vec::new();
     let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
     let ready = ready.take_while(|_| !stop.load(Ordering::Relaxed));
     let results = ready.map(|item| {
-        let refuse = |error: String| {
+        let refuse = |reason: Reason| {
+            let why = Failure::from(reason);
             // It stays either way, so it doesn't matter if this can't be logged.
-            let mut action = Action::new("clean", &item.path, item.bytes, &error);
+            let mut action = Action::new(
+                What::Clean,
+                &item.path,
+                item.bytes,
+                Status::Failed(why.clone()),
+            );
             action.item = Some(item.entry.name.clone());
             let _ = store.log(None, &action);
-            error
+            why
         };
         // Otherwise it would move along with the one around it.
         let inner = stayed.iter().find(|inner| inner.starts_with(&item.path));
         let result = match inner {
-            Some(inner) => Err(format!("{} is inside and has to stay.", inner.display())),
+            Some(inner) => {
+                let error = format!("{} is inside and has to stay.", inner.display());
+                Err(Failure::new(error, "").into())
+            }
             None => check(item, &catalog.reloaded()),
         };
         let result = result.map_err(refuse).and_then(|()| {
             let moved = trash.trash(store, &item.path, item.id, &item.entry.name);
-            moved.map_err(|error| error.to_string())
+            moved.map_err(Failure::from)
         });
         if result.is_err() {
             stayed.push(&item.path);
@@ -214,10 +225,10 @@ pub fn apply(
 }
 
 /// The Trash itself refuses symlinks, other drives, and anything else that is at this path now.
-fn check(item: &PlanItem, catalog: &Catalog) -> Result<(), String> {
+fn check(item: &PlanItem, catalog: &Catalog) -> Result<(), Reason> {
     let path = &item.path;
     if let Some(error) = catalog.rules_error() {
-        return Err(error.to_string());
+        return Err(Reason::Other(error.into()));
     }
     let entry = catalog.find(path).map(|found| found.entry);
     let stays = entry.filter(|e| matches!(e.verdict(), Verdict::Keep | Verdict::Protected));
@@ -226,27 +237,21 @@ fn check(item: &PlanItem, catalog: &Catalog) -> Result<(), String> {
         return Err(must_stay(entry));
     }
 
-    check_unused(
-        path,
-        &OpenFiles::current().map_err(|error| error.to_string())?,
-    )
+    check_unused(path, &OpenFiles::current().map_err(Failure::from)?)
 }
 
-pub(crate) fn check_unused(path: &Path, open: &OpenFiles) -> Result<(), String> {
-    let meta = fs::symlink_metadata(path).map_err(|_| TrashError::Gone.to_string())?;
+pub(crate) fn check_unused(path: &Path, open: &OpenFiles) -> Result<(), Reason> {
+    let meta = fs::symlink_metadata(path).map_err(|_| Failure::from(TrashError::Gone))?;
     let mut programs = BTreeSet::new();
     let mut look = |_: &Path, meta: &Metadata| {
         programs.extend(open.in_use.get(&id_of(meta)).into_iter().flatten())
     };
     each(path, &meta, &HashSet::new(), &mut look)
-        .map_err(|error| format!("It can't be checked: {error}."))?;
+        .map_err(|error| Failure::new(format!("It can't be checked: {error}."), ""))?;
     if programs.is_empty() {
         return Ok(());
     }
-    let them = if programs.len() > 1 { "them" } else { "it" };
-    let names: Vec<_> = programs.into_iter().map(String::as_str).collect();
-    let names = names.join(", ");
-    Err(format!("In use by {names}. Close {them}, then run again."))
+    Err(Reason::InUse(programs.into_iter().cloned().collect()))
 }
 
 /// Never follows symlinks, and leaves out what is in `others`.

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
 use crate::assess::Build;
+use crate::failure::{BAD_RULES, Failure};
 use crate::platform::{Family, Home};
 pub(crate) use pattern::Part;
 pub use pattern::Pattern;
@@ -151,14 +152,15 @@ pub struct RulesError {
 
 impl std::fmt::Display for RulesError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let line = self
-            .line
-            .map_or(String::new(), |line| format!(", line {line}"));
-        let (path, message) = (self.path.display(), &self.message);
-        write!(
-            f,
-            "Your rules can't be used, so nothing is cleaned until this is fixed. {path}{line}: {message}."
-        )
+        Failure::from(self).fmt(f)
+    }
+}
+
+impl From<&RulesError> for Failure {
+    fn from(error: &RulesError) -> Self {
+        let line = error.line.map(|line| format!(", line {line}"));
+        let (path, line) = (error.path.display(), line.unwrap_or_default());
+        Self::new(BAD_RULES, format!("{path}{line}: {}.", error.message))
     }
 }
 

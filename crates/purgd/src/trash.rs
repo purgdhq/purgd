@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 
 use clap::Subcommand;
 use purgd_core::engine::{Engine, Failure, Trashed, find};
-use purgd_core::store::Action;
+use purgd_core::store::{Action, Status};
 use serde_json::json;
 
 use crate::Outcome;
@@ -245,7 +245,7 @@ fn act(engine: &Engine, screen: &mut Screen, is_delete: bool, items: &[&Trashed]
         true => screen.working(&engine.stop, "Deleting for good", || engine.delete(items)),
         false => screen.working(&engine.stop, "Restoring", || engine.restore(items)),
     }?;
-    let (done, failed): (Vec<_>, Vec<_>) = results.iter().partition(|a| a.result == "done");
+    let (done, failed): (Vec<_>, Vec<_>) = results.iter().partition(|a| a.result == Status::Done);
     // Fewer results if it was stopped.
     let is_fine = done.len() == items.len();
     if screen.options.json {

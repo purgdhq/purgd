@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use purgd_core::engine::Engine;
 use purgd_core::platform::Home;
+use purgd_core::store::Status;
 use purgd_fixtures::Fixture;
 use rusqlite::Connection;
 
@@ -75,7 +76,7 @@ fn no_log_yet() {
     assert!(error.error.contains("The disk is full"), "{error:?}");
 
     let done = engine.delete(&[a]).unwrap();
-    assert_eq!((&*done[0].result, done[0].bytes), ("done", 8192));
+    assert_eq!((&done[0].result, done[0].bytes), (&Status::Done, 8192));
     let unlogged = done[0].unlogged.as_ref().unwrap();
     assert!(unlogged.contains("The disk is full"), "{unlogged}");
 
@@ -83,7 +84,7 @@ fn no_log_yet() {
     let done = engine.delete(&[b, c]).unwrap();
     assert!(
         done.iter()
-            .all(|one| one.result == "done" && one.unlogged.is_none())
+            .all(|one| one.result == Status::Done && one.unlogged.is_none())
     );
     assert_eq!(engine.trash().unwrap().len(), 0);
     assert_eq!(engine.history().unwrap().freed_bytes, 2 * 8192);
@@ -118,12 +119,12 @@ fn a_log_is_there() {
         .unwrap();
     assert_eq!(a.name.as_deref(), Some("pip cache"));
     let done = engine.delete(&[a]).unwrap();
-    assert!(done[0].result == "done" && done[0].unlogged.is_some());
+    assert!(done[0].result == Status::Done && done[0].unlogged.is_some());
     let b = items
         .iter()
         .find(|item| item.path == Path::new("/b"))
         .unwrap();
     let done = engine.delete(&[b]).unwrap();
-    assert!(done[0].result == "done" && done[0].unlogged.is_none());
+    assert!(done[0].result == Status::Done && done[0].unlogged.is_none());
     assert_eq!(deleted(&engine), ["/b", "pip cache"]);
 }

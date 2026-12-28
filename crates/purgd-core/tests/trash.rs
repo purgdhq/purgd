@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use purgd_core::engine::Engine;
 use purgd_core::platform::Home;
-use purgd_core::store::{Action, Store};
+use purgd_core::store::{Action, Status, Store, What};
 use purgd_core::trash::{Trash, TrashError as Why, TrashItem};
 use purgd_fixtures::Fixture;
 use rusqlite::Connection;
@@ -199,7 +199,7 @@ fn another_drive_is_refused() {
     assert!(trash.list().unwrap().is_empty());
     assert_eq!(
         store.actions().unwrap()[0].result,
-        Why::OtherDrive.to_string()
+        Status::Failed(Why::OtherDrive.into())
     );
 }
 
@@ -293,19 +293,20 @@ fn everything_is_logged() {
     let items = trash.list().unwrap();
     trash.delete(&store, &items[0]).unwrap();
     trash.restore(&store, &items[0]).unwrap_err();
-    let gone = Why::Gone.to_string();
+    let gone = Status::Failed(Why::Gone.into());
+    let done = Status::Done;
     let expected = [
-        ("clean", Some("x"), bytes, "done"),
-        ("clean", None, 0, &gone),
-        ("restore", Some("x"), bytes, "done"),
-        ("clean", Some("x"), bytes, "done"),
-        ("delete", Some("x"), bytes, "done"),
-        ("restore", Some("x"), 0, &gone),
+        (What::Clean, Some("x"), bytes, &done),
+        (What::Clean, None, 0, &gone),
+        (What::Restore, Some("x"), bytes, &done),
+        (What::Clean, Some("x"), bytes, &done),
+        (What::Delete, Some("x"), bytes, &done),
+        (What::Restore, Some("x"), 0, &gone),
     ];
     let actions = store.actions().unwrap();
     assert_eq!(actions.len(), expected.len());
     for (action, (what, name, bytes, result)) in actions.iter().zip(expected) {
-        assert_eq!((&*action.what, &*action.result), (what, result));
+        assert_eq!((action.what, &action.result), (what, result));
         assert_eq!(
             (action.name.as_deref(), action.bytes),
             (name.map(OsStr::new), bytes)
@@ -327,7 +328,7 @@ fn what_could_not_be_logged_still_counts_as_done() {
         BEGIN SELECT RAISE(ABORT, 'broken'); END";
     db.execute_batch(fail).unwrap();
     let moved = put(&trash, &store, &home.path.join("x")).unwrap();
-    assert_eq!((&*moved.result, moved.bytes), ("done", 4096));
+    assert_eq!((&moved.result, moved.bytes), (&Status::Done, 4096));
     assert!(moved.unlogged.is_some() && !home.path.join("x").exists());
     let restored = trash.restore(&store, &only(trash.list().unwrap())).unwrap();
     assert!(restored.unlogged.is_some() && home.path.join("x").exists());
@@ -336,8 +337,7 @@ fn what_could_not_be_logged_still_counts_as_done() {
     let runs = engine.history().unwrap().runs;
     assert_eq!(runs.len(), 2);
     for run in runs {
-        let error = run.error.as_deref();
-        assert_eq!(error, Some("the log doesn't say how it ended"));
+        assert_eq!(run.error.unwrap().error, "the log doesn't say how it ended");
         assert!(!run.is_known);
     }
 }

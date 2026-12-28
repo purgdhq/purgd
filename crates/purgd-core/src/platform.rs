@@ -8,6 +8,8 @@ mod open_files;
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
+use crate::failure::Failure;
+
 pub use distro::{Distro, Family};
 pub use home::Home;
 pub use mounts::{Mount, MountKind, Space, current_mounts, parse_mounts, space};
@@ -28,20 +30,30 @@ fn read_file(path: &Path) -> Result<Vec<u8>, PlatformError> {
     })
 }
 
-impl fmt::Display for PlatformError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Read { path, source } => write!(
-                f,
-                "Can't read {}: {source}. Check that it exists and that you are allowed to read it.",
-                path.display()
+impl From<&PlatformError> for Failure {
+    fn from(error: &PlatformError) -> Self {
+        match error {
+            PlatformError::Read { path, source } => Self::new(
+                format!("Can't read {}: {source}.", path.display()),
+                "Check that it exists and that you are allowed to read it.",
             ),
-            Self::BadMount { line } => write!(
-                f,
-                "Can't understand this line in the list of mounted filesystems: {line:?}. \
-                 Please report it as a purgd bug."
+            PlatformError::BadMount { line } => Self::new(
+                format!("Can't understand this line in the list of mounted filesystems: {line:?}."),
+                "Please report it as a purgd bug.",
             ),
         }
+    }
+}
+
+impl From<PlatformError> for Failure {
+    fn from(error: PlatformError) -> Self {
+        Self::from(&error)
+    }
+}
+
+impl fmt::Display for PlatformError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Failure::from(self).fmt(f)
     }
 }
 

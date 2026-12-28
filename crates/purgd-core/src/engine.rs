@@ -198,6 +198,10 @@ impl Engine {
         self.catalog.rules_error()
     }
 
+    pub fn has_rules(&self) -> bool {
+        !self.catalog.rules().is_empty()
+    }
+
     fn store(&self) -> Result<Store, StoreError> {
         Store::open(&self.home.data().join("purgd/purgd.db"))
     }

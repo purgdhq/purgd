@@ -17,6 +17,7 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 
 ### Changed
 
+- `purgd rules` answers at once if you have no rules, without a scan.
 - A folder that a variable names is left out if it is inside a place that has to stay or needs a look.
 
 ### Fixed

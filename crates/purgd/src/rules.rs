@@ -37,7 +37,11 @@ pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
         }
         return Ok(true);
     }
-    let rules = look(engine, screen)?.rules();
+    // Only what a rule covers needs a scan.
+    let rules = match engine.has_rules() {
+        true => look(engine, screen)?.rules(),
+        false => Vec::new(),
+    };
     if screen.options.json {
         screen.json(&json!(rules));
         return Ok(true);

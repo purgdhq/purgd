@@ -448,7 +448,9 @@ fn a_whole_clean() {
 
 #[test]
 fn without_rules_there_is_an_example_that_works() {
-    let shown = Demo::new().plain("rules");
+    let mut demo = Demo::new();
+    demo.engine.now = || panic!("a scan, without any rules");
+    let shown = demo.plain("rules");
     shown.has(&["You have no rules.", "Want to add one?"]);
     let (_, example) = shown.text.split_once("An example for that file\n").unwrap();
     let (example, _) = example.split_once("\n\n").unwrap();

@@ -4,6 +4,10 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-28
+
+Calmer screens, a safer installer and more known locations.
+
 ### Added
 
 - More known locations: Hugging Face datasets and uploads (also where `HF_HOME` points), GPT4All, PyTorch and mamba.
@@ -16,11 +20,15 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 - Ctrl+C at a question or during a scan exits with code 130, so `purgd clean && …` ends there. `n` answers no.
 - Narrow windows have a layout of their own, and buttons are never cut off.
 - Clearer signs: `[✓]` for what is ticked in the Trash, `?` for questions.
+- Results and errors all start at the left edge, and the title of the plan says how many items are ticked.
+- `purgd history` has a larger chart, and names the largest items first.
 
 ### Fixed
 
 - The terminal is as before after every signal, and is drawn again when the window changes its size.
-- A stopped installer stops its download too, and says why a download failed.
+- A stopped installer always stops its download too, and says why a download failed.
+- Stopped by a signal as process 1 of a container, purgd ends with the usual code instead of a crash.
+- Text that wraps lines up with its first line.
 
 ## [0.1.0] - 2026-12-27
 
@@ -75,5 +83,6 @@ The first release, for testers. purgd finds what takes space in your home folder
 - Static builds for x86_64 and aarch64 Linux.
 - A one-line installer that checks the download against its checksum and needs no sudo.
 
-[Unreleased]: https://github.com/purgdhq/purgd/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/purgdhq/purgd/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/purgdhq/purgd/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/purgdhq/purgd/releases/tag/v0.1.0

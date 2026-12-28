@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "purgd"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "purgd-core",
@@ -275,7 +275,7 @@ dependencies = [
 
 [[package]]
 name = "purgd-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "purgd-fixtures",
  "rusqlite",
@@ -286,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "purgd-fixtures"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tempfile",
 ]

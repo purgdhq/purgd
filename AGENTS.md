@@ -26,8 +26,8 @@ These protect users' data. A change that weakens any of them needs an explicit d
 
 - `purgd-core` — walker, catalog, assessment, store, cleanup. All safety checks live here, once.
 - `purgd` — the CLI. Thin: parses arguments, calls core, prints.
-- `purgd-app` — Tauri. Typed commands into core; minimal capability allowlist; no shell plugin; no file paths accepted from the UI without core validation.
-- `purgd-helper` — privileged, read-only scanner reached over D-Bus, authorized by polkit.
+- `purgd-app` (planned) — Tauri. Typed commands into core; minimal capability allowlist; no shell plugin; no file paths accepted from the UI without core validation.
+- `purgd-helper` (planned) — privileged, read-only scanner reached over D-Bus, authorized by polkit.
 
 The CLI and the app must never implement their own cleanup logic; both call core.
 

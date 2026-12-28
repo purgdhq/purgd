@@ -17,6 +17,7 @@ What purgd does today, what comes next, and the decisions that shape it. Plans c
 - purgd's own freedesktop Trash in the home folder, with restore, delete for good, and a log of every action.
 - Cleaning plans, with every item checked again at the moment it moves.
 - What other programs leave behind: old Snap revisions, unused Flatpak runtimes and old kernels, each with the command that removes it.
+- The first releases, 0.1, for testers, to learn from machines other than the maintainer's.
 - The `purgd` command: `scan`, `explain`, `clean`, `trash`, `history` and `rules`, with `--json`.
 
 ## Next
@@ -24,10 +25,9 @@ What purgd does today, what comes next, and the decisions that shape it. Plans c
 1. **More locations.** One small change each, in this order:
    - clutter: forgotten installers, AppImages and ISOs in Downloads, empty folders, broken links, exact duplicates, and similar photos last;
    - **`purgd remove <app>`:** an app and everything tied to it (cache, settings, data, menu entries, login items), each item explained. The app itself goes through its package tool with the exact command shown, and leftovers go to the Trash. Settings and data need a look first. The same work finds what already-removed apps left behind.
-2. **First release for testers,** to learn from machines other than the maintainer's.
-3. **Schedules.** `purgd schedule weekly` installs a systemd user timer that cleans only Safe items chosen by rules, logs it and sends a notification.
-4. **Privileged helper.** A read-only scanner reached over D-Bus and authorized by polkit, for system folders and other users' homes (sizes only). System cleanups such as `apt clean` become fixed polkit actions, each with its own prompt.
-5. **Hardening.** Fuzzed path checks, race tests, resource budgets enforced in CI, and Fedora and Arch test containers.
+2. **Schedules.** `purgd schedule weekly` installs a systemd user timer that cleans only Safe items chosen by rules, logs it and sends a notification.
+3. **Privileged helper.** A read-only scanner reached over D-Bus and authorized by polkit, for system folders and other users' homes (sizes only). System cleanups such as `apt clean` become fixed polkit actions, each with its own prompt.
+4. **Hardening.** Fuzzed path checks, race tests, resource budgets enforced in CI, and Fedora and Arch test containers.
 
 ## Later
 

@@ -17,6 +17,12 @@ Can    Offer more of your own files for cleaning, by age or size.
 Can't  Reach outside your home, or open private folders like ~/.ssh.
 Can't  Run commands.";
 
+const EXAMPLE: &str = "\
+An example for that file
+[[entry]]
+path = \"~/dev/my-app\"
+protect = true";
+
 pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
     let path = engine.home.config().join("purgd/rules.toml");
     let shown = screen.tidy(&path);
@@ -51,9 +57,19 @@ pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
         Some((word, text)) => vec![dim(format!("  {word}  ")), plain(text)],
         None => vec![dim(line)],
     });
-    screen.show(&[vec![head], list, about.collect()]);
+    let mut parts = vec![vec![head], list, about.collect()];
+    let mut title = "Want to change them?";
+    if rules.is_empty() {
+        let example = EXAMPLE.lines().enumerate().map(|(i, line)| match i {
+            0 => vec![dim(line)],
+            _ => vec![plain(format!("  {line}"))],
+        });
+        parts.insert(2, example.collect());
+        title = "Want to add one?";
+    }
+    screen.show(&parts);
     let text = "Look for mistakes after you edit the file.";
-    screen.advise(next("Want to change them?"), "purgd rules check", text);
+    screen.advise(next(title), "purgd rules check", text);
     Ok(true)
 }
 

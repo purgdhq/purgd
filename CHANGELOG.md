@@ -11,6 +11,7 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 - conda packages in `/opt`, with the command that cleans them.
 - Models of the GPT4All Flatpak.
 - `purgd scan` tells when much of the used space is in no file it can see, and `purgd explain hidden` says where it is: folders that need root, deleted files that a program still has open, swap, snapshots, and space that is kept free for root. It only explains.
+- `purgd rules` shows an example if you have no rules, and the README has two.
 
 ### Changed
 
@@ -18,6 +19,8 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 
 ### Fixed
 
+- If purgd's history can't be read, the message says what you lose by starting a new one.
+- `purgd explain` leaves out what your own rule doesn't say, instead of showing an empty line.
 - Errors with a full stop in a path are no longer cut there, also in `--json` and in the history.
 - Codes in file names or in what you type can't change the terminal in error messages and warnings.
 - On zfs, the progress of a scan counts all datasets, not only one of each pool.

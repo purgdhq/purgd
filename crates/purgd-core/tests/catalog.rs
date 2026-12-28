@@ -269,6 +269,30 @@ fn rules_with_other_mistakes() {
 }
 
 #[test]
+fn the_examples_in_the_docs_are_right() {
+    let examples = |text: &'static str| {
+        let parts = text.split("```toml\n").skip(1);
+        parts.map(|part| part.split_once("```").unwrap().0)
+    };
+    let rules: String = examples(include_str!("../../../README.md")).collect();
+    let catalog = with_rules(&rules).unwrap();
+    assert_eq!(verdict(&catalog, "~/dev/my-app/target"), Verdict::Protected);
+    let old = find(&catalog, "~/exports").entry;
+    assert_eq!(
+        (old.verdict(), old.older_than_days),
+        (Verdict::Safe, Some(30))
+    );
+
+    let samples = Vec::from_iter(examples(include_str!("../../../CONTRIBUTING.md")));
+    assert_eq!(samples.len(), 1);
+    assert!(include_str!("../catalog.toml").contains(samples[0]));
+
+    let safe_if = "verdict = 'safe-if'\ncondition = 'Only when it is closed'";
+    let catalog = with_rules(&rule("~/x", safe_if)).unwrap();
+    assert_eq!(verdict(&catalog, "~/x"), Verdict::Review);
+}
+
+#[test]
 fn a_broken_file_leaves_the_built_in_catalog() {
     let fixture = Fixture::new();
     let path = fixture.root().join("rules.toml");

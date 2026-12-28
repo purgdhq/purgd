@@ -76,7 +76,29 @@ Every item gets one verdict.
 | **Keep** | Your files and the apps you use. | Never |
 | **Protected** | System and private locations such as `~/.ssh`. Never cleaned, never listed. | Never |
 
-You can add your own rules in `~/.config/purgd/rules.toml`, for example to keep a folder purgd would otherwise offer. Rules only reach inside your home folder, and can never make a private or protected location cleanable.
+### Your own rules
+
+Put them in `~/.config/purgd/rules.toml`. This one protects a folder and everything in it, so purgd never offers its build output:
+
+```toml
+[[entry]]
+path = "~/dev/my-app"
+protect = true
+```
+
+This one makes a folder of your own Safe once nothing in it has changed for 30 days:
+
+```toml
+[[entry]]
+name = "Old exports"
+path = "~/exports"
+verdict = "safe"
+older-than-days = 30
+```
+
+`purgd clean --yes` moves what is Safe without asking. Use `verdict = "review"` if you want to look first. `safe-if` also becomes Needs a look in your own rules, because purgd can't check your condition.
+
+Rules only reach inside your home folder, and can never make a private or protected location cleanable. `purgd rules` shows what each rule covers, and `purgd rules check` finds mistakes.
 
 ## Safety
 
@@ -112,7 +134,7 @@ To uninstall, delete `~/.local/bin/purgd`.
 
 ### From source
 
-You need Linux and [Rust](https://rustup.rs) stable:
+You need Linux, [Rust](https://rustup.rs) stable and a C compiler, such as `gcc`:
 
 ```sh
 git clone https://github.com/purgdhq/purgd
@@ -125,7 +147,7 @@ cargo build --release
 
 - [x] Scanning, explaining and cleaning in the terminal
 - [x] More locations: old Snap versions, unused Flatpak runtimes, old kernels
-- [ ] First release for testers
+- [x] First release for testers
 - [ ] System items through a safe, read-only helper
 - [ ] A desktop app
 

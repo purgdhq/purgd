@@ -13,7 +13,8 @@
 #             itself. Left out, nothing does: the user can keep other things there too.
 # variable    A variable that names the folders this is about, one or several. Only those with
 #             the name in `path` count, and in them what is `known`, or else all.
-# clean       trash (the default), or tool with a tool-command for the user to run.
+# clean       trash (the default), tool with a tool-command for the user to run, or
+#             never-whole: only what is inside can be cleaned, not the folder itself.
 # families    Only on these distros: apt, dnf, pacman. All, if left out.
 
 # Folders with keys, passwords and browser profiles: always protected, and only

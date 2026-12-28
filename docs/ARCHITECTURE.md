@@ -16,6 +16,8 @@ purgd is one engine with thin front ends: today the CLI, later a desktop app. Al
 | `crates/purgd` | The `purgd` command: arguments, drawing in the terminal, prompts. |
 | `crates/purgd-fixtures` | Builds fake folder trees in temp dirs for tests. Never used outside tests. |
 
+Planned, not there yet: `purgd-app`, the desktop app, and `purgd-helper`, the read-only scanner for system folders. See the [roadmap](ROADMAP.md).
+
 ## The engine, in the order data flows
 
 | Module | Question it answers | Notes |
@@ -41,6 +43,7 @@ purgd is one engine with thin front ends: today the CLI, later a desktop app. Al
 | 5. No symlinks, hardlinks once, one filesystem at a time | `walker`, `trash` (`openat2` with `RESOLVE_NO_SYMLINKS`) |
 | 6. Never list private folders | `walker/sensitive.rs`, `assess` |
 | 7. Never run anything found on disk | No subprocess takes input from disk |
+| 8. Root only through polkit | Nothing asks for root yet: purgd only shows the command. The planned `purgd-helper` will use polkit |
 | 9. Local only | No network code or dependency |
 | 10. Every change is logged | `trash` and `clean` write to `store`'s action log before and after |
 | 11. User rules never outrank the safety rules | `catalog` (home only, can't reach protected or private places) |
@@ -55,6 +58,6 @@ Each rule has tests that try to break it: see `crates/purgd-core/tests/`.
 
 ## Adding things
 
-- **A known location:** add an entry to `crates/purgd-core/catalog.toml` and its test. See [CONTRIBUTING.md](../CONTRIBUTING.md#catalog-entries).
+- **A known location:** add an entry to `crates/purgd-core/catalog.toml`. General tests cover a normal entry; some kinds need their own. See [CONTRIBUTING.md](../CONTRIBUTING.md#tests-for-an-entry).
 - **A command:** add the operation to `engine`, then a file in `crates/purgd/src/` that calls it and draws the result.
 - **A dependency:** discuss it in an issue first. Licenses are checked by `cargo deny` (`deny.toml`).

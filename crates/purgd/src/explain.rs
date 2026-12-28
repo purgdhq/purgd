@@ -30,16 +30,19 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
     };
     let head = head(&entry.name, state, finding.freed, screen);
 
-    let mut about = vec![
-        fact("Where", screen.tidy(&finding.path)),
-        fact("What it is", sentence(&entry.what)),
-    ];
+    let mut about = vec![fact("Where", screen.tidy(&finding.path))];
+    // A user's rule doesn't have to say this.
+    if !entry.what.is_empty() {
+        about.push(fact("What it is", sentence(&entry.what)));
+    }
     if finding.verdict == Verdict::Review {
         let why = finding.reason.as_deref().or(entry.condition.as_deref());
         let why = why.unwrap_or("Only you know whether you still need it.");
         about.push(fact("Why ask", sentence(why)));
     }
-    about.push(fact("If removed", sentence(&entry.if_removed)));
+    if !entry.if_removed.is_empty() {
+        about.push(fact("If removed", sentence(&entry.if_removed)));
+    }
     let back = match entry.comes_back {
         true => "Yes, as you use it.",
         false => "No.",

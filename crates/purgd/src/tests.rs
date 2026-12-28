@@ -447,6 +447,17 @@ fn a_whole_clean() {
 }
 
 #[test]
+fn without_rules_there_is_an_example_that_works() {
+    let shown = Demo::new().plain("rules");
+    shown.has(&["You have no rules.", "Want to add one?"]);
+    let (_, example) = shown.text.split_once("An example for that file\n").unwrap();
+    let (example, _) = example.split_once("\n\n").unwrap();
+    let demo = Demo::with_rules(example);
+    demo.plain("rules")
+        .has(&["protect   ~/dev/my-app", "Want to change them?"]);
+}
+
+#[test]
 fn rules() {
     let demo = Demo::with_rules(
         "[[entry]]\npath = '~/.cache/pip'\nprotect = true\n
@@ -469,6 +480,11 @@ fn rules() {
     let rule = "name = 'App output'\npath = '~/dev/*/target'\nverdict = 'safe'";
     let demo = Demo::with_rules(&format!("[[entry]]\n{rule}\n"));
     demo.plain("rules").has(&["always, 1 item, 4 MB"]);
+    let explained = demo.plain("explain old-app").text;
+    assert!(explained.contains("~/dev/old-app/target"), "{explained}");
+    for unsaid in ["What it is", "If removed"] {
+        assert!(!explained.contains(unsaid), "{explained}");
+    }
 
     let demo = Demo::with_rules("[[entry]]\npaht = '~/x'\n");
     for words in ["rules", "rules check", "clean", "clean --yes"] {

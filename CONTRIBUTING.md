@@ -25,7 +25,7 @@ A pull request that weakens any rule will not be merged unless the maintainer ha
 
 ## Setting up
 
-You need Rust stable (edition 2024) on Linux.
+You need Linux, Rust stable (edition 2024) and a C compiler that runs as `cc`, such as `gcc`. It builds SQLite, and a small library for one of the tests.
 
 ```sh
 git clone https://github.com/purgdhq/purgd
@@ -59,7 +59,7 @@ The CLI and the future desktop app never implement cleanup logic themselves; the
 
 ## Tests
 
-- **Every catalog entry has a test.**
+- **Every catalog entry is tested.** General tests cover most of them. See [which entries need their own](#tests-for-an-entry).
 - **Every safety rule has a test that tries to break it:** symlink escapes, `..`, other filesystems, open files, protected paths, Keep items.
 - **Tests build their own fixture folders in temp directories** and never touch a real home folder or Trash.
 - **Before sending:** run the full check:
@@ -75,6 +75,21 @@ The CLI and the future desktop app never implement cleanup logic themselves; the
 
 The catalog (`crates/purgd-core/catalog.toml`) is data: one entry per known location, with a name, a path pattern, a verdict, and plain answers to "what is it?", "what happens if it's removed?" and "does it come back?".
 
+A complete entry looks like this:
+
+```toml
+[[entry]]
+name = "Cargo packages"
+path = "~/.cargo/registry"
+verdict = "safe-if"
+what = "Rust packages that Cargo downloaded"
+if-removed = "Downloaded again on the next build. Until then you can't build without internet"
+comes-back = true
+condition = "Only when no Rust project is building"
+```
+
+The top of `catalog.toml` explains every field. Build output in projects goes in a `[[build]]` entry, with the file that marks a project and the folders next to it. The scan finds new markers by itself.
+
 When adding one:
 - **Be sure.** Link the app's documentation or source showing the folder is a cache or otherwise safe to remove.
 - **Choose the most careful verdict that's true:**
@@ -83,7 +98,16 @@ When adding one:
   - `review` when only the user can judge;
   - `keep` or `protected` otherwise.
 - **Write for everyone.** Use plain words: "build output", "moved to Trash". Never "junk", "boost" or "optimize".
-- **Add its test.**
+
+### Tests for an entry
+
+`cargo test -p purgd-core` checks every entry in the file: that its path is found, that its fields are complete, that its condition is worded like the others, and that it isn't listed twice. It also makes every `[[build]]` folder and checks that it is found. So a normal entry needs no test of its own.
+
+Add one in `crates/purgd-core/tests/` for:
+- an entry with `variable`, `known` or `user-dir`: that the moved folder is found, and nothing next to it;
+- an entry inside a protected folder: that only this folder is open, and all around it stays protected;
+- something only the user can replace, such as models or environments: add its path to `what_the_user_chose_or_made_needs_a_look`;
+- a `[leftover]` entry, or anything else that needs new code.
 
 ## Commits and pull requests
 

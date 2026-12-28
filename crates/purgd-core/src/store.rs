@@ -366,11 +366,11 @@ impl From<&StoreError> for Failure {
     fn from(error: &StoreError) -> Self {
         let (error, next) = match error {
             StoreError::Full => (
-                "The disk is full, so the scan history can't be saved.",
+                "The disk is full, so purgd's history can't be saved.",
                 "Free some space first.",
             ),
             StoreError::Newer => (
-                "The scan history is from a newer purgd.",
+                "purgd's history is from a newer version.",
                 "Update purgd to use it.",
             ),
             StoreError::Create { path, source } => {
@@ -379,15 +379,15 @@ impl From<&StoreError> for Failure {
             }
             StoreError::Database(error) => match error.sqlite_error_code() {
                 Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => (
-                    "The scan history is in use by another purgd.",
+                    "purgd's history is in use by another purgd.",
                     "Try again when it is done.",
                 ),
                 Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => (
-                    "The scan history is damaged.",
-                    "Move purgd.db elsewhere and scan again.",
+                    "purgd's history is damaged.",
+                    "Move purgd.db elsewhere to start a new one. You lose the list of what was cleaned and what you looked at, but nothing in the Trash.",
                 ),
                 _ => {
-                    let error = format!("Can't use the scan history: {error}.");
+                    let error = format!("Can't use purgd's history: {error}.");
                     return Self::new(error, "Check its permissions.");
                 }
             },

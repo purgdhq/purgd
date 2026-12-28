@@ -9,7 +9,7 @@
 ## Checklist
 
 - [ ] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and `cargo deny check` pass
-- [ ] New catalog entries and safety-related code have tests
+- [ ] Safety-related code has tests, and so do the catalog entries that need their own (see CONTRIBUTING.md)
 - [ ] No safety rule in AGENTS.md is weakened (or the maintainer agreed in the linked issue)
 - [ ] Commits follow Conventional Commits
 - [ ] CHANGELOG.md updated under Unreleased, if users will notice the change

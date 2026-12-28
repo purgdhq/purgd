@@ -147,7 +147,7 @@ pub struct Run {
     /// `clean`, `restore` or `delete`.
     pub what: String,
     pub bytes: u64,
-    /// The largest is the first.
+    /// Largest first.
     pub items: Vec<String>,
     /// Why it was not done, or not known.
     pub error: Option<String>,
@@ -155,8 +155,9 @@ pub struct Run {
     pub is_known: bool,
     #[serde(skip)]
     run: i64,
+    /// Of each item.
     #[serde(skip)]
-    largest: u64,
+    sizes: Vec<u64>,
 }
 
 #[derive(Serialize)]
@@ -473,12 +474,9 @@ impl Engine {
                         && error.is_none() =>
                 {
                     last.bytes += action.bytes;
-                    last.items.push(name);
-                    if action.bytes > last.largest {
-                        last.largest = action.bytes;
-                        let new = last.items.len() - 1;
-                        last.items.swap(0, new);
-                    }
+                    let at = last.sizes.partition_point(|size| *size >= action.bytes);
+                    last.sizes.insert(at, action.bytes);
+                    last.items.insert(at, name);
                 }
                 _ => runs.push(Run {
                     when,
@@ -488,7 +486,7 @@ impl Engine {
                     error,
                     is_known: action.result != "started",
                     run: action.run,
-                    largest: action.bytes,
+                    sizes: vec![action.bytes],
                 }),
             }
         }

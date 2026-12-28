@@ -138,3 +138,21 @@ fn only_this_user_can_read_the_database() {
         assert_eq!(mode(&path.with_file_name(file)), 0o600, "{file}");
     }
 }
+
+#[test]
+fn history_names_the_largest_first() {
+    let fixture = Fixture::new();
+    let home = Home::new(fixture.root().join("me"));
+    let path = home.data().join("purgd/purgd.db");
+    let engine = Engine::new(home, Vec::new()).unwrap();
+    Store::open(&path).unwrap();
+    let db = Connection::open(path).unwrap();
+    for (name, bytes) in [("b", 20), ("d", 5), ("a", 30), ("c", 10), ("e", 5)] {
+        let add = "INSERT INTO actions (time, what, path, bytes, result, item, run)
+            VALUES (1800000000, 'clean', CAST(?1 AS BLOB), ?2, 'done', ?1, 1)";
+        db.execute(add, (name, bytes)).unwrap();
+    }
+    let runs = engine.history().unwrap().runs;
+    assert_eq!((runs.len(), runs[0].bytes), (1, 70));
+    assert_eq!(runs[0].items, ["a", "b", "c", "d", "e"]);
+}

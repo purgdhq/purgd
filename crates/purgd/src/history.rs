@@ -46,20 +46,27 @@ pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
             "  {more} older. To see them all: purgd history -v"
         ))]);
     }
-    screen.show(&[vec![head], chart(&history), rows, vec![note]]);
+    screen.show(&[vec![head], chart(&history, screen), rows, vec![note]]);
     let text = "Restore what is still in the Trash.";
     screen.advise(next("Want something back?"), "purgd trash", text);
     Ok(true)
 }
 
-fn chart(history: &History) -> Vec<Line> {
-    let most = history.months.iter().map(|(_, bytes)| *bytes).max();
+pub fn chart(history: &History, screen: &Screen) -> Vec<Line> {
+    let room = screen.inner().saturating_sub(2);
+    let text = |month: &str| format!("  per month, {month} to now");
+    let beside = room.saturating_sub(text("Jan").len());
+    let wide = (beside / history.months.len()).clamp(4, 8) - 1;
+    // In the smallest windows only the newest.
+    let left_out = history.months.len().saturating_sub(room / (wide + 1));
+    let months = &history.months[left_out..];
+    let most = months.iter().map(|(_, bytes)| *bytes).max();
     let line = |below: u64| {
-        let bars = history.months.iter().map(|(_, bytes)| {
+        let bars = months.iter().map(|(_, bytes)| {
             // At least a thin line, so that an empty month is seen too.
-            let level = (bytes * 16).div_ceil(most.unwrap_or(0).max(1)).max(1);
+            let level = (bytes * 24).div_ceil(most.unwrap_or(0).max(1)).max(1);
             let level = level.saturating_sub(below).min(8) as usize;
-            dim(BARS[level].repeat(3) + " ")
+            dim(BARS[level].repeat(wide) + " ")
         });
         let mut bars: Line = [plain("  ")].into_iter().chain(bars).collect();
         if let Some(now) = bars.last_mut() {
@@ -67,9 +74,17 @@ fn chart(history: &History) -> Vec<Line> {
         }
         bars
     };
-    let first = month(&history.months[0].0);
-    let text = dim(format!("  per month, {first} to now"));
-    vec![line(8), [line(0), vec![text]].concat()]
+    let first = months.first().map_or("", |(date, _)| month(date));
+    let text = match text(first) {
+        text if beside >= months.len() * (wide + 1) => text,
+        _ => format!("  {first} to now"),
+    };
+    let last = [line(0), vec![dim(text)]].concat();
+    match most {
+        // Nothing but thin lines.
+        Some(0) => vec![last],
+        _ => vec![line(16), line(8), last],
+    }
 }
 
 fn columns(when: Span, what: Span, size: Span) -> Line {

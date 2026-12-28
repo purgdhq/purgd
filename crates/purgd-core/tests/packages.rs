@@ -4,6 +4,7 @@ use std::fs::{self, File, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use purgd_core::engine::{Engine, Group};
@@ -328,6 +329,19 @@ fn unclear_output_never_counts() {
     }
 }
 
+/// Whether a process of this group is alive. In a container, dead ones can stay listed for ever.
+fn is_running(group: &str) -> bool {
+    let processes = fs::read_dir("/proc").unwrap().flatten();
+    let stats = processes.filter_map(|one| fs::read_to_string(one.path().join("stat")).ok());
+    let mut stats = stats.filter(|stat| {
+        // The name before it can contain anything.
+        let (_, rest) = stat.rsplit_once(") ").unwrap();
+        let fields: Vec<_> = rest.split(' ').collect();
+        !matches!(fields[0], "Z" | "X") && fields[2] == group
+    });
+    stats.next().is_some()
+}
+
 #[test]
 fn a_slow_program_is_stopped_with_what_it_started() {
     // It hangs, never stops printing, or closes its output and goes on.
@@ -352,13 +366,11 @@ fn a_slow_program_is_stopped_with_what_it_started() {
             "{script}"
         );
         for group in log.lines() {
-            let mut search = Command::new("pgrep");
-            let is_running = search.args(["-g", group]).stdout(Stdio::null()).status();
-            // Without pgrep, nothing is known.
-            assert!(
-                is_running.map_or(true, |status| !status.success()),
-                "{script}"
-            );
+            // It takes a moment until they are gone.
+            while is_running(group) {
+                assert!(start.elapsed() < Duration::from_secs(8), "{script}");
+                thread::sleep(Duration::from_millis(10));
+            }
         }
     }
 }

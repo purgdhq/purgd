@@ -1590,3 +1590,20 @@ if-removed = "You have to download it again if you need it. A virtual machine ma
 comes-back = false
 condition = "Only you know whether you still need it"
 older-than-days = 30
+
+# Only offered if it isn't executable and no menu entry names it.
+[[downloads.installer]]
+is-app = true
+types = [
+    # "AI", and the version of the format
+    { ending = ".appimage", at = 8, bytes = [65, 73, 1] },
+    { ending = ".appimage", at = 8, bytes = [65, 73, 2] },
+]
+[downloads.installer.entry]
+name = "Unused AppImage"
+verdict = "review"
+what = "An app in one file. It isn't executable, so it can't be started as it is"
+if-removed = "You have to download it again if you want the app"
+comes-back = false
+condition = "Only you know whether you still need it"
+older-than-days = 30

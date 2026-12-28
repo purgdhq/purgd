@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 use std::ffi::CString;
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
@@ -47,8 +47,11 @@ fn offered(engine: &Engine) -> Vec<String> {
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
     let items = report.items.iter();
-    let items = items
-        .filter(|item| item.id.starts_with("old-installer:") || item.id.starts_with("old-disk"));
+    let items = items.filter(|item| {
+        ["old-installer:", "old-disk", "unused-"]
+            .iter()
+            .any(|start| item.id.starts_with(start))
+    });
     let mut names: Vec<_> = items
         .map(|item| {
             assert_eq!(item.group, Group::Review);
@@ -247,6 +250,116 @@ fn a_rule_of_the_user_counts_first() {
 
 fn disk(path: &Path) -> u64 {
     fs::symlink_metadata(path).unwrap().blocks() * 512
+}
+
+/// A real program, so that it can run. These bytes of it mean nothing to Linux.
+fn app_image(fixture: &Fixture, name: &str, mode: u32) -> PathBuf {
+    let mut program = fs::read("/bin/sh").unwrap();
+    program[8..11].copy_from_slice(b"AI\x02");
+    let path = home(fixture).join("Downloads").join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, program).unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+    path
+}
+
+#[test]
+fn an_app_image_that_can_start_is_an_app() {
+    let fixture = Fixture::new();
+    for (name, mode) in [
+        ("all.AppImage", 0o755),
+        ("mine.AppImage", 0o744),
+        ("group.AppImage", 0o654),
+        ("never.AppImage", 0o644),
+    ] {
+        app_image(&fixture, name, mode);
+    }
+    write(
+        &fixture,
+        "Downloads/first.appimage",
+        b"\x7fELF\x02\x01\x01\0AI\x01",
+    );
+    write(
+        &fixture,
+        "Downloads/other.AppImage",
+        b"\x7fELF\x02\x01\x01\0\0\0\0",
+    );
+    let expected = ["first.appimage", "never.AppImage"];
+    assert_eq!(offered(&engine(&fixture)), expected);
+}
+
+#[test]
+fn a_running_app_image_stays() {
+    let fixture = Fixture::new();
+    let path = app_image(&fixture, "a.AppImage", 0o755);
+    // Waits for a line that never comes.
+    let mut program = Command::new(&path);
+    let program = program.args(["-c", "read line"]).stdin(Stdio::piped());
+    let mut program = program.spawn().unwrap();
+    fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+    let found = offered(&engine(&fixture));
+    assert!(program.try_wait().unwrap().is_none(), "it has to run");
+    program.kill().unwrap();
+    program.wait().unwrap();
+    assert_eq!(found, [""; 0]);
+    assert_eq!(offered(&engine(&fixture)), ["a.AppImage"]);
+}
+
+#[test]
+fn an_app_image_in_a_menu_stays() {
+    for (folder, line, is_named) in [
+        (
+            "me/.local/share/applications",
+            "Exec=/x/My 100% App.AppImage %U",
+            true,
+        ),
+        (
+            "me/.local/share/applications",
+            r#"Exec="/x/My 100%% App.AppImage" %U"#,
+            true,
+        ),
+        (
+            "me/.config/autostart",
+            r"TryExec=/x/My\s100%\sApp.AppImage",
+            true,
+        ),
+        (
+            "usr/share/applications",
+            "Exec=/x/My 100% App.AppImage",
+            true,
+        ),
+        (
+            "usr/local/share/applications",
+            "Exec=/x/My 100% App.AppImage",
+            true,
+        ),
+        (
+            "me/.local/share/applications",
+            "Exec=/x/Other.AppImage",
+            false,
+        ),
+        ("me/notes", "Exec=/x/My 100% App.AppImage", false),
+    ] {
+        let fixture = Fixture::new().dir(folder);
+        app_image(&fixture, "My 100% App.AppImage", 0o644);
+        let folder = fixture.root().join(folder);
+        fs::write(
+            folder.join("a.desktop"),
+            format!("[Desktop Entry]\n{line}\n"),
+        )
+        .unwrap();
+        // Usual after an app was removed.
+        symlink("/nowhere/b.desktop", folder.join("b.desktop")).unwrap();
+        let found = offered(&engine(&fixture));
+        assert_eq!(found.is_empty(), is_named, "{} {line}", folder.display());
+
+        // One that can't be read could name it.
+        let entry = folder.join("a.desktop");
+        fs::set_permissions(&entry, Permissions::from_mode(0o000)).unwrap();
+        if !folder.ends_with("notes") {
+            assert_eq!(offered(&engine(&fixture)), [""; 0]);
+        }
+    }
 }
 
 /// Its size moves out of "Downloads", so all sums stay what they were.

@@ -2,10 +2,11 @@
 //! certain is left out, and nothing is offered without a look.
 
 use std::borrow::Cow;
+use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
-use std::io;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
@@ -31,9 +32,12 @@ pub(crate) struct Downloads {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Installer {
     types: Vec<FileType>,
+    /// It can be the app itself, which people keep and start here.
+    #[serde(default)]
+    is_app: bool,
     entry: Entry,
 }
 
@@ -76,11 +80,13 @@ pub fn add_old_installers(
         return;
     }
     let mounted = mounted_images(places.root);
+    let menus = LazyCell::new(|| menu_entries(places));
     for name in &names {
         let path = folder.join(name);
-        let Some((meta, entry)) = installer(&path, name) else {
+        let Some((meta, installer)) = installer(&path, name) else {
             continue;
         };
+        let entry = &installer.entry;
         // Some downloads get the date they had on the server, so when it arrived counts too.
         let newest = meta.mtime().max(meta.ctime());
         let is_old = entry
@@ -96,7 +102,12 @@ pub fn add_old_installers(
             .is_some_and(|found| found.entry.is_downloads());
         let is_in_use = open.in_use.contains_key(&id_of(&meta)) || mounted.contains(name);
         let is_own = meta.uid() == owner && meta.nlink() == 1;
-        if !is_old || is_unfinished || !is_known || is_in_use || !is_own {
+        let may_be_used = || {
+            let can_start = meta.mode() & 0o111 != 0;
+            can_start || menus.as_ref().is_none_or(|menus| is_named(name, menus))
+        };
+        let is_safe_to_ask = is_old && is_known && is_own && !is_unfinished && !is_in_use;
+        if !is_safe_to_ask || installer.is_app && may_be_used() {
             continue;
         }
         let size = meta.blocks() * 512;
@@ -127,25 +138,25 @@ fn names_in(folder: &Path) -> io::Result<BTreeSet<OsString>> {
 }
 
 /// `None` if the name and what is in the file don't agree.
-fn installer(path: &Path, name: &OsStr) -> Option<(Metadata, &'static Entry)> {
+fn installer(path: &Path, name: &OsStr) -> Option<(Metadata, &'static Installer)> {
     let name = name.to_str()?.to_lowercase();
     let mut installers = BUILT_IN.downloads.installer.iter();
-    let (installer, file_type) = installers.find_map(|installer| {
-        let mut types = installer.types.iter();
-        Some((installer, types.find(|t| name.ends_with(&t.ending))?))
-    })?;
+    let has_ending = |file_type: &&FileType| name.ends_with(&file_type.ending);
+    let installer = installers.find(|one| one.types.iter().any(|t| has_ending(&t)))?;
     if !fs::symlink_metadata(path).ok()?.is_file() {
         return None;
     }
     let file = open_quietly(path).ok()?;
     let meta = file.metadata().ok().filter(Metadata::is_file)?;
-    let at = match u64::try_from(file_type.at) {
-        Ok(at) => at,
-        Err(_) => meta.len().checked_add_signed(file_type.at)?,
+    let has_bytes = |file_type: &FileType| {
+        let from_end = || meta.len().checked_add_signed(file_type.at);
+        let at = u64::try_from(file_type.at).ok().or_else(from_end);
+        let mut bytes = vec![0; file_type.bytes.len()];
+        let is_read = at.is_some_and(|at| file.read_exact_at(&mut bytes, at).is_ok());
+        is_read && bytes == file_type.bytes
     };
-    let mut bytes = vec![0; file_type.bytes.len()];
-    file.read_exact_at(&mut bytes, at).ok()?;
-    (bytes == file_type.bytes).then_some((meta, &installer.entry))
+    let is_real = installer.types.iter().filter(has_ending).any(has_bytes);
+    is_real.then_some((meta, installer))
 }
 
 /// Moving a file out of such a folder removes it on the other computers too.
@@ -183,4 +194,39 @@ fn mounted_images(root: &Path) -> HashSet<OsString> {
         )
     });
     files.collect()
+}
+
+/// What starts from a menu or when the user signs in. `None` if some of it can't be read.
+fn menu_entries(places: &Places) -> Option<Vec<String>> {
+    let folders = [
+        places.home.data().join("applications"),
+        places.home.config().join("autostart"),
+        places.root.join("usr/share/applications"),
+        places.root.join("usr/local/share/applications"),
+        places.root.join("etc/xdg/autostart"),
+    ];
+    let mut texts = Vec::new();
+    for folder in folders {
+        let names = match names_in(&folder) {
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            names => names.ok()?,
+        };
+        for path in names.iter().map(|name| folder.join(name)) {
+            let is_entry = path.extension().is_some_and(|end| end == "desktop");
+            // Many are links, also to what is gone. A pipe must not block.
+            if is_entry && fs::metadata(&path).is_ok_and(|meta| meta.is_file()) {
+                texts.push(String::from_utf8_lossy(&fs::read(&path).ok()?).into_owned());
+            }
+        }
+    }
+    Some(texts)
+}
+
+/// Whichever way the entry writes the name.
+fn is_named(name: &OsStr, menus: &[String]) -> bool {
+    let name = name.to_string_lossy().replace('\\', "");
+    menus.iter().any(|text| {
+        let text = text.replace("\\s", " ").replace("%%", "%");
+        text.replace('\\', "").contains(&name)
+    })
 }

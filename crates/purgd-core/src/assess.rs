@@ -34,13 +34,14 @@ pub enum Source {
     UserRule,
     Build,
     Leftover,
+    Download,
 }
 
 /// In JSON only what helps a person decide.
 #[derive(Debug, Serialize)]
 pub struct Finding<'a> {
     #[serde(skip)]
-    /// `None` for leftovers.
+    /// `None` for leftovers and downloads.
     pub about: Option<About>,
     #[serde(serialize_with = "crate::lossy")]
     pub path: PathBuf,

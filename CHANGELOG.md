@@ -12,6 +12,7 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 - Models of the GPT4All Flatpak.
 - `purgd scan` tells when much of the used space is in no file it can see, and `purgd explain hidden` says where it is: folders that need root, deleted files that a program still has open, swap, snapshots, and space that is kept free for root. It only explains.
 - `purgd rules` shows an example if you have no rules, and the README has two.
+- Old installers and disk images in Downloads, such as `.deb`, `.rpm` and `.iso`, are listed one by one after 30 days. They always need a look first.
 
 ### Changed
 

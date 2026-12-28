@@ -1544,3 +1544,49 @@ if-removed = "You can't start the computer with it. The running kernel and a fal
 comes-back = false
 clean = "tool"
 tool-command = "sudo apt-get purge 'linux-*-<version>'"
+
+# ---- Old installers in Downloads ----
+#
+# Found by src/downloads.rs, only right in the Downloads folder. The name has to end like
+# this and the file has to have these bytes, at this place in it (from the end, if less
+# than 0). Left out on purpose: .exe and .run can be the program itself, .img can be a
+# backup, and .zip and .tar.gz can be anything.
+
+[downloads]
+# In the home itself, `.dropbox` is only its settings. Dropbox, Nextcloud and ownCloud, Syncthing, Resilio, MEGA.
+synced-with = [".dropbox.cache", ".sync_*.db", "._sync_*.db", ".stfolder", ".sync", ".megaignore"]
+synced-names = ["OneDrive", "Insync", "Seafile", "MEGA", "Google Drive"]
+
+[[downloads.installer]]
+types = [
+    # "debian-binary"
+    { ending = ".deb", at = 8, bytes = [100, 101, 98, 105, 97, 110, 45, 98, 105, 110, 97, 114, 121] },
+    { ending = ".rpm", at = 0, bytes = [0xed, 0xab, 0xee, 0xdb] },
+    # "flatpak"
+    { ending = ".flatpak", at = 0, bytes = [102, 108, 97, 116, 112, 97, 107] },
+    # "hsqs"
+    { ending = ".snap", at = 0, bytes = [104, 115, 113, 115] },
+    { ending = ".msi", at = 0, bytes = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] },
+    # "koly"
+    { ending = ".dmg", at = -512, bytes = [107, 111, 108, 121] },
+]
+[downloads.installer.entry]
+name = "Old installer"
+verdict = "review"
+what = "A package that you downloaded to install an app"
+if-removed = "An app you installed with it stays. To install it again, you have to download this again"
+comes-back = false
+condition = "Only you know whether you still need it"
+older-than-days = 30
+
+[[downloads.installer]]
+# "CD001"
+types = [{ ending = ".iso", at = 32769, bytes = [67, 68, 48, 48, 49] }]
+[downloads.installer.entry]
+name = "Old disk image"
+verdict = "review"
+what = "A disk image that you downloaded, such as for installing a system"
+if-removed = "You have to download it again if you need it. A virtual machine may still use it"
+comes-back = false
+condition = "Only you know whether you still need it"
+older-than-days = 30

@@ -13,10 +13,11 @@ use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
 use crate::assess::Build;
+use crate::downloads::Downloads;
 use crate::failure::{BAD_RULES, Failure};
 use crate::platform::{Family, Home};
-pub(crate) use pattern::Part;
 pub use pattern::Pattern;
+pub(crate) use pattern::{Part, is_like};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -68,7 +69,7 @@ pub struct Entry {
     /// only what is `known`, or else all.
     #[serde(skip_serializing)]
     variable: Option<String>,
-    /// Only for user rules, like the two below.
+    /// Only for user rules, like the two below. The first of those is also for old installers.
     #[serde(skip_serializing)]
     protect: bool,
     pub older_than_days: Option<u32>,
@@ -94,6 +95,7 @@ pub(crate) struct BuiltIn {
     pub entry: Vec<Entry>,
     pub build: Vec<Build>,
     pub leftover: Leftovers,
+    pub downloads: Downloads,
 }
 
 #[derive(Deserialize)]
@@ -179,6 +181,11 @@ impl Entry {
         let verdict = if self.protect { None } else { self.verdict };
         // Without a verdict it can only be a rule that protects.
         verdict.unwrap_or(Verdict::Protected)
+    }
+
+    /// Wherever the user has it, in any language.
+    pub(crate) fn is_downloads(&self) -> bool {
+        self.user_dir.as_deref() == Some("XDG_DOWNLOAD_DIR")
     }
 
     /// `App web cache` becomes `Slack web cache`, if only the path says which app it is.

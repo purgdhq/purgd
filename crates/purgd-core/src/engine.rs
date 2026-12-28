@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::assess::{About, Assessment, Finding, Source, assess};
 use crate::catalog::{BUILT_IN, Catalog, Entry, RulesError, Size, Verdict};
 use crate::clean::{self, Plan, PlanItem, Step};
+use crate::downloads;
 use crate::failure::joined;
 pub use crate::failure::{Failure, Reason};
 use crate::hidden::{self, Hidden};
@@ -29,6 +30,8 @@ pub struct Engine {
     pub root: PathBuf,
     /// Asks the system, except in tests.
     pub space: fn(&Path) -> Option<Space>,
+    /// In seconds since 1970. Tests can't make a file that arrived long ago.
+    pub now: fn() -> i64,
     mounts: Vec<Mount>,
     catalog: Catalog,
     /// Set this to stop early. What was started is finished first.
@@ -184,6 +187,7 @@ impl Engine {
             home,
             root: "/".into(),
             space,
+            now,
             mounts,
             catalog,
             stop,
@@ -296,6 +300,8 @@ impl Engine {
         let kernels = leftovers::old_kernels(&places, &scan, &self.catalog);
         let all = [snaps, runtimes, kernels].into_iter().flatten();
         assessment.findings.extend(all);
+        let (now, found) = ((self.now)(), &mut assessment.findings);
+        downloads::add_old_installers(&places, &self.catalog, &open, now, found);
         Ok(Found {
             engine: self,
             scan,
@@ -675,7 +681,8 @@ impl Report<'_> {
     }
 }
 
-/// Finds the only item a text can mean: by path, id, its first words, or a folder that it is in.
+/// Finds the only item a text can mean: by path, id, its first words, its own name, or a folder
+/// that it is in.
 pub fn find(text: &str, home: &Path, items: &[(&str, &Path)]) -> Result<Option<usize>> {
     let full = match text.strip_prefix("~/") {
         Some(inside) => home.join(inside),
@@ -687,10 +694,11 @@ pub fn find(text: &str, home: &Path, items: &[(&str, &Path)]) -> Result<Option<u
     };
     let is_in = |path: &Path| path.iter().any(|name| name == text);
     type Test<'t> = &'t dyn Fn(&str, &Path) -> bool;
-    let tests: [Test; 4] = [
+    let tests: [Test; 5] = [
         &|_, path| path == full,
         &|id, _| id == text,
         &|id, _| starts(id),
+        &|_, path| path.file_name().is_some_and(|name| name == text),
         &|_, path| is_in(path.strip_prefix(home).unwrap_or(path)),
     ];
     for test in tests {

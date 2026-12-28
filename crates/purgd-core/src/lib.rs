@@ -4,6 +4,7 @@
 pub mod assess;
 pub mod catalog;
 pub mod clean;
+pub mod downloads;
 pub mod engine;
 mod failure;
 pub mod hidden;

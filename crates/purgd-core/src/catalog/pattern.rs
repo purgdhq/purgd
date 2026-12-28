@@ -169,7 +169,8 @@ impl Pattern {
     }
 }
 
-fn is_like(name: &str, text: &str) -> bool {
+/// `text` has a `*`.
+pub(crate) fn is_like(name: &str, text: &str) -> bool {
     let mut texts = text.split('*');
     let (first, last) = (texts.next(), texts.next_back());
     let inside = name.strip_prefix(first.unwrap_or_default());

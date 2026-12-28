@@ -133,7 +133,7 @@ fn shared<'p>(paths: impl IntoIterator<Item = &'p PathBuf>, others: &HashSet<Pat
 }
 
 /// Without changing when it was last read, where that is allowed.
-fn open_quietly(path: &Path) -> io::Result<File> {
+pub(crate) fn open_quietly(path: &Path) -> io::Result<File> {
     let open = |flags: OFlags| {
         let flags = flags | OFlags::NOFOLLOW | OFlags::NONBLOCK;
         OpenOptions::new()

@@ -557,6 +557,32 @@ fn hints_have_the_colour_of_what_they_say() {
 }
 
 #[test]
+fn an_old_installer_needs_a_look() {
+    let mut demo = Demo::new();
+    let mut deb = b"!<arch>\ndebian-binary".to_vec();
+    deb.resize(3_000_000, 0);
+    fs::write(demo.path("Downloads/app.deb"), deb).unwrap();
+    demo.plain("scan --all").has(&["9 MB    2 items"]);
+    demo.engine.now = || {
+        let time = SystemTime::UNIX_EPOCH.elapsed().unwrap();
+        time.as_secs() as i64 + 31 * 24 * 60 * 60
+    };
+    demo.plain("scan --all").has(&[
+        "9 MB    3 items",
+        "3 MB  Old installer       ~/Downloads/app.deb",
+        "2 MB  Downloads           ~/Downloads\n",
+    ]);
+    demo.plain("explain app.deb").has(&[
+        "●  Needs a look",
+        "Only you know whether you still need it.",
+        "purgd clean --review old",
+    ]);
+    demo.plain("clean --yes");
+    demo.refuses("clean --yes old", &["Needs a look first"]);
+    assert!(demo.path("Downloads/app.deb").exists());
+}
+
+#[test]
 fn the_system_list_promises_a_command_only_if_there_is_one() {
     let now = SystemTime::now();
     let mut demo = Demo::new();

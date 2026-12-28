@@ -4,7 +4,7 @@ purgd is one engine with thin front ends: today the CLI, later a desktop app. Al
 
 ```
  purgd (CLI) ─┐
-              ├──▶ purgd-core::engine ──▶ platform · walker · catalog · assess · leftovers · clean · trash · store
+              ├──▶ purgd-core::engine ──▶ platform · walker · catalog · assess · leftovers · downloads · clean · trash · store
  desktop app ─┘       (one door in)
 ```
 
@@ -27,6 +27,7 @@ Planned, not there yet: `purgd-app`, the desktop app, and `purgd-helper`, the re
 | `catalog` | *What is this folder?* | The built-in `catalog.toml` (data, one entry per known location) and the user's `rules.toml`. Patterns are in `catalog/pattern.rs`. Protected entries win everywhere. |
 | `assess` | *Is it safe?* | Turns a scan and the catalog into findings, each with a verdict and one exact size: the bytes freed if it alone is cleaned. Also gives the exact total for any selection. |
 | `leftovers` | *What do other programs keep?* | What nothing uses any more: old Snap revisions, unused Flatpak runtimes (`leftovers/flatpak.rs`) and old kernels (`leftovers/kernels.rs`). Reads the files of snapd, flatpak and dpkg, runs nothing, and only names the command that removes them. |
+| `downloads` | *Which downloads were only for installing?* | Old installers and disk images right in the Downloads folder. The name and the first bytes must agree, and it stays if anything is unclear. Always needs a look. |
 | `clean` | *Remove it safely.* | Builds a plan (ready or refused, with reasons), then checks each item again at the moment it moves. On btrfs and XFS, space shared with other files isn't counted as freed (`clean/fiemap.rs`, the only `unsafe` in purgd). |
 | `trash` | *Remove it, but keep it.* | purgd's own freedesktop Trash: moves with `openat2` and `renameat2`, refuses symlinks anywhere in the path and other drives. Restore and permanent delete act only on items as they were listed. |
 | `store` | *What happened before?* | SQLite in `$XDG_DATA_HOME/purgd`: the totals of each scan (never what it found), the action log (every move, restore and delete), and remembered reviews. Migrations are `store/N.sql`. |

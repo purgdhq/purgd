@@ -5,7 +5,7 @@
 mod info;
 
 use std::collections::HashMap;
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
@@ -98,7 +98,7 @@ impl<'a> Trash<'a> {
             if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink {
                 return Err(TrashError::Symlink);
             }
-            if (stat.st_dev, stat.st_ino) != id {
+            if id_of(&stat) != id {
                 return Err(TrashError::Changed);
             }
             action.bytes = if is_folder(&stat) {
@@ -137,7 +137,7 @@ impl<'a> Trash<'a> {
             let bytes = folders.get(&*name).copied();
             TrashItem {
                 bytes: bytes.or(stat.as_ref().map(disk)).unwrap_or(0),
-                id: stat.map(|stat| (stat.st_dev, stat.st_ino)),
+                id: stat.map(|stat| id_of(&stat)),
                 name,
                 original,
                 deleted,
@@ -187,7 +187,7 @@ impl<'a> Trash<'a> {
             action.name = Some(item.name.clone());
             let trash = self.open(false).map_err(TrashError::NoTrash)?;
             match unix::statat(&trash.files, &item.name, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) if Some((stat.st_dev, stat.st_ino)) != item.id => {
+                Ok(stat) if Some(id_of(&stat)) != item.id => {
                     return Err(TrashError::Changed);
                 }
                 Err(error) if error != Errno::NOENT || item.id.is_some() => {
@@ -313,30 +313,70 @@ fn logged(
     Ok(action)
 }
 
-fn remove(folder: &OwnedFd, name: &OsStr, freed: &mut u64) -> Result<(), Errno> {
-    let stat = unix::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    let mut flags = AtFlags::empty();
-    if is_folder(&stat) {
-        flags = AtFlags::REMOVEDIR;
-        let path = Path::new(name);
-        if !Mode::from_raw_mode(stat.st_mode).contains(Mode::RWXU) {
-            // Some caches make their folders read-only. This way it can't follow a
-            // symlink; if it fails, so does the next step.
-            let locked = open(folder, path, LOOK_UP, INSIDE)?;
-            let locked = format!("/proc/self/fd/{}", locked.as_raw_fd());
-            let _ = fs::set_permissions(locked, Permissions::from_mode(0o700));
+/// A folder that is being emptied.
+struct Level {
+    name: CString,
+    id: FileId,
+    disk: u64,
+    left: Vec<CString>,
+}
+
+/// Only the innermost folder is open: there can be more folders in each other than files that a
+/// program may open.
+fn remove(files: &OwnedFd, name: &OsStr, freed: &mut u64) -> Result<()> {
+    let mut inside = files.try_clone().map_err(errno)?;
+    let mut levels = vec![Level {
+        name: CString::default(),
+        id: id_of(&unix::fstat(files)?),
+        disk: 0,
+        left: vec![CString::new(name.as_bytes()).map_err(|_| TrashError::BadPath)?],
+    }];
+    while let Some(level) = levels.last_mut() {
+        if let Some(name) = level.left.pop() {
+            let stat = unix::statat(&inside, &name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if is_folder(&stat) {
+                inside = open_to_empty(&inside, &name, &stat)?;
+                levels.push(Level {
+                    name,
+                    id: id_of(&unix::fstat(&inside)?),
+                    disk: disk(&stat),
+                    left: list_folder(&inside)?,
+                });
+                continue;
+            }
+            unix::unlinkat(&inside, &name, AtFlags::empty())?;
+            // A file with other names stays.
+            if stat.st_nlink == 1 {
+                *freed += disk(&stat);
+            }
+        } else if let (Some(empty), Some(around)) = (levels.pop(), levels.last()) {
+            inside = open_around(&inside, around.id)?;
+            unix::unlinkat(&inside, &empty.name, AtFlags::REMOVEDIR)?;
+            *freed += empty.disk;
         }
-        let inside = open(folder, path, LIST, INSIDE)?;
-        for name in list_folder(&inside)? {
-            remove(&inside, OsStr::from_bytes(name.to_bytes()), freed)?;
-        }
-    }
-    unix::unlinkat(folder, name, flags)?;
-    // A file with other names stays.
-    if is_folder(&stat) || stat.st_nlink == 1 {
-        *freed += disk(&stat);
     }
     Ok(())
+}
+
+fn open_to_empty(folder: &OwnedFd, name: &CStr, stat: &Stat) -> Result<OwnedFd, Errno> {
+    let path = Path::new(OsStr::from_bytes(name.to_bytes()));
+    if !Mode::from_raw_mode(stat.st_mode).contains(Mode::RWXU) {
+        // Some caches make their folders read-only. This way it can't follow a
+        // symlink; if it fails, so does the next step.
+        let locked = open(folder, path, LOOK_UP, INSIDE)?;
+        let locked = format!("/proc/self/fd/{}", locked.as_raw_fd());
+        let _ = fs::set_permissions(locked, Permissions::from_mode(0o700));
+    }
+    open(folder, path, LIST, INSIDE)
+}
+
+/// Only if it is the folder we came from: someone can have moved the one inside elsewhere.
+fn open_around(inside: &OwnedFd, id: FileId) -> Result<OwnedFd> {
+    let around = unix::openat(inside, "..", LOOK_UP | OFlags::CLOEXEC, Mode::empty())?;
+    match id_of(&unix::fstat(&around)?) == id {
+        true => Ok(around),
+        false => Err(TrashError::Changed),
+    }
 }
 
 /// Renames, but never replaces anything.
@@ -386,6 +426,10 @@ fn split(path: &Path) -> Result<(&Path, &OsStr)> {
 
 fn is_folder(stat: &Stat) -> bool {
     FileType::from_raw_mode(stat.st_mode) == FileType::Directory
+}
+
+fn id_of(stat: &Stat) -> FileId {
+    (stat.st_dev, stat.st_ino)
 }
 
 fn disk(stat: &Stat) -> u64 {
@@ -495,5 +539,19 @@ mod tests {
         rename("folder", "other").unwrap();
         assert!(b.join("new").is_file() && b.join("other").is_dir());
         assert!(!a.join("new").exists() && !a.join("folder").exists());
+    }
+
+    #[test]
+    fn a_folder_moved_elsewhere_is_not_a_way_out() {
+        let fixture = purgd_fixtures::Fixture::new()
+            .dir("item/inside")
+            .dir("elsewhere");
+        let path = |name: &str| fixture.root().join(name);
+        let open = |name: &str| open(CWD, &path(name), LOOK_UP, NO_SYMLINKS).unwrap();
+        let (item, inside) = (open("item"), open("item/inside"));
+        let id = id_of(&unix::fstat(&item).unwrap());
+        assert!(open_around(&inside, id).is_ok());
+        fs::rename(path("item/inside"), path("elsewhere/inside")).unwrap();
+        assert!(matches!(open_around(&inside, id), Err(TrashError::Changed)));
     }
 }

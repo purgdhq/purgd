@@ -1,8 +1,10 @@
+use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::SystemTime;
@@ -277,6 +279,37 @@ fn deleting_stays_inside_the_item() {
     assert!(matches!(delete("other"), Err(Why::Changed)));
     assert_eq!(fs::read_to_string(&file).unwrap(), "new");
     assert_eq!(only(trash.list().unwrap()).name, "other");
+}
+
+/// The shell sets a low limit for the test below, which runs alone in its own process.
+#[test]
+fn a_very_deep_folder_can_be_deleted() {
+    let output = Command::new("sh")
+        .args(["-c", "ulimit -n 32 && exec \"$0\" \"$@\""])
+        .arg(env::current_exe().unwrap())
+        .args(["with_few_open_files", "--exact", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    let is_done = output.status.success() && text.contains("1 passed");
+    assert!(is_done, "{text}");
+}
+
+#[test]
+#[ignore = "a_very_deep_folder_can_be_deleted runs it"]
+fn with_few_open_files() {
+    let deep = "d/".repeat(200);
+    let fixture = Fixture::new()
+        .file(&format!("me/data/Trash/files/x/{deep}file"), 5000, DATE)
+        .file("me/data/Trash/files/x/d/last", 5000, DATE)
+        .file("me/data/Trash/files/next", 5000, DATE)
+        .dir("me/data/Trash/info");
+    let (home, store) = (home(&fixture), store(&fixture));
+    let trash = Trash::new(&home, &[]);
+    let items = trash.list().unwrap();
+    let item = items.iter().find(|item| item.name == "x").unwrap();
+    assert_eq!(trash.delete(&store, item).unwrap().bytes, item.bytes);
+    assert_eq!(only(trash.list().unwrap()).name, "next");
 }
 
 #[test]

@@ -20,6 +20,18 @@ jobs:
         run: cargo test -p purgd-core --test walker nested_mounts_are_boundaries -- --exact --nocapture
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+      - name: Drive mounted inside an item, as root
+        run: cargo test -p purgd-core --test clean a_drive_mounted_inside_since_the_scan_is_not_taken_along -- --exact --nocapture
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+      - name: Signals as process 1, as root
+        shell: bash
+        run: |
+          cargo test -p purgd --bin purgd pty_tests::as_process_1_signals_end_it_with_their_code -- --exact --nocapture 2>&1 | tee process-1.txt
+          # A skipped test also says ok.
+          grep -q '1 passed' process-1.txt && ! grep -q 'skipped:' process-1.txt
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
       - run: sudo apt-get update && sudo apt-get install -y btrfs-progs xfsprogs
       - name: Shared space test on btrfs and XFS, as root
         run: cargo test -p purgd-core --test clean space_shared_with_copies_is_not_counted -- --exact --nocapture

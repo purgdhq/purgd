@@ -154,7 +154,7 @@ fn fail(failure: &Failure, screen: &mut Screen) {
         let text = format!("{}\n{}", failure.error, failure.next);
         return eprintln!("{}", text.trim_end());
     }
-    screen.show(&[vec![vec![red("✕  "), bold(&failure.error)]]]);
+    screen.print([red("✕  "), bold(&failure.error)]);
     if !failure.next.is_empty() {
         screen.print([]);
         screen.print([alarm("┃ "), plain(&failure.next)]);

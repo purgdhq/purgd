@@ -107,7 +107,7 @@ pub fn mistake(screen: &mut Screen, error: &RulesError, title: &str, command: &s
         lines.push([number, wrong.into(), vec![rest]].concat());
     }
     lines.push(vec![plain(" ".repeat(8)), dim(&error.message)]);
-    screen.show(&[lines]);
+    screen.print_all(lines);
     let title = alarm("Fix that line, or move the file away.");
     screen.advise(title, command, "Run this again after that.");
     Ok(false)

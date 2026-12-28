@@ -426,15 +426,59 @@ fn stopping_and_going_on_draws_it_again() {
     assert_eq!(left, ["Stopped"]);
 }
 
+/// In a container purgd can be process 1, which signals don't end by themselves. CI runs this one
+/// with sudo.
+#[test]
+fn as_process_1_signals_end_it_with_their_code() {
+    let ways = [
+        "unshare --pid --fork --mount-proc",
+        "bwrap --dev-bind / / --unshare-pid --as-pid-1 --proc /proc",
+    ];
+    let command = |way: &str| {
+        let mut words = way.split(' ');
+        let mut command = Command::new(words.next().unwrap());
+        command.args(words);
+        command
+    };
+    let works = |way: &&&str| {
+        let done = command(way).arg("true").output();
+        done.is_ok_and(|done| done.status.success())
+    };
+    let Some(way) = ways.iter().find(works) else {
+        eprintln!("skipped: a new list of processes needs root or bwrap");
+        return;
+    };
+    for signal in [Signal::TERM, Signal::HUP, Signal::INT, Signal::QUIT] {
+        let mut command = command(way);
+        command.arg(env::current_exe().unwrap());
+        command.args(["--exact", "pty_tests::inside", "--ignored", "--nocapture"]);
+        command.env("ROOT", "/").env("WORDS", "slow");
+        let mut session = Session::new(command, 80, 24);
+        session.wait_for("step");
+        let outside = session.child.id();
+        let inside = fs::read_to_string(format!("/proc/{outside}/task/{outside}/children"));
+        let inside = inside.unwrap().trim().parse().unwrap();
+        kill_process(Pid::from_raw(inside).unwrap(), signal).unwrap();
+        let (status, left) = session.end();
+        assert_eq!(status.code(), Some(128 + signal.as_raw()), "{left:#?}");
+        assert!(left.is_empty(), "{left:#?}");
+    }
+}
+
 #[test]
 fn a_stopped_installer_leaves_nothing_running() {
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../install.sh");
-    let start = |fixture: &Fixture, curl: &str| {
+    let script = include_str!("../../../install.sh");
+    // A signal can come before the script knows what it started.
+    let slow = script.replace("    pid=$!\n", "    sleep 0.3\n    pid=$!\n");
+    assert_ne!(script, slow);
+    let start = |fixture: &Fixture, script: &str, curl: &str| {
+        let path = fixture.root().join("install.sh");
+        fs::write(&path, script).unwrap();
         let bin = fixture.root().join("bin");
         fs::write(bin.join("curl"), format!("#!/bin/sh\n{curl}\n")).unwrap();
         fs::set_permissions(bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
         let mut command = Command::new("sh");
-        command.arg(script).env("HOME", fixture.root());
+        command.arg(path).env("HOME", fixture.root());
         command.env("TMPDIR", fixture.root().join("tmp"));
         let path = env::var("PATH").unwrap();
         command.env("PATH", format!("{}:{path}", bin.display()));
@@ -445,12 +489,17 @@ fn a_stopped_installer_leaves_nothing_running() {
         let mut left = fs::read_dir(fixture.root().join("tmp")).unwrap();
         left.next().is_none() && !fixture.root().join(".local").exists()
     };
-    for (signal, code) in [(Signal::INT, 130), (Signal::TERM, 143), (Signal::HUP, 129)] {
+    for (signal, code, script, shown) in [
+        (Signal::INT, 130, script, "Downloading"),
+        (Signal::TERM, 143, script, "Downloading"),
+        (Signal::HUP, 129, script, "Downloading"),
+        (Signal::TERM, 143, &slow, "Found"),
+    ] {
         let fixture = Fixture::new().dir("bin").dir("tmp");
         let pid = fixture.root().join("pid");
         let curl = format!("echo $$ > '{}'\nexec sleep 60", pid.display());
-        let mut session = start(&fixture, &curl);
-        session.wait_for("Downloading");
+        let mut session = start(&fixture, script, &curl);
+        session.wait_for(shown);
         while fs::read_to_string(&pid).is_ok_and(|text| text.is_empty()) || !pid.exists() {
             thread::sleep(Duration::from_millis(10));
         }
@@ -468,7 +517,7 @@ fn a_stopped_installer_leaves_nothing_running() {
     }
     let fixture = Fixture::new().dir("bin").dir("tmp");
     let curl = "echo 'curl: (6) Could not resolve host: github.com' >&2; exit 6";
-    let (status, left) = start(&fixture, curl).end();
+    let (status, left) = start(&fixture, script, curl).end();
     let text = left.join("\n");
     let reason = "\n✕  The download failed. Could not resolve host: github.com\n";
     assert!(status.code() == Some(1) && text.contains(reason), "{text}");

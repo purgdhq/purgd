@@ -58,6 +58,7 @@ The CLI and the app must never implement their own cleanup logic; both call core
 - Short sentences. No "·" separators between pieces of text: use words, commas or layout.
 - Each terminal screen ends with one hint: a green bar with a short label (a question or a plain statement, with the exact number when there is one), then the command and one short sentence. For example "┃ Ready to free 5.6 GB?" then "┃ purgd clean   See the plan first. Nothing moves until you say yes."
 - A picture that changes, such as a question or progress, is always removed afterwards, also after a signal. A no or Ctrl+C leaves one line at most, without a hint. A yes leaves a short record and the hint. A list is never printed again. Of what failed, at most three are shown with their reason, then "N more".
+- A result or an error starts at the very left with its sign, right below the command. What belongs to it is three cells in. Text that wraps lines up with its own first line.
 - Each sign has one meaning, with two spaces after it: ✓ done, ✕ failed, ! look here, ? a question, ● a verdict, · not started yet. [✓] and [ ] are ticked and not.
 
 ## Git

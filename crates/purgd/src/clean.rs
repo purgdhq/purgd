@@ -181,14 +181,27 @@ impl View<'_> {
         self.found.bytes(&items).saturating_sub(less.sum())
     }
 
+    fn kinds(&self) -> String {
+        let ready = self.ready.iter();
+        let is_safe = |item: usize| self.report.items[item].group == Group::Safe;
+        let safe = ready.filter(|(item, _)| is_safe(*item)).count();
+        match (safe, self.ready.len() - safe) {
+            (_, 0) => "Safe items".to_owned(),
+            (0, others) => format!("{} you looked at", count(others, "item")),
+            (_, others) => format!("Safe items and {others} you looked at"),
+        }
+    }
+
     /// While somebody picks, only as many rows as fit, with the `question` below.
     fn plan(&self, pick: &Pick, screen: &Screen, question: Vec<Line>) -> Vec<Line> {
-        let hint = match (pick.at, self.is_all) {
-            (None, _) => "",
-            (_, true) if screen.is_wide() => {
-                "  Safe items, all ticked. Space toggles, Enter confirms."
+        let keys = "Space toggles, Enter confirms.";
+        let hint = match pick.at {
+            None => String::new(),
+            Some(_) if self.is_all && screen.is_wide() => {
+                let (on, all) = (pick.ticked(&self.ready).count(), self.ready.len());
+                format!("  {}, {on} of {all} ticked. {keys}", self.kinds())
             }
-            _ => "  Space toggles, Enter confirms.",
+            Some(_) => format!("  {keys}"),
         };
         let mut rows = Vec::new();
         for (i, (item, bytes)) in self.ready.iter().enumerate() {
@@ -245,11 +258,11 @@ impl View<'_> {
     fn picture(&self, pick: &Pick, screen: &Screen) -> Vec<Line> {
         let on: Vec<_> = pick.ticked(&self.ready).collect();
         let bytes = size(self.bytes(&on));
-        let what = bold(format!("{}, {bytes}", count(on.len(), "item")));
+        let what = bold(format!("{}, {bytes},", count(on.len(), "item")));
         let (question, style) = match on.is_empty() {
             true => (vec![plain("Tick something first.")], Style::Dim),
             false => {
-                let question = vec![plain("Move "), what, plain(", to the Trash?")];
+                let question = vec![plain("Move "), what, plain(" to the Trash?")];
                 (question, Style::Danger)
             }
         };
@@ -296,7 +309,7 @@ impl View<'_> {
             let more = self.left.len() - FEW;
             parts.push(vec![vec![dim(format!("{more} more were not moved."))]]);
         }
-        screen.show(&parts);
+        screen.print_all(parts.join(&Vec::new()));
         screen.suggest_scan("Want to clean something else?");
         Ok(false)
     }

@@ -254,7 +254,10 @@ impl Screen {
     }
 
     pub fn fold(&self, mut line: Line, width: usize) -> Vec<Line> {
-        let used: usize = line.iter().map(Span::width).sum();
+        // `paint` puts a space on both sides of a label.
+        let labels = line.iter().filter(|span| matches!(span.0, Style::Label));
+        let spaces = if self.is_fancy { 2 * labels.count() } else { 0 };
+        let used = spaces + line.iter().map(Span::width).sum::<usize>();
         let Some(Span(style, text)) = line.pop_if(|_| self.is_terminal && used > width) else {
             return vec![line];
         };
@@ -264,7 +267,8 @@ impl Screen {
             // Too little room beside the rest, so it goes below.
             let lines = wrap(&text, width.saturating_sub(3)).into_iter();
             let lines = lines.map(|text| vec![plain("   "), Span(style, text)]);
-            return iter::once(line).chain(lines).collect();
+            let line = Some(line).filter(|line| line.iter().any(|span| !span.1.trim().is_empty()));
+            return line.into_iter().chain(lines).collect();
         }
         let mut lines = wrap(&text, width.saturating_sub(indent)).into_iter();
         let first = lines.next().unwrap_or_default();

@@ -17,7 +17,7 @@ use purgd_fixtures::Fixture;
 use serde_json::Value;
 
 use crate::keys::Key;
-use crate::screen::{Screen, plain, quote, shorten, size, width_of};
+use crate::screen::{Screen, label, plain, quote, shorten, size, width_of};
 use crate::{Cli, fail, help, obey};
 
 const YES: Key = Key::Enter;
@@ -730,4 +730,122 @@ fn nothing_ticked_says_so_and_enter_does_nothing() {
     let shown = demo.show(one, Some(100), &[SPACE, YES, Key::Char('n')]);
     shown.has(&["Tick something first.", "Nothing was moved."]);
     assert!(demo.path(".cache/pip/a").exists());
+}
+
+#[test]
+fn the_title_of_the_plan_is_true_for_every_mix() {
+    let demo = Demo::new();
+    let clean = |keys: &[Key]| demo.show("clean", Some(100), &[keys, &[Key::Escape]].concat());
+    clean(&[SPACE]).has(&["Safe items, 4 of 4 ticked.", "Safe items, 3 of 4 ticked."]);
+    let none = [SPACE, Key::Down].repeat(4);
+    clean(&none).has(&["Safe items, 0 of 4 ticked."]);
+    demo.show("explain old-app", Some(100), &[YES]);
+    clean(&[]).has(&["Safe items and 1 you looked at, 4 of 5 ticked."]);
+    demo.plain("clean --yes");
+    clean(&[SPACE]).has(&["1 item you looked at, 0 of 1 ticked.", ", 1 of 1 ticked."]);
+}
+
+#[test]
+fn every_result_and_error_starts_at_the_very_left() {
+    let demo = Demo::new();
+    let check = |demo: &Demo, words: &str, keys: &[Key], first: &str| {
+        for columns in [100, 50] {
+            let text = demo.show(words, Some(columns), keys).text;
+            let text = format!("\n{}", text.replace('\r', ""));
+            let signs = ["✓  ", "✕  ", "!  ", "?  "];
+            for line in text.lines() {
+                let inside = line.trim_start();
+                let indent = width_of(line) - width_of(inside);
+                // Signs in a table are further in.
+                let is_table = indent >= 4 || !signs.iter().any(|sign| inside.starts_with(sign));
+                assert!(is_table || indent == 0, "{words}: {text}");
+            }
+            assert!(text.contains(&format!("\n{first}")), "{words}: {text}");
+        }
+    };
+    check(&demo, "scan", &[], "✓  Scanned ");
+    check(&demo, "clean", &[Key::Escape], "?  Move ");
+    check(&demo, "explain old-app", &[Key::Escape], "?  Add ");
+    check(
+        &demo,
+        "explain nothing-like-it",
+        &[],
+        "✕  purgd knows nothing",
+    );
+    check(&demo, "clean downloads", &[], "!  Not moved");
+    check(&demo, "rules check", &[], "✓  No mistakes");
+    demo.engine.stop.store(true, Ordering::Relaxed);
+    check(&demo, "scan", &[], "✕  Stopped. Nothing was changed.\n");
+    demo.engine.stop.store(false, Ordering::Relaxed);
+    let moved = demo.show("clean --yes", Some(100), &[]).text;
+    assert!(moved.contains("\r✓  Moved "), "{moved}");
+    check(&demo, "trash delete", &[Key::Escape], "?  Delete ");
+    let broken = Demo::with_rules("broken");
+    for words in ["rules", "rules check", "clean"] {
+        check(&broken, words, &[], "✕  ");
+    }
+}
+
+#[test]
+fn text_that_wraps_lines_up_with_its_first_line() {
+    let mut screen = Screen::new(Box::new(Output::default()), 50, true);
+    // Below the rest if there is too little room beside it, without an empty line.
+    let below = screen.fold(vec![plain(" ".repeat(16)), plain("some more words")], 30);
+    assert_eq!(below.len(), 1);
+    let text = "  some words that are too long for a window of this width";
+    for (is_fancy, start) in [(true, 12), (false, 10)] {
+        screen.is_fancy = is_fancy;
+        let lines = screen.fold(vec![label("A label "), plain(text)], 50);
+        assert_eq!(lines.len(), 2);
+        // The label has two more cells around it, but only with colours.
+        assert_eq!(lines[1][0].1.len(), start);
+    }
+}
+
+#[test]
+fn the_chart_of_the_history_fits_the_window() {
+    let demo = Demo::new();
+    let mut history = demo.engine.history().unwrap();
+    let mut chart = |bytes: [u64; 6], columns: usize| {
+        let months = ["07", "08", "09", "10", "11", "12"].iter().zip(bytes);
+        history.months = months
+            .map(|(month, bytes)| (format!("2026-{month}"), bytes))
+            .collect();
+        let screen = Screen::new(Box::new(Output::default()), columns, true);
+        let lines = crate::history::chart(&history, &screen).into_iter();
+        let lines = lines.map(|line| line.iter().map(|span| &*span.1).collect::<String>());
+        lines
+            .map(|line| line.trim_end().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let some = [
+        0,
+        2_100_000_000,
+        1_400_000_000,
+        3_700_000_000,
+        1_000,
+        880_000_000,
+    ];
+    let wide = [
+        "                          ███████",
+        "          ▆▆▆▆▆▆▆ ▂▂▂▂▂▂▂ ███████",
+        "  ▁▁▁▁▁▁▁ ███████ ███████ ███████ ▁▁▁▁▁▁▁ ▆▆▆▆▆▆▆   per month, Jul to now",
+    ];
+    assert_eq!(chart(some, 100), wide);
+    assert_eq!(chart(some, 80), wide);
+    assert_eq!(
+        chart(some, 60)[2],
+        "  ▁▁▁▁ ████ ████ ████ ▁▁▁▁ ▆▆▆▆   per month, Jul to now"
+    );
+    let narrow = "  ▁▁▁ ███ ███ ███ ▁▁▁ ▆▆▆   Jul to now";
+    assert_eq!(chart(some, 50)[2], narrow);
+    assert!(chart(some, 20)[2].contains("  ███ ▁▁▁ ▆▆▆   Oct to now"));
+    for columns in 10..100 {
+        for line in chart(some, columns) {
+            let bars = line.trim_end_matches(|c: char| c.is_ascii());
+            assert!(width_of(bars) <= columns - 4, "{columns}: {line}");
+        }
+    }
+    let none = ["  ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁   per month, Jul to now"];
+    assert_eq!(chart([0; 6], 80), none);
 }

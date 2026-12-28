@@ -19,7 +19,11 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 
 ### Fixed
 
-- If purgd's history can't be read, the message says what you lose by starting a new one.
+- If purgd's history is damaged, the message says where the file is, and what you lose by starting a new one.
+- Deleting a very deep folder from the Trash no longer fails with "Too many open files".
+- A separate internal drive, such as `/data`, is no longer called an external drive.
+- The System list only says "Run the command shown" if every item has one.
+- Your own kernels with "rc" inside a word are no longer taken for test versions.
 - `purgd explain` leaves out what your own rule doesn't say, instead of showing an empty line.
 - Errors with a full stop in a path are no longer cut there, also in `--json` and in the history.
 - Codes in file names or in what you type can't change the terminal in error messages and warnings.

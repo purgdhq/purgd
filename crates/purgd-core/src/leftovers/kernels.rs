@@ -60,10 +60,18 @@ fn is_complete(version: &str, root: &Path, packages: &[Package]) -> bool {
     let is_image = |name: &str| name.starts_with("linux-image-") && name.ends_with(&end);
     // Test versions have numbers that would make them newer than the final one.
     is_plain(version)
-        && !version.contains("rc")
+        && !is_test(version)
         && is_file(format!("boot/vmlinuz-{version}"))
         && is_file(format!("usr/lib/modules/{version}/modules.dep"))
         && packages.iter().any(|package| is_image(package.name))
+}
+
+/// Whether it is a release candidate, like `7.0-rc7-amd64` or `7.0.0-1rc7-generic`.
+fn is_test(version: &str) -> bool {
+    version.match_indices("rc").any(|(at, rc)| {
+        let is_word = version[..at].ends_with(char::is_alphabetic);
+        !is_word && version[at + rc.len()..].starts_with(|c: char| c.is_ascii_digit())
+    })
 }
 
 /// Whether the user holds it, or it is the newest of a kind. Then removing it also removes the

@@ -50,6 +50,13 @@ Most cleaners show a big number and a button. purgd tells you what each item is 
 
 <img src="docs/images/trash.png" alt="purgd trash: the items purgd moved, ready to restore or delete" width="820">
 
+## What it scans
+
+- **Scanned:** the drive your system is on, your home folder unless it's on a network drive, and `/home`, `/var`, `/opt`, `/srv`, `/usr` and `/boot` if they have drives of their own.
+- **Left out:** USB and network drives, containers, and any other separate drive, such as an internal one at `/data`.
+
+purgd cleans only inside your home folder. For the rest, it shows the command if there is one.
+
 ## Commands
 
 | Command | What it does |

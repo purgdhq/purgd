@@ -314,6 +314,28 @@ impl Drop for Mounted {
 
 /// CI runs this as root.
 #[test]
+fn a_drive_mounted_inside_since_the_scan_is_not_taken_along() {
+    if fs::metadata("/proc/self").unwrap().uid() != 0 {
+        eprintln!("skipped: mounting needs root");
+        return;
+    }
+    let setup = Setup::new("me/.cache/pip/a me/.cache/pip/drive/below", "");
+    let plan = setup.plan("me/.cache/pip");
+    let drive = setup.path("me/.cache/pip/drive");
+    run("mount -t tmpfs tmpfs", &[&drive]);
+    let _mounted = Mounted(drive.clone());
+    fs::write(drive.join("mine"), "text").unwrap();
+    let [result] = &setup.apply(&plan)[..] else {
+        panic!("one item");
+    };
+    let error = result.as_ref().unwrap_err().to_string();
+    let reason = "another drive or subvolume is inside it";
+    assert!(error.contains(reason), "{error}");
+    assert_eq!(fs::read_to_string(drive.join("mine")).unwrap(), "text");
+}
+
+/// CI runs this as root.
+#[test]
 fn space_shared_with_copies_is_not_counted() {
     if fs::metadata("/proc/self").unwrap().uid() != 0 {
         eprintln!("skipped: mounting needs root");

@@ -138,6 +138,7 @@ pub enum StoreError {
     Create { path: PathBuf, source: io::Error },
     Full,
     Newer,
+    Damaged { path: PathBuf },
     Database(rusqlite::Error),
 }
 
@@ -152,7 +153,7 @@ impl Store {
         })?;
         let db = Connection::open(path).map_err(StoreError::from);
         db.and_then(|db| Self::with(db, path))
-            .map_err(|error| error.or_full(path))
+            .map_err(|error| error.explained(path))
     }
 
     /// For when there is no room for a real one. Nothing in it is kept.
@@ -202,7 +203,7 @@ impl Store {
                 self.run,
             ],
         );
-        done.map_err(|error| StoreError::from(error).or_full(&self.path))?;
+        done.map_err(|error| StoreError::from(error).explained(&self.path))?;
         Ok(self.db.last_insert_rowid())
     }
 
@@ -217,6 +218,11 @@ impl Store {
 
     /// Oldest first.
     pub fn actions(&self) -> Result<Vec<Action>> {
+        let actions = self.read_actions();
+        actions.map_err(|error| error.explained(&self.path))
+    }
+
+    fn read_actions(&self) -> Result<Vec<Action>> {
         let query =
             "SELECT time, what, path, name, bytes, result, item, run FROM actions ORDER BY id";
         let mut query = self.db.prepare(query)?;
@@ -320,9 +326,16 @@ fn signed((device, inode): FileId) -> (i64, i64) {
 }
 
 impl StoreError {
-    /// SQLite doesn't always say that the disk is full, such as when it can't create a file or the
-    /// user has a quota.
-    fn or_full(self, path: &Path) -> Self {
+    fn explained(self, path: &Path) -> Self {
+        if let Self::Database(error) = &self
+            && let Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) =
+                error.sqlite_error_code()
+        {
+            let path = path.to_owned();
+            return Self::Damaged { path };
+        }
+        // SQLite doesn't always say that the disk is full, such as when it can't create a file or
+        // the user has a quota.
         let is_unclear = matches!(&self, Self::Database(error) if matches!(
             error.sqlite_error_code(),
             Some(ErrorCode::CannotOpen | ErrorCode::SystemIoFailure)
@@ -377,14 +390,17 @@ impl From<&StoreError> for Failure {
                 let error = format!("Can't create {}: {source}.", path.display());
                 return Self::new(error, "Check that you may write there.");
             }
+            StoreError::Damaged { path } => {
+                let next = format!(
+                    "Move {} elsewhere to start a new one. You lose the list of what was cleaned and what you looked at, but nothing in the Trash.",
+                    path.display()
+                );
+                return Self::new("purgd's history is damaged.", next);
+            }
             StoreError::Database(error) => match error.sqlite_error_code() {
                 Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => (
                     "purgd's history is in use by another purgd.",
                     "Try again when it is done.",
-                ),
-                Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => (
-                    "purgd's history is damaged.",
-                    "Move purgd.db elsewhere to start a new one. You lose the list of what was cleaned and what you looked at, but nothing in the Trash.",
                 ),
                 _ => {
                     let error = format!("Can't use purgd's history: {error}.");

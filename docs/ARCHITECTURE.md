@@ -54,7 +54,7 @@ Each rule has tests that try to break it: see `crates/purgd-core/tests/`.
 
 - `crates/purgd-core/tests/*.rs`: one file per module, on fixture trees.
 - `crates/purgd/src/tests.rs`: what people see, as plain text, on a fixture home.
-- Two tests need root: mount boundaries, and shared space on real btrfs and XFS. CI runs them with `sudo`; locally they skip themselves.
+- Some tests need root: those that mount something (mount boundaries, a drive mounted inside an item, shared and hidden space on real btrfs and XFS), and purgd as process 1. CI runs them with `sudo`; locally they skip themselves if they can't run.
 
 ## Adding things
 

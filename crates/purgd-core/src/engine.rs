@@ -237,7 +237,7 @@ impl Engine {
     pub fn not_scanned(&self, path: &Path) -> Failure {
         let shown = path.display();
         let kind = match mount_holding(&self.mounts, path).map(|mount| mount.kind) {
-            Some(MountKind::External) => "an external drive",
+            Some(MountKind::External) => "a separate drive",
             Some(MountKind::Network) => "a network drive",
             _ => {
                 return Failure::new(
@@ -247,8 +247,8 @@ impl Engine {
             }
         };
         Failure::new(
-            format!("{shown} is {kind}, so purgd leaves it out."),
-            "purgd scans your computer's own drives only.",
+            format!("{shown} is on {kind} that purgd doesn't scan."),
+            "It only scans the drives that your system and your home folder are on.",
         )
     }
 

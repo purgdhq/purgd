@@ -2,6 +2,30 @@ use purgd_core::engine::Engine;
 use purgd_core::platform::{Home, Space, parse_mounts};
 use purgd_fixtures::Fixture;
 
+#[test]
+fn a_drive_that_is_not_scanned_is_not_called_external() {
+    let mounts = "1 0 8:1 / / rw - ext4 /dev/sda1 rw
+2 1 8:2 / /data rw - ext4 /dev/sda2 rw
+3 1 0:9 / /mnt/nas rw - nfs nas:/x rw
+";
+    let home = Home::new(Fixture::new().root());
+    let engine = Engine::new(home, parse_mounts(mounts.as_bytes()).unwrap()).unwrap();
+    for (path, start) in [
+        (
+            "/data/x",
+            "/data/x is on a separate drive that purgd doesn't scan.",
+        ),
+        (
+            "/mnt/nas",
+            "/mnt/nas is on a network drive that purgd doesn't scan.",
+        ),
+        ("/etc", "purgd always scans everything"),
+    ] {
+        let error = engine.not_scanned(path.as_ref()).to_string();
+        assert!(error.starts_with(start), "{error}");
+    }
+}
+
 /// Nothing is scanned here, so the made-up mounts can have real names.
 #[test]
 fn every_disk_and_every_zfs_dataset_counts_once() {

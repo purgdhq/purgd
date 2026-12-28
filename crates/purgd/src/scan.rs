@@ -154,7 +154,17 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     if all {
         parts.push(list(vec![dim("Needs a look")], &review));
     }
-    let about = "  purgd can't clean these itself. Run the command shown.";
+    let has_command = |i: &&usize| {
+        let entry = &report.items[**i].finding.entry;
+        entry.tool_command.is_some()
+    };
+    let about = match system.iter().filter(has_command).count() {
+        0 => "  purgd can't clean these itself.",
+        commands if commands == system.len() => {
+            "  purgd can't clean these itself. Run the command shown."
+        }
+        _ => "  purgd can't clean these itself. Some have a command to run.",
+    };
     parts.push(list(vec![label("System"), dim(about)], &system));
     parts.push(hidden::part(&report, screen));
     if screen.options.verbose {

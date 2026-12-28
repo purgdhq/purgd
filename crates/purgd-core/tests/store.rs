@@ -1,5 +1,5 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -120,7 +120,25 @@ fn errors_say_what_to_do() {
     let text = fixture.root().join("text");
     fs::write(&text, "x".repeat(5000)).unwrap();
     let error = Store::open(&text).err().unwrap().to_string();
-    assert!(error.contains("damaged"), "{error}");
+    let next = format!("Move {} elsewhere", text.display());
+    assert!(
+        error.contains("damaged") && error.contains(&next),
+        "{error}"
+    );
+
+    // Only the log is damaged, so it still opens.
+    let (_fixture, path) = setup();
+    drop(Store::open(&path).unwrap());
+    let db = Connection::open(&path).unwrap();
+    let query = "SELECT rootpage, (SELECT page_size FROM pragma_page_size)
+        FROM sqlite_schema WHERE name = 'actions'";
+    let (page, size): (i64, i64) = db.query_row(query, [], |row| row.try_into()).unwrap();
+    drop(db);
+    let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.write_all_at(&[0xff; 100], ((page - 1) * size) as u64)
+        .unwrap();
+    let error = Store::open(&path).unwrap().actions().unwrap_err();
+    assert!(matches!(&error, StoreError::Damaged { path: at } if *at == path));
     let error = Store::open(Path::new("/proc/purgd/purgd.db"));
     let error = error.err().unwrap().to_string();
     assert!(error.starts_with("Can't create /proc/purgd"), "{error}");

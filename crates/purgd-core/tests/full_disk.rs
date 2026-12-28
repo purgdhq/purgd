@@ -1,5 +1,8 @@
 //! A disk that is really full needs root, so a small library makes writing fail in the same way.
 
+// A static program loads no libraries.
+#![cfg(not(target_feature = "crt-static"))]
+
 use std::env;
 use std::fs;
 use std::path::Path;

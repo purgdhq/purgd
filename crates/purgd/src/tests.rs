@@ -13,7 +13,7 @@ use std::time::SystemTime;
 
 use clap::Parser;
 use purgd_core::engine::{Engine, Failure};
-use purgd_core::platform::{Home, Space, parse_mounts};
+use purgd_core::platform::{Home, MountKind, Space, parse_mounts};
 use purgd_fixtures::Fixture;
 use serde_json::Value;
 
@@ -557,6 +557,33 @@ fn hints_have_the_colour_of_what_they_say() {
 }
 
 #[test]
+fn the_system_list_promises_a_command_only_if_there_is_one() {
+    let now = SystemTime::now();
+    let mut demo = Demo::new();
+    demo.fixture = demo.fixture.file("data/pkgs/a", 3_000_000, now);
+    let root = demo.fixture.root();
+    let pkgs = root.join("data/pkgs");
+    let home = Home::with_variables(root.join("me"), |name| {
+        (name == "CONDA_PKGS_DIRS").then(|| pkgs.clone().into())
+    });
+    // The system drive of this demo, as `data` is not in the home.
+    let mut mounts = parse_mounts(b"1 0 8:1 / /x rw - ext4 /dev/x rw\n").unwrap();
+    mounts[0].mount_point.clone_from(&root);
+    mounts[0].kind = MountKind::Root;
+    demo.engine = Engine::new(home, mounts).unwrap();
+    demo.engine.root = root;
+    let about = "purgd can't clean these itself.";
+    let shown = demo.plain("scan --all");
+    shown.has(&["Moved conda packages", &format!("{about}\n")]);
+
+    let layer = "me/.local/share/containers/storage/overlay/a/diff/a";
+    demo.fixture = demo.fixture.file(layer, 3_000_000, now);
+    let some = format!("{about} Some have a command to run.");
+    demo.plain("scan --all")
+        .has(&["podman system prune", &some]);
+}
+
+#[test]
 fn what_needs_its_own_command_is_never_moved() {
     let mut demo = Demo::new();
     let now = SystemTime::now();
@@ -591,6 +618,7 @@ fn what_needs_its_own_command_is_never_moved() {
     for sum in ["7 MB    4 items", "6 MB    2 items"] {
         assert!(scan.contains(sum), "{scan}");
     }
+    assert!(scan.contains("Run the command shown."), "{scan}");
     let place = |text: &str| {
         let line = scan.lines().find(|line| line.contains(text));
         line.unwrap_or_else(|| panic!("no {text} in {scan}"))

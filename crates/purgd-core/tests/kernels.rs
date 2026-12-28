@@ -152,6 +152,10 @@ fn odd_and_test_versions_are_ignored() {
     // It would look newer than the final one.
     let versions = "7.0-amd64 7.0-rc7-amd64 6.9-amd64";
     assert_eq!(found(&computer(versions, "7.0-amd64", "")), [""; 0]);
+    // Words and kernels of someone's own are no release candidates.
+    let versions = "7.0-search 6.9-arc64 6.8-rc 6.7-src5";
+    let old = ["6.7-src5", "6.8-rc"];
+    assert_eq!(found(&computer(versions, "7.0-search", "")), old);
 }
 
 #[test]

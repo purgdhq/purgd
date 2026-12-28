@@ -2,8 +2,8 @@
 
 use std::io::{IsTerminal, PipeReader, PipeWriter, Read, Stdin, Write, pipe, stdin, stdout};
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::thread;
 use std::time::Duration;
+use std::{process, thread};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::retry_on_intr;
@@ -165,7 +165,7 @@ fn obey(signal: i32, mut is_back: bool, mut wake: &PipeWriter) -> bool {
                 // A terminal that takes no output must not keep purgd alive.
                 thread::spawn(move || {
                     thread::sleep(Duration::from_secs(1));
-                    let _ = emulate_default_handler(signal);
+                    end(signal);
                 });
             }
             // Held until the end, so that nothing changes the terminal again.
@@ -173,7 +173,7 @@ fn obey(signal: i32, mut is_back: bool, mut wake: &PipeWriter) -> bool {
             if let Some(taken) = &mut *taken {
                 taken.give_back();
             }
-            let _ = emulate_default_handler(signal);
+            end(signal);
             // Going on after Ctrl+Z.
             if let Some(taken) = &mut *taken {
                 taken.take();
@@ -183,6 +183,15 @@ fn obey(signal: i32, mut is_back: bool, mut wake: &PipeWriter) -> bool {
     }
     let _ = wake.write(&[0]);
     is_back
+}
+
+/// Only returns after Ctrl+Z.
+fn end(signal: i32) {
+    // In a container purgd can be process 1, which Linux doesn't end for a signal.
+    if process::id() == 1 && signal != SIGTSTP {
+        process::exit(128 + signal);
+    }
+    let _ = emulate_default_handler(signal);
 }
 
 fn write(text: &str) {

@@ -16,7 +16,7 @@ use crate::walker::{Scan, Totals};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Build {
-    marker: String,
+    pub marker: String,
     folders: Vec<String>,
     entry: Entry,
 }

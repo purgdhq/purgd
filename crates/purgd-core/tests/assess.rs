@@ -163,6 +163,7 @@ fn build_output_belongs_to_the_innermost_project() {
     assert!(target.entry.comes_back && target.entry.condition.is_some());
 }
 
+/// The scan takes its markers from the catalog, so a new one works right away.
 #[test]
 fn every_build_folder_in_the_catalog_is_found() {
     let file: toml::Table = include_str!("../catalog.toml").parse().unwrap();

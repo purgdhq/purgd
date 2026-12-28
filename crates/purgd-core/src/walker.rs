@@ -2,7 +2,7 @@
 
 mod sensitive;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind};
@@ -15,14 +15,15 @@ use std::sync::{Condvar, Mutex};
 use std::time::SystemTime;
 use std::{iter, mem, thread};
 
+use crate::catalog::BUILT_IN;
 use crate::platform::{FileId, Home, Mount, id_of, other_places};
 use sensitive::Sensitive;
 pub use sensitive::user_homes;
 
 pub const LARGE_FILE: u64 = 100_000_000;
 
-const PROJECT_MARKERS: &str =
-    ".git Cargo.toml package.json pyproject.toml go.mod pom.xml build.gradle pyvenv.cfg";
+/// These make a folder a project too, but purgd knows no build output for them.
+const OTHER_MARKERS: [&str; 2] = [".git", "go.mod"];
 
 pub struct Walk<'a> {
     pub roots: &'a [PathBuf],
@@ -135,6 +136,8 @@ pub(crate) struct Name {
 
 struct Walker<'a> {
     walk: &'a Walk<'a>,
+    /// A folder with one of these is a project.
+    markers: BTreeSet<&'static str>,
     boundaries: HashSet<PathBuf>,
     sensitive: Sensitive,
     state: Mutex<State>,
@@ -251,8 +254,10 @@ impl<'a> Walker<'a> {
         let mut boundaries = HashSet::from_iter(other_places(walk.mounts, walk.roots));
         // A root inside another root is walked on its own.
         boundaries.extend(walk.roots.iter().chain(mounted).cloned());
+        let builds = BUILT_IN.build.iter().map(|build| &*build.marker);
         Self {
             walk,
+            markers: builds.chain(OTHER_MARKERS).collect(),
             boundaries,
             sensitive: Sensitive::new(walk.homes, walk.mounts),
             state: Mutex::default(),
@@ -332,8 +337,10 @@ impl<'a> Walker<'a> {
     fn read_entry(&self, job: &Job, name: &OsStr, meta: &Metadata, found: &mut Found) {
         let (id, totals) = (id_of(meta), Totals::of(meta));
         if !job.sensitive {
-            let mut markers = PROJECT_MARKERS.split(' ');
-            found.markers.extend(markers.find(|marker| name == *marker));
+            let mut markers = self.markers.iter();
+            found
+                .markers
+                .extend(markers.find(|marker| name == **marker));
         }
         if meta.is_dir() {
             let path = job.path.join(name);

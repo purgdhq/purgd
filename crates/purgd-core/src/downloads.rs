@@ -135,28 +135,7 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
         ..download.finding(Cow::Borrowed(&BUILT_IN.downloads.copy))
     });
     let mut found: Vec<_> = copied.collect();
-
-    let others = others.into_iter();
-    let installers = others.filter_map(|download| Some((download, installer(download)?)));
-    let installers: Vec<_> = installers.collect();
-    let mut done = packages::no_longer_needed(search, &installers);
-    for (download, installer) in installers {
-        let why = done.remove(&download.path);
-        let days = installer
-            .entry
-            .older_than_days
-            .map(|days| i64::from(days.0));
-        let is_old = days.is_some_and(|days| search.now - download.newest() >= days * DAY);
-        if !is_old && why.is_none() || installer.is_app && may_be_used(download) {
-            continue;
-        }
-        let mut entry = Cow::Borrowed(&installer.entry);
-        if why.is_some() {
-            // Not the `reason` of a finding, as that is why something can't be cleaned.
-            entry.to_mut().condition = why;
-        }
-        found.push(download.finding(entry));
-    }
+    found.extend(old_installers(search, others, &may_be_used));
     found.sort_by(|one, other| one.path.cmp(&other.path));
     for found in found {
         findings[outer].freed = findings[outer].freed.saturating_sub(found.freed);
@@ -169,6 +148,34 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
         not_compared,
         in_use,
     }
+}
+
+/// Installers that nothing needs any more, because of their age or what is installed.
+fn old_installers(
+    search: &Search,
+    downloads: Vec<&Download>,
+    may_be_used: &dyn Fn(&Download) -> bool,
+) -> Vec<Finding<'static>> {
+    let downloads = downloads.into_iter();
+    let installers = downloads.filter_map(|download| Some((download, installer(download)?)));
+    let installers: Vec<_> = installers.collect();
+    let mut done = packages::no_longer_needed(search, &installers);
+    let old = installers.into_iter().filter_map(|(download, installer)| {
+        let why = done.remove(&download.path);
+        let age = search.now - download.newest();
+        let days = installer.entry.older_than_days;
+        let is_old = days.is_some_and(|days| age >= i64::from(days.0) * DAY);
+        if !is_old && why.is_none() || installer.is_app && may_be_used(download) {
+            return None;
+        }
+        let mut entry = Cow::Borrowed(&installer.entry);
+        if why.is_some() {
+            // Not the `reason` of a finding, as that is why something can't be cleaned.
+            entry.to_mut().condition = why;
+        }
+        Some(download.finding(entry))
+    });
+    old.collect()
 }
 
 /// Those that nothing speaks against, and those in use. `None` if the folder can't be read, is

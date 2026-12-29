@@ -1181,6 +1181,27 @@ fn ctrl_c_without_keys_finishes_the_item_and_says_what_moved() {
 }
 
 #[test]
+fn json_has_every_item_after_ctrl_c() {
+    let demo = long_demo();
+    let (status, left) = stop_at_third(&demo, "without colours: clean --yes --json");
+    assert_eq!(status.code(), Some(130), "{left:#?}");
+    let json: serde_json::Value = serde_json::from_str(&left.join("\n")).unwrap();
+    let list = |name: &str| json[name].as_array().unwrap().clone();
+    let (moved, left) = (list("moved"), list("left"));
+    assert!(moved.len() >= 3 && moved.len() + left.len() == 24, "{json}");
+    assert!(
+        left.iter().all(|item| item["reason"] == "Stopped."),
+        "{json}"
+    );
+    for item in left {
+        assert!(
+            fs::exists(item["path"].as_str().unwrap()).unwrap(),
+            "{item}"
+        );
+    }
+}
+
+#[test]
 fn a_second_ctrl_c_without_keys_ends_it_at_once() {
     let demo = long_demo();
     let gate = Gate::new(&demo, long_rules());

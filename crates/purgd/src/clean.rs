@@ -489,7 +489,11 @@ impl View<'_> {
         let ready = self.ready.iter();
         let ready: Vec<_> = ready.filter(|(item, _)| moved.contains(item)).collect();
         let bytes = self.bytes(&ready);
+        let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
+        let not_tried = ready.skip(results.len());
         if screen.options.json {
+            let stopped = || Failure::new("Stopped.", "").into();
+            left.extend(not_tried.filter_map(|item| Some((at(&item.path)?, stopped()))));
             self.json(bytes, &done, &left, screen);
             return Ok(is_fine);
         }
@@ -517,8 +521,7 @@ impl View<'_> {
         let notes = notes.map(|(i, why)| format!("{} left as is. {why}", self.path(*i, screen)));
         let notes = notes.collect();
         screen.few(&sign, notes, "left as is.");
-        let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
-        if ready.count() > results.len() {
+        if not_tried.count() > 0 {
             screen.warn("Stopped. The rest stays where it was.");
         }
         screen.warn_unlogged(results);

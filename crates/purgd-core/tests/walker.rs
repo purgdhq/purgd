@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use common::walk;
+use common::{disk, walk};
 use purgd_core::platform::{Home, current_mounts, parse_mounts};
 use purgd_core::walker::{Folder, LARGE_FILE, Scan, Walk};
 use purgd_fixtures::Fixture;
@@ -32,10 +32,6 @@ fn paths_if(scan: &Scan, test: fn(&Folder) -> bool) -> Vec<PathBuf> {
     let mut paths: Vec<_> = folders.map(|(i, _)| scan.path(i)).collect();
     paths.sort();
     paths
-}
-
-fn disk(path: &Path) -> u64 {
-    fs::symlink_metadata(path).unwrap().blocks() * 512
 }
 
 fn at(seconds: u64) -> SystemTime {

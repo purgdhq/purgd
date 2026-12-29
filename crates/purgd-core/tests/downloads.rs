@@ -1,15 +1,17 @@
+mod common;
+
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::{self, Permissions};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
+use common::{disk, home};
 use purgd_core::clean::Step;
 use purgd_core::engine::{Engine, Failure, Group, Reason};
-use purgd_core::platform::Home;
 use purgd_core::store::Status;
 use purgd_fixtures::Fixture;
 
@@ -19,8 +21,7 @@ const LARGE: usize = 3_000_000;
 
 /// The home is `me`. What is in it arrived 40 days ago, as far as the engine knows.
 fn engine(fixture: &Fixture) -> Engine {
-    let mut engine = Engine::new(Home::new(home(fixture)), Vec::new()).unwrap();
-    engine.root = fixture.root();
+    let mut engine = common::engine(fixture);
     engine.now = || now() + 40 * DAY;
     engine
 }
@@ -28,10 +29,6 @@ fn engine(fixture: &Fixture) -> Engine {
 fn now() -> i64 {
     let time = SystemTime::UNIX_EPOCH.elapsed().unwrap();
     time.as_secs() as i64
-}
-
-fn home(fixture: &Fixture) -> PathBuf {
-    fixture.root().join("me")
 }
 
 fn write(fixture: &Fixture, path: &str, start: &[u8]) -> PathBuf {
@@ -273,10 +270,6 @@ fn a_rule_of_the_user_counts_first() {
         fs::write(home(&fixture).join(".config/purgd/rules.toml"), &rules).unwrap();
         assert_eq!(offered(&engine(&fixture)), expected, "{rules}");
     }
-}
-
-fn disk(path: &Path) -> u64 {
-    fs::symlink_metadata(path).unwrap().blocks() * 512
 }
 
 /// A real program, so that it can run. These bytes of it mean nothing to Linux.

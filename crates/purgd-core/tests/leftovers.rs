@@ -2,11 +2,9 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
-use std::path::Path;
 use std::time::SystemTime;
 
-use common::walk;
+use common::{disk, walk};
 use purgd_core::assess::Finding;
 use purgd_core::catalog::{Catalog, Clean, Verdict};
 use purgd_core::leftovers::{Places, old_snaps};
@@ -57,10 +55,6 @@ fn commands(system: &Fixture) -> Vec<String> {
     found
         .map(|found| found.entry.tool_command.clone().unwrap())
         .collect()
-}
-
-fn disk(path: &Path) -> u64 {
-    fs::symlink_metadata(path).unwrap().blocks() * 512
 }
 
 #[test]

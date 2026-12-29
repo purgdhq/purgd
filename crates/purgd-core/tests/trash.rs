@@ -1,3 +1,5 @@
+mod common;
+
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, Permissions};
@@ -9,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::SystemTime;
 
+use common::disk;
 use purgd_core::engine::Engine;
 use purgd_core::platform::Home;
 use purgd_core::store::{Action, Status, Store, What};
@@ -28,10 +31,6 @@ fn home(fixture: &Fixture) -> Home {
 
 fn store(fixture: &Fixture) -> Store {
     Store::open(&fixture.root().join("log/purgd.db")).unwrap()
-}
-
-fn disk(path: &Path) -> u64 {
-    fs::symlink_metadata(path).unwrap().blocks() * 512
 }
 
 fn put(trash: &Trash, store: &Store, path: &Path) -> Result<Action, Why> {

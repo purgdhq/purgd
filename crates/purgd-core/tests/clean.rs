@@ -9,7 +9,7 @@ use std::process::{Child, Command};
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
-use common::walk;
+use common::{Mounted, disk, run, walk};
 use purgd_core::assess::assess;
 use purgd_core::catalog::Catalog;
 use purgd_core::clean::{Plan, Step, apply, plan};
@@ -100,10 +100,6 @@ fn protect(path: &str) -> String {
     format!(
         "[[entry]]\nname = 'Mine'\npath = '{path}'\nwhat = 'x'\nif-removed = 'x'\nprotect = true\n"
     )
-}
-
-fn disk(path: &Path) -> u64 {
-    fs::symlink_metadata(path).unwrap().blocks() * 512
 }
 
 #[test]
@@ -477,21 +473,6 @@ fn a_plan_refuses_what_is_in_use_in_its_place() {
         ("c/in", false, true),
     ];
     assert_eq!(steps, expected);
-}
-
-fn run(command: &str, paths: &[&Path]) {
-    let mut words = command.split(' ');
-    let mut command = Command::new(words.next().unwrap());
-    let status = command.args(words).args(paths).status().unwrap();
-    assert!(status.success(), "{command:?}");
-}
-
-struct Mounted(PathBuf);
-
-impl Drop for Mounted {
-    fn drop(&mut self) {
-        let _ = Command::new("umount").arg(&self.0).status();
-    }
 }
 
 /// CI runs this as root.

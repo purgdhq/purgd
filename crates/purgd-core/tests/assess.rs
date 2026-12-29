@@ -6,7 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use common::walk;
+use common::{disk, walk};
 use purgd_core::assess::{About, Assessment, Finding, Source, assess};
 use purgd_core::catalog::{Catalog, Clean, Verdict};
 use purgd_core::platform::{Family, Home, OpenFiles};
@@ -78,12 +78,11 @@ fn find<'f, 'a>(findings: &'f [Finding<'a>], path: PathBuf) -> &'f Finding<'a> {
         .unwrap_or_else(|| panic!("no finding for {path:?}"))
 }
 
-fn disk(path: &Path) -> u64 {
-    let own = fs::symlink_metadata(path).unwrap().blocks() * 512;
+/// The space of a folder with everything inside.
+fn whole(path: &Path) -> u64 {
     let inside = fs::read_dir(path).into_iter().flatten();
-    own + inside
-        .map(|entry| disk(&entry.unwrap().path()))
-        .sum::<u64>()
+    let inside = inside.map(|entry| whole(&entry.unwrap().path()));
+    disk(path) + inside.sum::<u64>()
 }
 
 #[test]
@@ -118,8 +117,8 @@ fn known_folders_are_findings_and_unknown_ones_are_not() {
     let home = fixture.root().join("me");
     let outer = find(&findings, home.join(".claude"));
     let inner = find(&findings, home.join(".claude/projects"));
-    assert_eq!(inner.freed, disk(&inner.path));
-    assert_eq!(outer.freed, disk(&outer.path) - disk(&inner.path));
+    assert_eq!(inner.freed, whole(&inner.path));
+    assert_eq!(outer.freed, whole(&outer.path) - whole(&inner.path));
     assert_eq!(findings[inner.outer.unwrap()].path, outer.path);
 }
 
@@ -329,9 +328,9 @@ fn files_with_names_elsewhere_may_not_free_space() {
         let mut findings = found.findings.iter();
         findings.position(|f| f.path == home.join(path)).unwrap()
     };
-    let file = disk(&home.join(".cache/uv/alone"));
-    let iso = disk(&home.join("Downloads/big.iso"));
-    let folders = |count: u64| count * disk(&home.join("work/empty"));
+    let file = whole(&home.join(".cache/uv/alone"));
+    let iso = whole(&home.join("Downloads/big.iso"));
+    let folders = |count: u64| count * whole(&home.join("work/empty"));
     for (path, freed, shared) in [
         (".cache/uv", folders(2) + 2 * file, file),
         (".local/share/uv/tools", folders(2), file),

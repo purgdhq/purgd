@@ -11,7 +11,7 @@ use purgd_core::walker::Scan;
 use purgd_fixtures::Fixture;
 
 mod common;
-use common::walk;
+use common::{Mounted, run, walk};
 
 const GB: u64 = 1_000_000_000;
 
@@ -346,21 +346,6 @@ fn snapshots_are_named_with_the_command_that_shows_them() {
             assert_eq!(found.command, expected);
         }
     }
-}
-
-struct Mounted(PathBuf);
-
-impl Drop for Mounted {
-    fn drop(&mut self) {
-        let _ = Command::new("umount").arg(&self.0).status();
-    }
-}
-
-fn run(command: &str, paths: &[&Path]) {
-    let mut words = command.split(' ');
-    let mut command = Command::new(words.next().unwrap());
-    let status = command.args(words).args(paths).status();
-    assert!(status.unwrap().success(), "{command:?}");
 }
 
 /// CI runs this as root.

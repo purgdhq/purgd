@@ -1,3 +1,5 @@
+mod common;
+
 use std::collections::HashSet;
 use std::fs::{self, File, FileTimes, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -6,6 +8,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
+use common::{engine, home};
 use purgd_core::clean::Step;
 use purgd_core::engine::{Engine, Found, Group, Reason};
 use purgd_core::platform::Home;
@@ -17,19 +20,9 @@ const SIZE: usize = 1_200_000;
 const DEB: &[u8] = b"!<arch>\ndebian-binary   ";
 
 /// The home is `me`.
-fn engine(fixture: &Fixture) -> Engine {
-    let mut engine = Engine::new(Home::new(home(fixture)), Vec::new()).unwrap();
-    engine.root = fixture.root();
-    engine
-}
-
 fn now() -> i64 {
     let time = SystemTime::UNIX_EPOCH.elapsed().unwrap();
     time.as_secs() as i64
-}
-
-fn home(fixture: &Fixture) -> PathBuf {
-    fixture.root().join("me")
 }
 
 fn text(start: &[u8]) -> Vec<u8> {

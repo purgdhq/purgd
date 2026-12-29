@@ -9,7 +9,7 @@ use super::{Inside, Places, filled, finding, is_plain};
 use crate::assess::Finding;
 use crate::catalog::{BUILT_IN, Catalog};
 use crate::dpkg::{Installed, Status};
-use crate::platform::id_of;
+use crate::platform::{id_of, on_disk};
 use crate::walker::Scan;
 
 /// Never the running kernel or the two newest, so that there is always one to fall back on.
@@ -109,7 +109,7 @@ fn item(
     let sizes = files
         .iter()
         .filter_map(|file| fs::symlink_metadata(file).ok());
-    let size: u64 = sizes.map(|meta| meta.blocks() * 512).sum();
+    let size: u64 = sizes.map(|meta| on_disk(&meta)).sum();
     let texts = [("<version>", version), ("<running>", running)];
     let entry = filled(&BUILT_IN.leftover.kernel, &texts);
     let [path, ..] = files;

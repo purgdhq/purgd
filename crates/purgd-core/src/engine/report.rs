@@ -15,7 +15,7 @@ use crate::assess::{About, Finding, Source};
 use crate::catalog::{BUILT_IN, Entry, Size, Verdict};
 use crate::clean;
 use crate::hidden::Hidden;
-use crate::platform::id_of;
+use crate::platform::{id_of, on_disk};
 use crate::store::Store;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -217,7 +217,7 @@ impl Found<'_> {
             let (meta, name) = (entry.metadata().ok()?, entry.file_name());
             let totals = folders.get(&*name);
             Some(Inside {
-                bytes: totals.map_or(meta.blocks() * 512, |totals| totals.disk),
+                bytes: totals.map_or(on_disk(&meta), |totals| totals.disk),
                 changed: totals.map_or(meta.mtime(), |totals| totals.newest),
                 name: name.to_string_lossy().into_owned(),
             })

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Entry, capital};
-use crate::platform::{FileId, Home, Mount, OpenFiles, device_number, id_of};
+use crate::platform::{FileId, Home, Mount, OpenFiles, device_number, id_of, on_disk};
 use crate::walker::Scan;
 
 mod flatpak;
@@ -53,7 +53,7 @@ pub fn old_snaps(
         let app = capital(name);
         let texts = [("<App>", &*app), ("<name>", name), ("<revision>", revision)];
         let entry = filled(&BUILT_IN.leftover.snap, &texts);
-        let (id, size) = (id_of(&meta), meta.blocks() * 512 + data.disk);
+        let (id, size) = (id_of(&meta), on_disk(&meta) + data.disk);
         let mut found = finding(entry, file.path(), id, size, data.newest.max(meta.mtime()));
         found.in_use = open.in_use.get(&id).cloned().unwrap_or_default();
         Some(found)

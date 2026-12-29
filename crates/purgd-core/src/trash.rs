@@ -19,7 +19,7 @@ use rustix::fs::{ResolveFlags, Stat};
 use rustix::io::Errno;
 
 use crate::failure::Failure;
-use crate::platform::{FileId, Home, Mount};
+use crate::platform::{BLOCK, FileId, Home, Mount};
 use crate::store::{Action, Status, Store, StoreError, What};
 use crate::walker::{Scan, Walk};
 
@@ -443,7 +443,7 @@ fn id_of(stat: &Stat) -> FileId {
 }
 
 fn disk(stat: &Stat) -> u64 {
-    stat.st_blocks as u64 * 512
+    stat.st_blocks as u64 * BLOCK
 }
 
 fn errno(error: io::Error) -> Errno {

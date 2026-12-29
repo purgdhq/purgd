@@ -130,7 +130,7 @@ impl OpenFiles {
             // Follows the link on purpose: here it leads to the open file itself.
             let meta = fs::metadata(&link)?;
             if meta.is_file() && meta.nlink() == 0 {
-                self.deleted.insert(id_of(&meta), meta.blocks() * 512);
+                self.deleted.insert(id_of(&meta), on_disk(&meta));
             }
             self.add(id_of(&meta), program);
         }
@@ -211,6 +211,14 @@ fn parse_map_line(line: &[u8]) -> Option<MappedFile> {
     let inode = str::from_utf8(fields.next()?).ok()?.parse().ok()?;
     let path = OsString::from_vec(unescape(fields.next()?.trim_ascii_start()));
     Some(((number(major)?, number(minor)?), inode, path.into()))
+}
+
+/// The system counts in these, whatever the filesystem uses.
+pub(crate) const BLOCK: u64 = 512;
+
+/// The space that it takes, which can be less than its length.
+pub(crate) fn on_disk(meta: &Metadata) -> u64 {
+    meta.blocks() * BLOCK
 }
 
 pub(crate) fn id_of(meta: &Metadata) -> FileId {

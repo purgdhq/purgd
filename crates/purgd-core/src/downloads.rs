@@ -22,7 +22,7 @@ use crate::catalog::{BUILT_IN, Catalog, Entry, is_like};
 use crate::clean::open_quietly;
 use crate::dpkg::Status;
 use crate::leftovers::Places;
-use crate::platform::{FileId, OpenFiles, id_of};
+use crate::platform::{FileId, OpenFiles, id_of, on_disk};
 use crate::walker::Scan;
 
 const DAY: i64 = 24 * 60 * 60;
@@ -183,7 +183,7 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
                 Cow::Owned(entry)
             }
         };
-        let size = download.meta.blocks() * 512;
+        let size = on_disk(&download.meta);
         findings[outer].freed = findings[outer].freed.saturating_sub(size);
         let (path, id) = (download.path, id_of(&download.meta));
         findings.push(Finding {

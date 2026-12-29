@@ -16,7 +16,7 @@ use std::time::SystemTime;
 use std::{iter, mem, thread};
 
 use crate::catalog::BUILT_IN;
-use crate::platform::{FileId, Home, Mount, id_of, other_places};
+use crate::platform::{FileId, Home, Mount, id_of, on_disk, other_places};
 use sensitive::Sensitive;
 pub use sensitive::user_homes;
 
@@ -194,7 +194,7 @@ impl Scan {
 impl Totals {
     fn of(meta: &Metadata) -> Self {
         Self {
-            disk: meta.blocks() * 512,
+            disk: on_disk(meta),
             files: u64::from(!meta.is_dir()),
             newest: meta.mtime(),
         }

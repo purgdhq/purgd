@@ -6,12 +6,13 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::platform::{Mount, OpenFiles, Space, id_of, is_local_disk, mount_holding, unescape};
+use crate::platform::{
+    Mount, OpenFiles, Space, id_of, is_local_disk, mount_holding, on_disk, unescape,
+};
 use crate::walker::Scan;
 
 const WORTH_BYTES: u64 = 1_000_000_000;
@@ -265,7 +266,7 @@ fn swaps(root: &Path) -> Vec<Swap> {
             .filter(|meta| meta.is_file());
         Some(Swap {
             is_file,
-            bytes: meta.map_or(listed * 1024, |meta| meta.blocks() * 512),
+            bytes: meta.map_or(listed * 1024, |meta| on_disk(&meta)),
             path,
         })
     });

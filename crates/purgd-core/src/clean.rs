@@ -16,7 +16,7 @@ use crate::assess::{Assessment, Finding};
 use crate::catalog::{Catalog, Clean, Entry, Verdict};
 use crate::downloads::copies::{self, State};
 use crate::failure::{Failure, Reason};
-use crate::platform::{FileId, OpenFiles, id_of};
+use crate::platform::{FileId, OpenFiles, id_of, on_disk};
 use crate::store::{Action, Status, Store, What};
 use crate::trash::{Trash, TrashError};
 
@@ -161,7 +161,7 @@ fn shared<'p>(paths: impl IntoIterator<Item = &'p PathBuf>, others: &HashSet<Pat
             // With names elsewhere it isn't in the size to begin with.
             if meta.is_file() && *found == meta.nlink() {
                 let bytes = open_quietly(path).and_then(|file| Ok(fiemap::shared_bytes(&file)?));
-                shared += bytes.unwrap_or(meta.blocks() * 512);
+                shared += bytes.unwrap_or(on_disk(meta));
             }
         };
         let meta = fs::symlink_metadata(path);
@@ -177,7 +177,7 @@ fn shared<'p>(paths: impl IntoIterator<Item = &'p PathBuf>, others: &HashSet<Pat
 
 /// Then removing it frees nothing.
 pub(crate) fn shares_all(file: &Path, meta: &Metadata) -> bool {
-    shared([&file.to_owned()], &HashSet::new()) >= meta.blocks() * 512
+    shared([&file.to_owned()], &HashSet::new()) >= on_disk(meta)
 }
 
 /// Without changing when it was last read, where that is allowed.

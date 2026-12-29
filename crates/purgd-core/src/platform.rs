@@ -14,8 +14,8 @@ pub use distro::{Distro, Family};
 pub use home::Home;
 pub use mounts::{Mount, MountKind, Space, current_mounts, parse_mounts, space};
 pub(crate) use mounts::{is_local_disk, mount_holding, other_places, unescape};
+pub(crate) use open_files::{BLOCK, device_number, id_of, on_disk};
 pub use open_files::{FileId, OpenFiles};
-pub(crate) use open_files::{device_number, id_of};
 
 #[derive(Debug)]
 pub enum PlatformError {

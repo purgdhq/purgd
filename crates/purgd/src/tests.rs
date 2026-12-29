@@ -334,6 +334,14 @@ fn yes_never_takes_review_items() {
     assert!(all.has(&["✓  Moved 7 MB, 4 items, to the Trash\n"]).is_done);
     assert!(demo.path("dev/old-app/target/a").exists() && demo.path("Downloads/a.iso").exists());
     assert!(!demo.path(".npm/_cacache").exists());
+    let left = "Nothing was moved.\n\n2 items, 6 MB, need a look first.  purgd explain <item>\n";
+    let shown = demo.plain("clean --yes");
+    assert!(shown.is_done && shown.text == left, "{}", shown.text);
+    assert_eq!(demo.plain("clean --yes -q").text, "Nothing was moved.\n");
+    demo.plain("scan")
+        .has(&["\n\n2 items, 6 MB, need a look first.  purgd explain <item>\n"]);
+    fs::remove_dir_all(demo.path("dev")).unwrap();
+    fs::remove_dir_all(demo.path("Downloads")).unwrap();
     assert_eq!(demo.plain("clean --yes").text, "✓  All tidy.\n");
     assert_eq!(demo.plain("clean --yes -q").text, "");
     assert!(Cli::try_parse_from(["purgd", "clean", "--yes", "--review", "old-app"]).is_err());
@@ -876,8 +884,8 @@ fn every_screen_is_spaced_the_same_and_has_a_hint_only_where_it_helps() {
         ("rules", ""),
         ("explain nothing-like-it", "purgd scan --all"),
         ("clean downloads", ""),
-        ("clean --yes", ""),
-        ("clean", ""),
+        ("clean --yes", "purgd explain <item>"),
+        ("clean", "purgd explain <item>"),
         ("scan", "purgd explain <item>"),
         ("trash", "purgd trash delete"),
         ("history", ""),
@@ -893,8 +901,10 @@ fn every_screen_is_spaced_the_same_and_has_a_hint_only_where_it_helps() {
                 "{text}"
             );
             let last = text.lines().last().unwrap();
+            let mut command = command;
             if words == "clean --yes" && text.contains("✓  Moved ") {
                 assert!(last.ends_with(" to the Trash"), "{text}");
+                command = "";
             }
             let bars = text.lines().filter(|line| line.starts_with('┃')).count();
             match command {

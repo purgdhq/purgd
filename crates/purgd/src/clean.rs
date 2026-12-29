@@ -14,7 +14,7 @@ use crate::explain::comparing;
 use crate::keys::Key;
 use crate::moves::{Moves, State};
 use crate::rules::mistake;
-use crate::scan::{all_tidy, go_on, look, of, unchecked};
+use crate::scan::{advise_look, all_tidy, go_on, look, of, unchecked};
 use crate::screen::{
     FEW, Line, Pick, Screen, Span, Style, bold, column, count, cut, dim, green, label, picking,
     plain, red, shorten, size, turn, yellow,
@@ -400,6 +400,11 @@ impl View<'_> {
         if screen.options.json {
             self.json(0, &[], &self.left, screen);
             return Ok(is_tidy);
+        }
+        if is_tidy && self.report.review.items > 0 {
+            screen.print([bold("Nothing was moved.")]);
+            advise_look(self.report, screen);
+            return Ok(true);
         }
         if is_tidy {
             if !screen.options.quiet {

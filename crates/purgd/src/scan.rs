@@ -200,12 +200,23 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
         let title = format!("Ready to free {}?", size(report.safe.bytes));
         screen.advise(next(title), "purgd clean");
     } else if !review.is_empty() {
-        let title = format!("{} needs a look first.", size(report.review.bytes));
-        screen.advise(look_first(title), "purgd explain <item>");
+        advise_look(&report, screen);
     } else {
         screen.end(all_tidy());
     }
     Ok(true)
+}
+
+/// If only items that need a look are left.
+pub fn advise_look(report: &Report, screen: &mut Screen) {
+    let Sum { bytes, items } = report.review;
+    let need = if items == 1 { "needs" } else { "need" };
+    let title = format!(
+        "{}, {}, {need} a look first.",
+        count(items, "item"),
+        size(bytes)
+    );
+    screen.advise(look_first(title), "purgd explain <item>");
 }
 
 pub fn all_tidy() -> Line {

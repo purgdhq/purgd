@@ -1023,8 +1023,7 @@ fn a_long_delete_list_scrolls_below_its_warning() {
     let (status, left) = session.end();
     assert!(status.success());
     assert!(left[0].starts_with("✓  Deleted ") && left[0].ends_with(", 24 items"));
-    // One line, an empty one and the hint.
-    assert_eq!(left.len(), 4, "{left:#?}");
+    assert_eq!(left.len(), 1, "{left:#?}");
 }
 
 #[test]

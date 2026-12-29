@@ -3,7 +3,7 @@ use purgd_core::store::What;
 use serde_json::json;
 
 use crate::Outcome;
-use crate::screen::{Line, Screen, Span, bold, dim, green, label, next, plain, size, yellow};
+use crate::screen::{Line, Screen, Span, bold, dim, green, label, plain, size, yellow};
 
 const BARS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 const MONTHS: &str = "JanFebMarAprMayJunJulAugSepOctNovDec";
@@ -29,7 +29,7 @@ pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
     let note = vec![dim(note)];
     if runs.is_empty() {
         screen.show(&[vec![head]]);
-        screen.suggest_scan("Nothing was cleaned yet.");
+        screen.end([plain("Nothing was cleaned yet.")]);
         return Ok(true);
     }
     let all = screen.options.verbose;
@@ -48,8 +48,6 @@ pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
         ))]);
     }
     screen.show(&[vec![head], chart(&history, screen), rows, vec![note]]);
-    let text = "Restore what is still in the Trash.";
-    screen.advise(next("Want something back?"), "purgd trash", text);
     Ok(true)
 }
 

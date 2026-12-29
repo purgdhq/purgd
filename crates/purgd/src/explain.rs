@@ -80,24 +80,27 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
     let short = quote(&report.short(at, &screen.home));
     match (group, finding.clean, &entry.tool_command) {
         (Group::Safe | Group::Review | Group::System, Some(Clean::Tool), Some(command)) => {
+            // No Trash and no way back, unlike what purgd does.
+            let title = "Want it gone? Run it yourself.";
             let title = match finding.verdict {
-                Verdict::Review => look_first("Want it gone?"),
-                _ => next("Want it gone?"),
+                Verdict::Review => look_first(title),
+                _ => next(title),
             };
-            screen.advise(title, command, "Run it yourself.");
+            screen.advise(title, command);
         }
         (Group::Safe, Some(_), _) => {
-            let text = "It goes to the Trash, so you can undo it.";
-            let title = next("Want it gone?");
-            screen.advise(title, &format!("purgd clean {short}"), text);
+            screen.advise(next("Want it gone?"), &format!("purgd clean {short}"));
         }
-        (Group::Review, Some(Clean::Trash), _) if item.reviewed => in_plan(screen),
+        (Group::Review, Some(Clean::Trash), _) if item.reviewed => {
+            let text = "It's in your next clean already, unticked until you tick it.";
+            screen.end([plain(text)]);
+        }
         (Group::Review, Some(Clean::Trash), _) => ask(&found, item, &short, screen)?,
         (Group::Review, Some(Clean::NeverWhole), _) => {
-            let title = look_first("purgd never cleans all of it.");
-            screen.advise(title, "purgd rules", "A rule can offer old files in it.");
+            let title = "Never cleaned whole. Want to offer old files?";
+            screen.advise(look_first(title), "purgd rules");
         }
-        _ => screen.suggest_scan("purgd leaves this alone."),
+        _ => screen.end([plain("purgd leaves this alone.")]),
     }
     Ok(true)
 }
@@ -135,8 +138,7 @@ pub fn comparing<T: Send>(
 fn ask(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(), Failure> {
     if !screen.can_ask {
         let clean = format!("purgd clean --review {short}");
-        let text = "It asks before it moves anything.";
-        screen.advise(look_first("Want it gone?"), &clean, text);
+        screen.advise(look_first("Want it gone?"), &clean);
         return Ok(());
     }
     let question = [plain("Add it to your next clean?")];
@@ -152,13 +154,7 @@ fn ask(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(
     }
     found.review(item)?;
     screen.done("Added to your next clean.");
-    in_plan(screen);
     Ok(())
-}
-
-fn in_plan(screen: &mut Screen) {
-    let text = "It's in there, unticked until you tick it.";
-    screen.advise(next("Want to see the plan?"), "purgd clean", text);
 }
 
 fn shared(details: &Details, screen: &Screen) -> Vec<Line> {

@@ -325,32 +325,32 @@ impl Screen {
         iter::once(line).chain(more).collect()
     }
 
-    /// The end of a screen: what to do next, with one command.
-    pub fn hint(&self, title: Span, command: &str, text: &str) -> Vec<Line> {
+    /// The end of a screen where there is a real next step: a few words and one command.
+    pub fn hint(&self, title: Span, command: &str) -> Vec<Line> {
         if self.options.quiet {
             return Vec::new();
         }
         let bar = if self.is_fancy { "┃ " } else { "" };
-        let text = match text.split_once(". ") {
-            Some((first, _)) if !self.is_wide() => format!("{first}."),
-            _ => text.to_owned(),
-        };
         let bar = Span(title.0, bar.to_owned());
-        let mut lines = vec![Vec::new(), vec![bar.clone(), title]];
-        let used = width_of(command) + width_of(&text) + 5;
-        match self.is_terminal && used > self.width {
-            true => lines.extend([vec![bar.clone(), bold(command)], vec![bar, dim(text)]]),
-            false => lines.push(vec![bar, bold(command), plain("   "), dim(text)]),
+        let used = bar.width() + title.width() + 2 + width_of(command);
+        let command = bold(command);
+        // A picture never uses the last column.
+        let lines = match self.is_terminal && used >= self.width {
+            true => vec![vec![bar.clone(), title], vec![bar, command]],
+            false => vec![vec![bar, title, plain("  "), command]],
+        };
+        [vec![Vec::new()], lines].concat()
+    }
+
+    pub fn advise(&mut self, title: Span, command: &str) {
+        self.print_all(self.hint(title, command));
+    }
+
+    /// The end of a screen where nothing is left to do.
+    pub fn end(&mut self, line: impl Into<Line>) {
+        if !self.options.quiet {
+            self.print_all(vec![Vec::new(), line.into()]);
         }
-        lines
-    }
-
-    pub fn advise(&mut self, title: Span, command: &str, text: &str) {
-        self.print_all(self.hint(title, command, text));
-    }
-
-    pub fn suggest_scan(&mut self, title: &str) {
-        self.advise(next(title), "purgd scan", "See what can go.");
     }
 
     pub fn warn(&mut self, text: impl Into<String>) {

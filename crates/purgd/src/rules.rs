@@ -62,18 +62,17 @@ pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
         None => vec![dim(line)],
     });
     let mut parts = vec![vec![head], list, about.collect()];
-    let mut title = "Want to change them?";
     if rules.is_empty() {
         let example = EXAMPLE.lines().enumerate().map(|(i, line)| match i {
             0 => vec![dim(line)],
             _ => vec![plain(format!("  {line}"))],
         });
         parts.insert(2, example.collect());
-        title = "Want to add one?";
     }
     screen.show(&parts);
-    let text = "Look for mistakes after you edit the file.";
-    screen.advise(next(title), "purgd rules check", text);
+    if rules.is_empty() {
+        screen.advise(next("Added one?"), "purgd rules check");
+    }
     Ok(true)
 }
 
@@ -129,6 +128,6 @@ pub fn mistake(screen: &mut Screen, error: &RulesError, title: &str, command: &s
     lines.push(vec![plain(" ".repeat(8)), dim(&error.message)]);
     screen.print_all(lines);
     let title = alarm("Fix that line, or move the file away.");
-    screen.advise(title, command, "Run this again after that.");
+    screen.advise(title, command);
     Ok(false)
 }

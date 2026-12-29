@@ -195,25 +195,22 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     screen.show(&parts);
 
     if engine.rules_error().is_some() {
-        let text = "Nothing can be cleaned until it's fixed.";
-        let title = alarm("Your rules file has a mistake.");
-        screen.advise(title, "purgd rules check", text);
+        let title = alarm("Your rules have a mistake, so purgd can't clean.");
+        screen.advise(title, "purgd rules check");
     } else if !safe.is_empty() {
         let title = format!("Ready to free {}?", size(report.safe.bytes));
-        let text = "See the plan first. Nothing moves until you say yes.";
-        screen.advise(next(title), "purgd clean", text);
+        screen.advise(next(title), "purgd clean");
     } else if !review.is_empty() {
         let title = format!("{} needs a look first.", size(report.review.bytes));
-        let text = "See what it is, then decide.";
-        screen.advise(look_first(title), "purgd explain <item>", text);
+        screen.advise(look_first(title), "purgd explain <item>");
     } else {
-        all_tidy(screen);
+        screen.end(all_tidy());
     }
     Ok(true)
 }
 
-pub fn all_tidy(screen: &mut Screen) {
-    screen.advise(next("All tidy."), "purgd scan", "Check again any time.");
+pub fn all_tidy() -> Line {
+    vec![green("✓  "), bold("All tidy.")]
 }
 
 fn sums(report: &Report, screen: &Screen) -> Vec<Line> {

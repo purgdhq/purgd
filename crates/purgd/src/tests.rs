@@ -180,9 +180,16 @@ fn what_each_command_tells() {
         ("explain old-app -v", &["    4 MB  a "]),
         (
             "explain uv",
-            &["●  Safe", "Not in use now", "purgd clean uv"],
+            &[
+                "●  Safe",
+                "Not in use now",
+                "Want it gone?  purgd clean uv\n",
+            ],
         ),
-        ("explain downloads", &["purgd never cleans all of it."]),
+        (
+            "explain downloads",
+            &["Never cleaned whole. Want to offer old files?  purgd rules\n"],
+        ),
         ("trash", &["The Trash is empty."]),
         ("history", &["Nothing was cleaned yet."]),
         ("clean pip --yes", &["Moved 2 MB, 1 item, "]),
@@ -310,7 +317,9 @@ fn yes_never_takes_review_items() {
     let demo = Demo::new();
     // Not even after the user looked at it.
     demo.show("explain old-app", Some(100), &[YES])
-        .has(&["Added to your next clean.", "Want to see the plan?"]);
+        .has(&["\n✓  Added to your next clean.\n"]);
+    demo.plain("explain old-app")
+        .has(&["\n\nIt's in your next clean already, unticked until you tick it.\n"]);
     demo.refuses(
         "clean old-app --yes",
         &["Not moved", "purgd explain old-app"],
@@ -319,7 +328,8 @@ fn yes_never_takes_review_items() {
     assert!(all.has(&["✓  Moved 7 MB, 4 items, to the Trash\n"]).is_done);
     assert!(demo.path("dev/old-app/target/a").exists() && demo.path("Downloads/a.iso").exists());
     assert!(!demo.path(".npm/_cacache").exists());
-    demo.plain("clean --yes").has(&["All tidy."]);
+    assert_eq!(demo.plain("clean --yes").text, "✓  All tidy.\n");
+    assert_eq!(demo.plain("clean --yes -q").text, "");
     assert!(Cli::try_parse_from(["purgd", "clean", "--yes", "--review", "old-app"]).is_err());
 }
 
@@ -328,7 +338,8 @@ fn what_is_in_use_stays() {
     let demo = Demo::new();
     // purgd's own files are never in the way, so another program opens it.
     let file = File::open(demo.path(".cache/pip/a")).unwrap();
-    demo.plain("explain pip").has(&["Want it gone?"]);
+    demo.plain("explain pip")
+        .has(&["Want it gone?  purgd clean pip\n"]);
     let mut other = Command::new("sleep").arg("60").stdin(file).spawn().unwrap();
     demo.refuses(
         "clean pip --yes",
@@ -431,19 +442,30 @@ fn a_whole_clean() {
     let one = [SPACE, Key::Char('r'), Key::Escape];
     demo.show("trash", Some(100), &one)
         .has(&["[✓]", "Restore 1", "✓  Restored "]);
+    // The keys are named there already.
+    let list = demo.show("trash", Some(100), &[Key::Escape]).text;
+    assert!(
+        list.contains("d delete for good") && !list.contains('┃'),
+        "{list}"
+    );
     demo.plain("trash restore pip")
-        .has(&["✓  Restored 2 MB, 1 item\n", "purgd history"]);
+        .has(&["✓  Restored 2 MB, 1 item\n"]);
     assert!(demo.path(".cache/pip/a").exists());
     // Enter alone keeps them.
     demo.show("trash delete", Some(100), &[YES])
         .has(&["for good? This can't be undone.", "Nothing was deleted."]);
     let shown = demo.show("trash delete", Some(100), &[Key::Left, YES]);
-    shown.has(&["✓  Deleted ", " for good, 2 items\n", "purgd history"]);
+    shown.has(&["✓  Deleted "]);
+    assert!(
+        shown.text.ends_with(" for good, 2 items\n"),
+        "{}",
+        shown.text
+    );
     for item in ["~/.cache/yarn", "~/.cache/thumbnails"] {
         let has_path = shown.text.contains(&format!("  {item}\n"));
         assert_ne!(has_path, demo.path(&item[2..]).exists(), "{}", shown.text);
     }
-    demo.plain("trash").has(&["The Trash is empty."]);
+    assert_eq!(demo.plain("trash").text, "The Trash is empty.\n");
     let history = demo.json("history").0;
     let runs = history["runs"].as_array().unwrap().iter();
     let all: Vec<_> = runs.map(|run| run["what"].as_str().unwrap()).collect();
@@ -455,12 +477,11 @@ fn without_rules_there_is_an_example_that_works() {
     let mut demo = Demo::new();
     demo.engine.now = || panic!("a scan, without any rules");
     let shown = demo.plain("rules");
-    shown.has(&["You have no rules.", "Want to add one?"]);
+    shown.has(&["You have no rules.", "\n\nAdded one?  purgd rules check\n"]);
     let (_, example) = shown.text.split_once("An example for that file\n").unwrap();
     let (example, _) = example.split_once("\n\n").unwrap();
     let demo = Demo::with_rules(example);
-    demo.plain("rules")
-        .has(&["protect   ~/dev/my-app", "Want to change them?"]);
+    demo.plain("rules").has(&["protect   ~/dev/my-app"]);
 }
 
 #[test]
@@ -502,7 +523,8 @@ fn rules() {
         assert!(!is_done && json["next"].as_str().unwrap().starts_with("Fix that line"));
     }
     assert!(demo.path(".npm/_cacache/a").exists());
-    demo.plain("scan").has(&["Your rules file has a mistake"]);
+    demo.plain("scan")
+        .has(&["Your rules have a mistake, so purgd can't clean.  purgd rules check\n"]);
 }
 
 #[test]
@@ -541,10 +563,15 @@ fn hints_have_the_colour_of_what_they_say() {
         obey(&cli.command.unwrap(), &demo.engine, &mut screen).unwrap();
         let text = String::from_utf8(output.0.take()).unwrap();
         let bars = text.lines().filter(|line| line.contains('┃'));
-        let codes: Vec<_> = bars.map(|line| line[..7].to_owned()).collect();
-        assert_eq!(codes.len(), 2, "{text}");
-        assert_eq!(codes[0], codes[1]);
-        codes[0].clone()
+        let bars: Vec<_> = bars.collect();
+        assert_eq!(bars.len(), 1, "{text}");
+        let code = bars[0][..7].to_owned();
+        assert!(
+            bars[0].starts_with(&format!("{code}┃ \x1b[0m{code}")),
+            "{text}"
+        );
+        assert!(bars[0].contains("\x1b[0m  \x1b[1mpurgd "), "{text}");
+        code
     };
     assert_eq!(codes(&demo, "scan"), "\x1b[1;31m");
     let demo = Demo::new();
@@ -781,7 +808,7 @@ fn what_needs_its_own_command_is_never_moved() {
     ] {
         // All lists on a screen have the same columns.
         assert_eq!(place(command), place("~/.npm/_cacache"), "{scan}");
-        let run = format!("\n{command}   Run it yourself.\n");
+        let run = format!("\nWant it gone? Run it yourself.  {command}\n");
         demo.plain(&format!("explain {item}"))
             .has(&["●  System", about, &run]);
         for words in ["clean --yes", "clean --review"] {
@@ -795,7 +822,7 @@ fn what_needs_its_own_command_is_never_moved() {
 }
 
 #[test]
-fn every_screen_is_spaced_the_same_and_ends_with_one_hint() {
+fn every_screen_is_spaced_the_same_and_has_a_hint_only_where_it_helps() {
     let folder = "a-folder-with-a-name-that-is-much-too-long-for-the-column";
     let rules = format!("[[entry]]\npath = '~/{folder}'\nverdict = 'safe'\nname = 'Long'\n");
     let demo = Demo::with_rules(&rules);
@@ -812,9 +839,24 @@ fn every_screen_is_spaced_the_same_and_ends_with_one_hint() {
     }
     let keys = &[Key::Escape];
     demo.show("clean", Some(90), keys).has(&[&*short]);
-    let words = "scan,scan --all,explain pip,explain documents,explain downloads,history,rules,\
-        explain nothing-like-it,clean downloads,clean --yes,clean,trash,history";
-    for words in words.split(',') {
+    let screens = [
+        ("scan", "purgd clean"),
+        ("scan --all", "purgd clean"),
+        ("explain pip", "purgd clean pip"),
+        ("explain old-app", "purgd clean --review old-app"),
+        ("explain documents", ""),
+        ("explain downloads", "purgd rules"),
+        ("history", ""),
+        ("rules", ""),
+        ("explain nothing-like-it", "purgd scan --all"),
+        ("clean downloads", ""),
+        ("clean --yes", ""),
+        ("clean", ""),
+        ("scan", "purgd explain <item>"),
+        ("trash", "purgd trash delete"),
+        ("history", ""),
+    ];
+    for (words, command) in screens {
         for columns in [100, 80, 50] {
             let text = demo.show(words, Some(columns), &[]).text;
             // Without the moving signs before it.
@@ -824,15 +866,22 @@ fn every_screen_is_spaced_the_same_and_ends_with_one_hint() {
                 !text.contains("\n\n\n") && !text.ends_with("\n\n"),
                 "{text}"
             );
+            let last = text.lines().last().unwrap();
             if words == "clean --yes" && text.contains("✓  Moved ") {
-                assert!(text.ends_with(" to the Trash\n"), "{text}");
-                continue;
+                assert!(last.ends_with(" to the Trash"), "{text}");
             }
-            let Some((_, last)) = text.rsplit_once("\n\n") else {
-                panic!("no hint after {words}: {text}")
-            };
-            assert!(last.lines().all(|line| line.starts_with('┃')), "{text}");
-            assert_eq!(text.matches("\n\n┃").count(), 1, "{text}");
+            let bars = text.lines().filter(|line| line.starts_with('┃')).count();
+            match command {
+                "" => assert_eq!(bars, 0, "{words}: {text}"),
+                _ => {
+                    assert_eq!(text.matches("\n\n┃").count(), 1, "{words}: {text}");
+                    assert!(last.starts_with('┃') && last.ends_with(command), "{text}");
+                    // Below only if there is no room beside.
+                    let label = text.lines().rev().nth(1).unwrap();
+                    let is_narrow = width_of(label) + 2 + width_of(command) >= columns;
+                    assert!(bars == 1 || bars == 2 && is_narrow, "{words}: {text}");
+                }
+            }
             let widest = text.lines().map(width_of).max();
             assert!(widest <= Some(columns), "{words} at {columns}: {text}");
             // The column leaves a gap, also after what was too long for it.
@@ -884,7 +933,7 @@ fn hidden_space_is_shown_only_if_it_is_much() {
         "To see more: purgd explain hidden\n",
     ]);
     assert!(!scan.text.contains("Kept free") && !scan.text.contains("Snapshots"));
-    let du = format!("sudo du -xsh {}   It only reads.", locked.display());
+    let du = format!("It only reads.  sudo du -xsh {}\n", locked.display());
     demo.plain("explain hidden").has(&[
         "Used           40.0 TB\n",
         "Not visible    40.0 TB\n",
@@ -910,10 +959,14 @@ fn hidden_space_is_shown_only_if_it_is_much() {
 
     // Little is free, but nothing is hidden.
     fs::remove_dir(&locked).unwrap();
+    demo.plain("explain hidden")
+        .has(&["\n\nThat is all purgd can see.\n"]);
     demo.engine.space = |_| numbers(0, 2 * GB, GB / 100);
     let shown = demo.plain("scan");
     shown.has(&["2.0 GB  Kept free ", "only for root\n"]);
     assert!(!shown.text.contains("Not visible"), "{}", shown.text);
+    demo.plain("explain hidden")
+        .has(&["\n\nEverything adds up.\n"]);
 
     // A folder with this name is still found by its path.
     fs::create_dir(demo.path("hidden")).unwrap();

@@ -9,8 +9,8 @@ use serde_json::json;
 use crate::Outcome;
 use crate::keys::Key;
 use crate::screen::{
-    Line, Pick, Screen, Span, Style, ago, alarm, bold, count, dim, green, label, next, picking,
-    plain, red, shorten, size, turn,
+    Line, Pick, Screen, Span, Style, ago, alarm, bold, count, dim, green, label, picking, plain,
+    red, shorten, size, turn,
 };
 
 #[derive(Subcommand)]
@@ -41,11 +41,7 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
         Ok(places.into_iter().map(|i| &all[i]).collect())
     };
     match command {
-        Some(TrashCommand::Restore { items }) => {
-            let is_fine = act(engine, screen, false, &named(items)?)?;
-            look_back(screen);
-            Ok(is_fine)
-        }
+        Some(TrashCommand::Restore { items }) => act(engine, screen, false, &named(items)?),
         Some(TrashCommand::Delete { items }) => {
             let mut chosen = named(items)?;
             if items.is_empty() {
@@ -63,9 +59,7 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
                 screen.print([dim("Nothing was deleted.")]);
                 return Ok(true);
             }
-            let is_fine = act(engine, screen, true, &chosen)?;
-            look_back(screen);
-            Ok(is_fine)
+            act(engine, screen, true, &chosen)
         }
         None if !screen.options.json && screen.can_ask && !screen.options.quiet => {
             browse(engine, screen, all)
@@ -122,14 +116,6 @@ fn browse(engine: &Engine, screen: &mut Screen, mut all: Vec<Trashed>) -> Outcom
 
 fn empty(screen: &mut Screen) {
     screen.print([plain("The Trash is empty.")]);
-    screen.suggest_scan("Want to free space?");
-}
-
-fn look_back(screen: &mut Screen) {
-    if !screen.options.json {
-        let text = "What was moved, restored and deleted.";
-        screen.advise(next("Want to look back?"), "purgd history", text);
-    }
 }
 
 /// `purgd trash delete` only takes what purgd moved.
@@ -140,7 +126,7 @@ fn hint(all: &[Trashed], screen: &Screen) -> Vec<Line> {
         return Vec::new();
     }
     let title = format!("Free {} for good?", size(bytes.iter().sum()));
-    screen.hint(alarm(title), "purgd trash delete", "This can't be undone.")
+    screen.hint(alarm(title), "purgd trash delete")
 }
 
 fn table(all: &[Trashed], pick: &Pick, screen: &Screen) -> Vec<Line> {
@@ -200,10 +186,7 @@ fn table(all: &[Trashed], pick: &Pick, screen: &Screen) -> Vec<Line> {
         let delete = red(format!("Delete {number} for good…"));
         parts.push(vec![vec![restore, delete]]);
     }
-    let mut lines = screen.lay_out(&parts);
-    if number == 0 {
-        lines.extend(hint(all, screen));
-    }
+    let lines = screen.lay_out(&parts);
     screen.scroll(lines, list, all.len(), &picking(at, all.len()))
 }
 

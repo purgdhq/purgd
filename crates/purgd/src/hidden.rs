@@ -5,7 +5,7 @@ use serde_json::json;
 use crate::Outcome;
 use crate::explain::{fact, head};
 use crate::scan::{SMALL, look};
-use crate::screen::{Line, Screen, count, dim, label, look_first, next, plain, quote, size};
+use crate::screen::{Line, Screen, count, dim, label, next, plain, quote, size};
 use crate::steps::keep;
 
 /// The part of `purgd scan`, if it is worth showing.
@@ -100,19 +100,18 @@ pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
     let folders = folders.filter(|path| quote(path) == **path).take(3);
     let folders: Vec<_> = folders.map(String::as_str).collect();
     if hidden.disks.is_empty() {
-        screen.suggest_scan("purgd can't tell on this filesystem.");
+        screen.end([plain("purgd can't tell on this filesystem.")]);
     } else if !folders.is_empty() {
         let command = format!("sudo du -xsh {}", folders.join(" "));
-        let title = next("Want to see how large they are?");
-        screen.advise(title, &command, "It only reads. Run it yourself.");
+        // People should know that before they run it as root.
+        let title = next("Want to see their sizes? It only reads.");
+        screen.advise(title, &command);
     } else if let Some(snapshots) = hidden.snapshots.first() {
-        let title = next("Want to see the snapshots?");
-        screen.advise(title, &snapshots.command, "Run it yourself.");
+        screen.advise(next("Want to see the snapshots?"), &snapshots.command);
     } else if shown.iter().any(|disk| disk.is_worth_showing()) {
-        let title = look_first("That is all purgd can see.");
-        screen.advise(title, "purgd scan", "See what can go.");
+        screen.end([plain("That is all purgd can see.")]);
     } else {
-        screen.suggest_scan("Everything adds up.");
+        screen.end([plain("Everything adds up.")]);
     }
     Ok(true)
 }

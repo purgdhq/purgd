@@ -490,7 +490,9 @@ impl View<'_> {
             return Ok(is_tidy);
         }
         if is_tidy {
-            all_tidy(screen);
+            if !screen.options.quiet {
+                screen.print(all_tidy());
+            }
             return Ok(true);
         }
         let mut parts = Vec::new();
@@ -524,7 +526,6 @@ impl View<'_> {
             parts.push(vec![vec![dim(format!("{more} more were not moved."))]]);
         }
         screen.print_all(parts.join(&Vec::new()));
-        screen.suggest_scan("Want to clean something else?");
         Ok(false)
     }
 

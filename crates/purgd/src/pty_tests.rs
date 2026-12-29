@@ -365,21 +365,28 @@ fn size(columns: u16, rows: u16) -> Winsize {
     }
 }
 
-/// With more in the plan and in the Trash than most windows have lines.
-fn full_demo() -> Demo {
+/// With more in the plan than most windows have lines.
+fn long_demo() -> Demo {
     let rule = |i| format!("[[entry]]\npath = '~/f{i}'\nverdict = 'safe'\nname = 'Item {i}'\n");
     let demo = Demo::with_rules(&(10..30).map(rule).collect::<String>());
-    let fill = || {
-        for i in 10..30 {
-            let folder = demo.path(&format!("f{i}"));
-            fs::create_dir(&folder).unwrap();
-            fs::write(folder.join("a"), "a").unwrap();
-        }
-    };
-    fill();
-    assert!(demo.plain("clean --yes").is_done);
-    fill();
+    fill(&demo);
     demo
+}
+
+/// With more in the Trash too.
+fn full_demo() -> Demo {
+    let demo = long_demo();
+    assert!(demo.plain("clean --yes").is_done);
+    fill(&demo);
+    demo
+}
+
+fn fill(demo: &Demo) {
+    for i in 10..30 {
+        let folder = demo.path(&format!("f{i}"));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a"), "a").unwrap();
+    }
 }
 
 #[test]
@@ -564,13 +571,16 @@ const STEPS: [&str; 5] = [
 
 #[test]
 fn the_steps_stay_above_the_result() {
-    let mut demo = full_demo();
-    let now = SystemTime::now();
-    // Large enough to be compared.
-    demo.fixture = demo
-        .fixture
-        .file("me/Documents/v.mp4", 2_000_000, now)
-        .file("me/Downloads/v.mp4", 2_000_000, now);
+    // Comparing opens the files, so another purgd would see them as in use.
+    let new_demo = || {
+        let demo = Demo::new();
+        let now = SystemTime::now();
+        // Large enough to be compared.
+        let fixture = demo.fixture;
+        let fixture = fixture.file("me/Documents/v.mp4", 2_000_000, now);
+        let fixture = fixture.file("me/Downloads/v.mp4", 2_000_000, now);
+        Demo { fixture, ..demo }
+    };
     let compared = "✓  Compared every byte";
     let commands = [
         ("scan", None, "Your home folder"),
@@ -578,9 +588,10 @@ fn the_steps_stay_above_the_result() {
         ("explain documents", None, "Documents"),
         ("explain ~/Downloads/v.mp4", Some(compared), "Exact copy"),
     ];
-    let check = |demo: &Demo, columns| {
+    let check = |columns| {
+        let demo = new_demo();
         for (words, more, result) in commands {
-            let mut session = Session::purgd(demo, words, columns, 24);
+            let mut session = Session::purgd(&demo, words, columns, 24);
             if more.is_some() {
                 session.wait_for("Keep it");
                 session.press(ESCAPE);
@@ -605,10 +616,10 @@ fn the_steps_stay_above_the_result() {
             lines_never_move(&session.terminal);
         }
     };
-    let demo = &demo;
     // The plan replaces the whole list, with the steps of both.
     let words = "clean --review ~/Downloads/v.mp4";
-    let mut session = Session::purgd(demo, words, 80, 24);
+    let demo = new_demo();
+    let mut session = Session::purgd(&demo, words, 80, 24);
     session.wait_for("to the Trash?");
     let steps = STEPS
         .into_iter()
@@ -628,7 +639,7 @@ fn the_steps_stay_above_the_result() {
     assert_eq!(session.end().1, ["Nothing was moved."]);
     thread::scope(|scope| {
         for columns in [40, 60, 80, 120] {
-            scope.spawn(move || check(demo, columns));
+            scope.spawn(move || check(columns));
         }
     });
 }
@@ -665,6 +676,176 @@ fn the_steps_go_if_only_the_result_is_wanted() {
     assert!(first("scan", 12).starts_with("✓  Scanned "));
     assert!(first("scan", 23).starts_with("✓  Scanned "));
     assert!(first("scan", 24).starts_with(STEPS[1]));
+}
+
+/// The lines after the command, of what is on the screen.
+fn shown(terminal: &Terminal) -> Vec<String> {
+    let text = terminal.text();
+    let (_, shown) = text.rsplit_once(START).unwrap();
+    shown.lines().map(str::to_owned).collect()
+}
+
+/// In every picture after the question, each row is where it was, and nothing is empty.
+#[track_caller]
+fn rows_stay_from(first: usize, rows: &[String], terminal: &Terminal) {
+    for picture in &terminal.pictures[first..] {
+        let (_, picture) = picture.rsplit_once(START).unwrap();
+        let lines: Vec<_> = picture.lines().collect();
+        for (i, row) in rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.contains("Item"))
+        {
+            let name = |line: &str| line.chars().skip(9).collect::<String>();
+            assert!(name(lines[i]).starts_with(&name(row)[..20]), "{picture}");
+        }
+    }
+}
+
+#[test]
+fn after_a_yes_the_list_stays_and_says_what_happened() {
+    let demo = long_demo();
+    let mut session = Session::purgd(&demo, "clean", 100, 50);
+    session.wait_for("to the Trash?");
+    // The first one stays.
+    session.press(" ");
+    session.wait_for("23 items");
+    // It is no longer what was scanned.
+    fs::rename(demo.path("f15"), demo.path("old")).unwrap();
+    fs::create_dir(demo.path("f15")).unwrap();
+    let before = shown(&session.terminal);
+    let first = session.terminal.pictures.len();
+    session.press("\r");
+    assert!(session.finish().success());
+    rows_stay_from(first, &before, &session.terminal);
+    let after = shown(&session.terminal);
+    let text = after.join("\n");
+    let question = before.iter().position(|line| line.starts_with("?  Move"));
+    let question = question.unwrap();
+    assert!(after[question].starts_with("✓  Moved "), "{text}");
+    assert!(
+        after[question].ends_with(", 22 items, to the Trash"),
+        "{text}"
+    );
+    // Nothing comes after the result.
+    assert_eq!(after.len(), question + 1, "{text}");
+    assert!(
+        !text.contains("[ Move to Trash ]") && !text.contains("toggles"),
+        "{text}"
+    );
+    let signs = |sign: &str| {
+        after
+            .iter()
+            .filter(|line| line[..].starts_with(sign))
+            .count()
+    };
+    let all = (
+        signs("     ✓ "),
+        signs("     ✕ "),
+        signs("    [ ]"),
+        signs("    [✓]"),
+    );
+    assert_eq!(all, (22, 1, 1, 0), "{text}");
+    // Its reason is in its row, and nowhere else.
+    let failed = after.iter().find(|line| line.contains("Item 15")).unwrap();
+    assert!(failed.contains("✕") && !failed.contains("~/f15"), "{text}");
+    assert!(!text.contains("left as is"), "{text}");
+}
+
+#[test]
+fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
+    for words in ["clean", "clean --yes"] {
+        let demo = long_demo();
+        let changed = ["f10", "f13", "f16", "f19", "f22", "f25", "f28"];
+        let mut session = Session::purgd(&demo, words, 100, 24);
+        if words == "clean" {
+            session.wait_for("to the Trash?");
+            for name in changed {
+                fs::rename(demo.path(name), demo.path(&format!("old-{name}"))).unwrap();
+                fs::create_dir(demo.path(name)).unwrap();
+            }
+            session.press("\r");
+        }
+        assert!(session.finish().success());
+        let after = shown(&session.terminal);
+        let text = after.join("\n");
+        let result = after.iter().position(|line| line.starts_with("✓  Moved "));
+        let result = result.unwrap();
+        // The first line is the command.
+        assert!(result <= 23, "{text}");
+        let rows = after.iter().filter(|line| {
+            [" cache", "Thumbnails", "Item "]
+                .iter()
+                .any(|name| line.contains(name))
+        });
+        let rows = rows.count();
+        let hidden = format!("{} more not shown", 24 - rows);
+        assert!(rows < 24 && text.contains(&hidden), "{text}");
+        if words == "clean" {
+            let inside = after[..result].iter().filter(|line| line.contains(" ✕ "));
+            let below = after[result..]
+                .iter()
+                .filter(|line| line.starts_with("✕  "));
+            let (inside, below) = (inside.count(), below.count());
+            assert_eq!(below, (changed.len() - inside).min(3), "{text}");
+            let more = changed.len() - inside - below;
+            let more = (more > 0).then(|| format!("{more} more left as is."));
+            assert!(more.is_none_or(|more| text.contains(&more)), "{text}");
+        }
+        assert!(!text.contains("↑↓"), "{text}");
+    }
+}
+
+#[test]
+fn ctrl_c_halfway_shows_what_moved_and_what_did_not() {
+    let demo = long_demo();
+    let mut session = Session::purgd(&demo, "clean", 100, 50);
+    session.wait_for("to the Trash?");
+    session.press("\r\x03");
+    assert_eq!(session.finish().code(), Some(130));
+    let after = shown(&session.terminal);
+    let text = after.join("\n");
+    assert!(
+        text.contains("!  Stopped. The rest stays where it was."),
+        "{text}"
+    );
+    let mut moved = 0;
+    for i in 10..30 {
+        let row = after
+            .iter()
+            .find(|line| line.contains(&format!("Item {i}")));
+        let is_moved = row.unwrap().starts_with("     ✓ ");
+        assert!(is_moved || row.unwrap().starts_with("    [✓]"), "{text}");
+        assert_eq!(demo.path(&format!("f{i}")).exists(), !is_moved, "{text}");
+        moved += usize::from(is_moved);
+    }
+    assert!(moved < 20, "{text}");
+}
+
+#[test]
+fn low_windows_and_quiet_only_get_the_short_result() {
+    for (words, columns, rows) in [("clean --yes", 100, 23), ("clean --yes -q", 100, 40)] {
+        let (status, left) = Session::purgd(&Demo::new(), words, columns, rows).end();
+        assert!(
+            status.success() && left[0].starts_with("✓  Moved "),
+            "{left:#?}"
+        );
+    }
+    // The question already said what isn't included.
+    let demo = Demo::new();
+    let mut session = Session::purgd(&demo, "clean", 100, 23);
+    session.wait_for("to the Trash?");
+    session.press("\r");
+    let (_, left) = session.end();
+    assert!(
+        left.len() == 1 && left[0].starts_with("✓  Moved "),
+        "{left:#?}"
+    );
+    // Without colours there is no progress, but the list stays.
+    let words = "without colours: clean --yes";
+    let (_, left) = Session::purgd(&Demo::new(), words, 100, 45).end();
+    let moved = left.iter().filter(|line| line.contains(" ✓  ")).count();
+    assert!(left[0].contains("Plan") && moved == 4, "{left:#?}");
 }
 
 /// What goes to stderr doesn't know about the picture.

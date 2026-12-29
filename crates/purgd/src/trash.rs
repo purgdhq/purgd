@@ -9,8 +9,8 @@ use serde_json::json;
 use crate::Outcome;
 use crate::keys::Key;
 use crate::screen::{
-    Line, Pick, Screen, Span, Style, ago, alarm, bold, count, dim, green, label, next, plain, red,
-    shorten, size, turn,
+    Line, Pick, Screen, Span, Style, ago, alarm, bold, count, dim, green, label, next, picking,
+    plain, red, shorten, size, turn,
 };
 
 #[derive(Subcommand)]
@@ -204,7 +204,7 @@ fn table(all: &[Trashed], pick: &Pick, screen: &Screen) -> Vec<Line> {
     if number == 0 {
         lines.extend(hint(all, screen));
     }
-    screen.scroll(lines, list, all.len(), at)
+    screen.scroll(lines, list, all.len(), &picking(at, all.len()))
 }
 
 /// Shows exactly what would be deleted.
@@ -227,7 +227,8 @@ fn confirm(items: &[&Trashed], screen: &mut Screen) -> bool {
         let mut lines = screen.lay_out(&[rows.collect()]);
         lines.push(Vec::new());
         lines.extend(screen.with_buttons(&question, &buttons, pick.button));
-        screen.scroll(lines, 1..1 + items.len(), items.len(), pick.at.unwrap_or(0))
+        let view = picking(pick.at.unwrap_or(0), items.len());
+        screen.scroll(lines, 1..1 + items.len(), items.len(), &view)
     };
     let press = |pick: &mut Pick, key| {
         if key != Key::Char(' ') {

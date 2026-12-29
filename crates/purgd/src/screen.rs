@@ -214,6 +214,12 @@ impl Screen {
         }
     }
 
+    /// The last picture, which stays.
+    pub fn record(&mut self, lines: &[Line]) {
+        self.draw(lines);
+        self.keep_picture();
+    }
+
     pub fn print(&mut self, line: impl Into<Line>) {
         self.print_all(vec![line.into()]);
     }
@@ -258,6 +264,11 @@ impl Screen {
         self.height >= 24
     }
 
+    /// If not, only the result stays on the screen, without what led to it.
+    pub fn has_room_for_more(&self) -> bool {
+        self.is_terminal && self.is_tall() && !self.options.quiet && !self.options.json
+    }
+
     pub fn is_piped(&self) -> bool {
         !self.is_terminal
     }
@@ -268,6 +279,14 @@ impl Screen {
             true => NAME,
             false => NAME.min(self.inner().saturating_sub(others)),
         }
+    }
+
+    /// Beside something that is `used` wide. Nothing if none of them fits.
+    pub fn first_that_fits(&self, lines: &[Line], used: usize) -> Line {
+        // A picture never uses the last column.
+        let room = self.width.saturating_sub(used + 1);
+        let fits = |line: &&Line| line.iter().map(Span::width).sum::<usize>() <= room;
+        lines.iter().find(fits).cloned().unwrap_or_default()
     }
 
     /// Goes below the line if there is no room.
@@ -376,12 +395,11 @@ impl Screen {
     pub fn lay_out(&self, parts: &[Vec<Line>]) -> Vec<Line> {
         let start = if self.is_fancy { "  " } else { "" };
         let mut parts = parts.to_vec();
+        let widest = column(&parts);
         let spans = parts.iter_mut().flatten().flatten();
-        let mut tabs: Vec<_> = spans.filter(|span| span.1.ends_with('\t')).collect();
-        let widest = tabs.iter().map(|span| span.width()).max().unwrap_or(0) + 2;
-        for span in &mut tabs {
+        for span in spans.filter(|span| span.1.ends_with('\t')) {
             span.1.pop();
-            **span = span.clone().left(widest);
+            *span = span.clone().left(widest);
         }
         let lines = parts
             .iter()
@@ -476,14 +494,15 @@ impl Screen {
         lines
     }
 
-    /// Leaves out the entries of a list that don't fit, but not the one `at` which the user is.
-    /// They are left out after the layout, so that nothing jumps while scrolling.
+    /// Leaves out the entries of a list that don't fit. `view` gets how many do, and returns the
+    /// first of them and what to say below. They are left out after the layout, so that nothing
+    /// jumps while scrolling.
     pub fn scroll(
         &self,
         mut lines: Vec<Line>,
         list: Range<usize>,
         length: usize,
-        at: usize,
+        view: &dyn Fn(usize) -> (usize, String),
     ) -> Vec<Line> {
         let tall = (list.len() / length.max(1)).max(1);
         let height = self.height.saturating_sub(1);
@@ -492,11 +511,10 @@ impl Screen {
         }
         let others = lines.len() - list.len() + 1;
         let room = (height.saturating_sub(others) / tall).clamp(1, length.max(1));
-        let start = at.saturating_sub(room / 2).min(length.saturating_sub(room));
+        let (start, text) = view(room);
         let rest = lines.split_off(list.end);
         lines.truncate(list.start + (start + room) * tall);
         lines.drain(list.start..list.start + start * tall);
-        let text = format!("{room} of {length}, ↑↓ for more");
         lines.push(vec![plain(" ".repeat(18)), dim(text)]);
         lines.extend(rest);
         lines
@@ -613,6 +631,26 @@ impl Drop for Screen {
     }
 }
 
+/// The first of the `room` entries around the one `at` which the user is.
+pub fn around(at: usize, length: usize, room: usize) -> usize {
+    at.saturating_sub(room / 2).min(length.saturating_sub(room))
+}
+
+/// For `Screen::scroll`, while the user picks.
+pub fn picking(at: usize, length: usize) -> impl Fn(usize) -> (usize, String) {
+    move |room| {
+        let text = format!("{room} of {length}, ↑↓ for more");
+        (around(at, length, room), text)
+    }
+}
+
+/// How wide `lay_out` makes the column of `Span::tab`.
+pub fn column(parts: &[Vec<Line>]) -> usize {
+    let spans = parts.iter().flatten().flatten();
+    let tabs = spans.filter(|span| span.1.ends_with('\t'));
+    tabs.map(Span::width).max().unwrap_or(0) + 2
+}
+
 /// Returns whether one was pressed.
 pub fn turn(at: &mut usize, buttons: usize, key: Key) -> bool {
     match key {
@@ -661,6 +699,17 @@ fn printable(text: &str) -> String {
 pub fn is_code(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// At the end, for sentences.
+pub fn cut(text: &str, width: usize) -> String {
+    let text = printable(text);
+    if width_of(&text) <= width {
+        return text;
+    }
+    let dots = if width > 0 { "…" } else { "" };
+    let start = take(text.chars(), width.saturating_sub(1));
+    start.trim_end().to_owned() + dots
 }
 
 /// In the middle, as the end of a path says the most.

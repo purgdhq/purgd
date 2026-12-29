@@ -57,12 +57,9 @@ impl Step {
             State::Now => (sign.clone(), plain(self.name)),
             State::Later => (dim("·"), dim(self.name)),
         };
-        // A picture never uses the last column.
-        let room = screen.width.saturating_sub(3 + NAME + 1);
-        let fits = |line: &&Line| line.iter().map(Span::width).sum::<usize>() <= room;
-        let detail = self.details.iter().find(fits).cloned();
+        let detail = screen.first_that_fits(&self.details, 3 + NAME);
         let start = vec![sign.left(3), name.left(NAME)];
-        [start, detail.unwrap_or_default()].concat()
+        [start, detail].concat()
     }
 }
 
@@ -96,8 +93,7 @@ impl Steps {
 /// Makes the steps stay above the result. Returns whether they do: not if only the result is
 /// wanted, and not in a low window, which needs its lines for the result.
 pub fn keep(screen: &mut Screen) -> bool {
-    let options = &screen.options;
-    let is_kept = screen.is_fancy && screen.is_tall() && !options.quiet && !options.json;
+    let is_kept = screen.is_fancy && screen.has_room_for_more();
     if is_kept {
         screen.keep_picture();
     }

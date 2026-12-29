@@ -316,12 +316,7 @@ fn yes_never_takes_review_items() {
         &["Not moved", "purgd explain old-app"],
     );
     let all = demo.plain("clean --yes");
-    assert!(
-        all.has(&[
-            "✓  Moved 7 MB, 4 items, to the Trash\n\nChanged your mind?\npurgd trash   Bring anything back.\n"
-        ])
-        .is_done
-    );
+    assert!(all.has(&["✓  Moved 7 MB, 4 items, to the Trash\n"]).is_done);
     assert!(demo.path("dev/old-app/target/a").exists() && demo.path("Downloads/a.iso").exists());
     assert!(!demo.path(".npm/_cacache").exists());
     demo.plain("clean --yes").has(&["All tidy."]);
@@ -415,7 +410,6 @@ fn a_whole_clean() {
         "[ ]     4 MB  Rust build output",
         "Move 3 items, 4 MB, to",
         "✓  Moved 4 MB, 3 items, to the Trash",
-        "┃ Changed your mind?\n┃ purgd trash   Bring anything back.\n",
     ]);
     assert!(demo.path(".npm/_cacache/a").exists() && demo.path("dev/old-app/target/a").exists());
     assert!(!demo.path(".cache/pip").exists() && !demo.path(".cache/yarn").exists());
@@ -820,6 +814,10 @@ fn every_screen_is_spaced_the_same_and_ends_with_one_hint() {
                 !text.contains("\n\n\n") && !text.ends_with("\n\n"),
                 "{text}"
             );
+            if words == "clean --yes" && text.contains("✓  Moved ") {
+                assert!(text.ends_with(" to the Trash\n"), "{text}");
+                continue;
+            }
             let Some((_, last)) = text.rsplit_once("\n\n") else {
                 panic!("no hint after {words}: {text}")
             };
@@ -1101,7 +1099,7 @@ fn every_result_and_error_starts_at_the_very_left() {
     check(&demo, "scan", &[], "✕  Stopped. Nothing was changed.\n");
     demo.engine.stop.store(false, Ordering::Relaxed);
     let moved = demo.show("clean --yes", Some(100), &[]).text;
-    assert!(moved.contains("\r✓  Moved "), "{moved}");
+    assert!(moved.contains("\n✓  Moved "), "{moved}");
     check(&demo, "trash delete", &[Key::Escape], "?  Delete ");
     let broken = Demo::with_rules("broken");
     for words in ["rules", "rules check", "clean"] {

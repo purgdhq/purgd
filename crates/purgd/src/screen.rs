@@ -19,7 +19,7 @@ const WIDEST: usize = 100;
 pub const NAME: usize = 36;
 /// The most that failed or was left out that is worth a line of its own.
 pub const FEW: usize = 3;
-const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
+pub const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
 
 #[derive(Clone)]
 pub struct Span(pub Style, pub String);

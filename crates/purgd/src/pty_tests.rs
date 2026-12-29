@@ -6,6 +6,7 @@ use std::io::{Read, Write, stdin};
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, exit};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -15,12 +16,14 @@ use clap::Parser;
 use purgd_core::engine::Failure;
 use purgd_fixtures::Fixture;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
+use rustix::io::{Errno, ioctl_fionread};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::stdio::dup2_stdin;
 use rustix::termios::{LocalModes, Termios, Winsize, tcgetattr, tcsetwinsize};
 
-use crate::screen::{Screen, Style, plain};
+use crate::screen::{SPINNER, Screen, Style, plain};
 use crate::tests::Demo;
 use crate::{Cli, finish, obey};
 
@@ -79,12 +82,13 @@ fn inside() {
                 thread::sleep(Duration::from_millis(1));
                 at_once()
             };
-            let start = Instant::now();
-            for _ in 0..40 {
+            let times = (0..40).map(|_| {
+                let start = Instant::now();
                 screen.working(&stop, "Short", short).unwrap();
-            }
-            // Waiting for the next turn of the spinner would take more than 3 seconds.
-            start.elapsed() < Duration::from_millis(1500)
+                start.elapsed()
+            });
+            // On a busy computer some take long, but not all of them wait for the spinner.
+            times.min() < Some(Duration::from_millis(40))
         }
         _ => {
             let without = words.strip_prefix("without colours: ");
@@ -142,6 +146,10 @@ struct Terminal {
     has_cursor: bool,
     is_wrapping: bool,
     unread: Vec<u8>,
+    /// Not in the middle of a picture. The bytes of one can come in several parts.
+    is_whole: bool,
+    /// How many of our own marks came back, see `Session::read_all`.
+    marks: usize,
     /// What was on the screen each time before a picture was replaced, and after lines went away.
     pictures: Vec<String>,
 }
@@ -192,6 +200,7 @@ impl Terminal {
             }
         }
         self.rows.resize(self.rows.len().max(*y + 1), Vec::new());
+        self.is_whole = self.is_wrapping;
         true
     }
 
@@ -212,9 +221,15 @@ impl Terminal {
             ("?7", 'h' | 'l') => self.is_wrapping = end == 'h',
             ("", 'K') => self.rows[*y].truncate(*x),
             (_, 'm') => {}
+            ("0", 'n') => {
+                self.marks += 1;
+                return true;
+            }
             (_, 'a'..='z' | 'A'..='Z') => panic!("unknown code: {code}{end}"),
             _ => return false,
         }
+        // A picture doesn't wrap, and this is its last code.
+        self.is_whole = self.is_wrapping || matches!(end, 'J' | 'h' | 'l');
         true
     }
 
@@ -257,6 +272,8 @@ impl Session {
                 has_cursor: true,
                 is_wrapping: true,
                 unread: Vec::new(),
+                is_whole: true,
+                marks: 0,
                 pictures: Vec::new(),
             },
         }
@@ -284,19 +301,74 @@ impl Session {
 
     #[track_caller]
     fn wait_for(&mut self, text: &str) {
-        self.wait_until(text, |shown| shown.contains(text));
+        self.wait_until(text, |terminal| terminal.text().contains(text));
     }
 
+    /// Ends with a whole picture.
     #[track_caller]
-    fn wait_until(&mut self, what: &str, is_there: impl Fn(&str) -> bool) {
+    fn wait_until(&mut self, what: &str, is_there: impl Fn(&Terminal) -> bool) {
         let start = Instant::now();
-        while !is_there(&self.terminal.text()) {
+        while !(self.terminal.is_whole && is_there(&self.terminal)) {
             self.read(Duration::from_millis(100));
             let is_late = start.elapsed() > Duration::from_secs(30);
             assert!(!is_late, "no {what:?} in:\n{}", self.terminal.text());
         }
-        // The rest of the picture.
-        while self.read(Duration::from_millis(30)) {}
+    }
+
+    /// `pictures` has at least one more for each time that something was drawn.
+    #[track_caller]
+    fn wait_for_pictures(&mut self, more: usize) {
+        let all = self.terminal.pictures.len() + more;
+        self.wait_until("more", |terminal| terminal.pictures.len() >= all);
+    }
+
+    /// Everything that was written until now. What comes back last is a mark of our own.
+    #[track_caller]
+    fn read_all(&mut self) {
+        let marks = self.terminal.marks + 1;
+        self.theirs.write_all(b"\x1b[0n").unwrap();
+        while self.terminal.marks < marks {
+            assert!(self.read(Duration::from_secs(30)));
+        }
+    }
+
+    /// Lets one item move, or returns false if nothing will. After this, wait for a picture that
+    /// says so before the next one.
+    #[track_caller]
+    fn let_go(&mut self, gate: &Gate) -> bool {
+        let Some(mut file) = self.waiting(gate) else {
+            return false;
+        };
+        file.write_all(gate.rules.as_bytes()).unwrap();
+        true
+    }
+
+    #[track_caller]
+    fn let_all_go(&mut self, gate: &Gate) {
+        let mut file = self.waiting(gate).unwrap();
+        // It already reads the pipe, so only those after it get the normal file.
+        let normal = gate.path.with_extension("normal");
+        fs::write(&normal, &gate.rules).unwrap();
+        fs::rename(normal, &gate.path).unwrap();
+        file.write_all(gate.rules.as_bytes()).unwrap();
+    }
+
+    /// Waits until purgd reads the pipe of the `gate`. Returns nothing if it ended.
+    #[track_caller]
+    fn waiting(&mut self, gate: &Gate) -> Option<File> {
+        let start = Instant::now();
+        loop {
+            match open(&gate.path, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()) {
+                Ok(file) => return Some(file.into()),
+                Err(error) => assert_eq!(error, Errno::NXIO),
+            }
+            if self.child.try_wait().unwrap().is_some() {
+                return None;
+            }
+            self.read(Duration::from_millis(5));
+            let is_late = start.elapsed() > Duration::from_secs(30);
+            assert!(!is_late, "nothing waits:\n{}", self.terminal.text());
+        }
     }
 
     fn press(&mut self, keys: &str) {
@@ -307,17 +379,19 @@ impl Session {
         kill_process(Pid::from_child(&self.child), signal).unwrap();
     }
 
+    /// After this, at most one picture for the old size is still to come.
     fn resize(&mut self, columns: u16, rows: u16) {
-        while self.read(Duration::from_millis(30)) {}
+        self.read_all();
         tcsetwinsize(&self.ours, size(columns, rows)).unwrap();
         self.terminal.size = (columns.into(), rows.into());
         // Only sent by itself to who the terminal belongs to.
         self.send(Signal::WINCH);
+        self.read_all();
     }
 
     #[track_caller]
     fn is_as_before(&mut self) {
-        while self.read(Duration::from_millis(30)) {}
+        self.read_all();
         let now = tcgetattr(&self.theirs).unwrap();
         let all = |modes: &Termios| {
             let codes = (modes.control_modes, modes.local_modes);
@@ -356,6 +430,14 @@ impl Session {
     }
 }
 
+/// After a failed test, purgd would wait at its gate forever.
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 fn size(columns: u16, rows: u16) -> Winsize {
     Winsize {
         ws_col: columns,
@@ -367,10 +449,37 @@ fn size(columns: u16, rows: u16) -> Winsize {
 
 /// With more in the plan than most windows have lines.
 fn long_demo() -> Demo {
-    let rule = |i| format!("[[entry]]\npath = '~/f{i}'\nverdict = 'safe'\nname = 'Item {i}'\n");
-    let demo = Demo::with_rules(&(10..30).map(rule).collect::<String>());
+    let demo = Demo::with_rules(&long_rules());
     fill(&demo);
     demo
+}
+
+/// How far the moves of `long_demo` are. The heading has "24 of 24 ticked" in it.
+fn progress(done: usize) -> String {
+    format!("  {done} of 24")
+}
+
+fn long_rules() -> String {
+    let rule = |i| format!("[[entry]]\npath = '~/f{i}'\nverdict = 'safe'\nname = 'Item {i}'\n");
+    (10..30).map(rule).collect()
+}
+
+/// purgd reads the rules again right before each move. From a pipe it only gets them when the test
+/// wants, so the test decides when the next one moves, however fast the computer is.
+struct Gate {
+    path: PathBuf,
+    rules: String,
+}
+
+impl Gate {
+    fn new(demo: &Demo, rules: String) -> Self {
+        let path = demo.path(".config/purgd/rules.toml");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let pipe = path.with_extension("pipe");
+        mkfifoat(CWD, &pipe, Mode::RUSR | Mode::WUSR).unwrap();
+        fs::rename(pipe, &path).unwrap();
+        Self { path, rules }
+    }
 }
 
 /// With more in the Trash too.
@@ -471,10 +580,17 @@ fn a_picture_is_replaced_and_never_wiped() {
     session.wait_for("Restore 1");
     never_empty(&session.terminal);
     // A key that changes nothing draws nothing.
-    let drawn = session.terminal.pictures.len();
-    session.press("x");
-    while session.read(Duration::from_millis(200)) {}
-    assert_eq!(session.terminal.pictures.len(), drawn);
+    let mut drawn_by = |keys: &str, is_ticked: bool| {
+        let before = session.terminal.pictures.len();
+        session.press(keys);
+        session.wait_until(keys, |terminal| {
+            terminal.text().contains("Restore 1") == is_ticked
+        });
+        session.terminal.pictures.len() - before
+    };
+    let once = drawn_by(" ", false);
+    drawn_by(" ", true);
+    assert_eq!(drawn_by("x ", false), once);
     session.press(ESCAPE);
     assert!(session.end().1.is_empty());
 }
@@ -505,12 +621,8 @@ fn a_kept_picture_stays() {
         session.wait_for("Slow");
         for columns in [50, 90] {
             session.resize(columns, 24);
-            // The spinner never rests, so a few turns have to do.
-            let drawn = session.terminal.pictures.len();
-            while session.terminal.pictures.len() < drawn + 6 {
-                assert!(session.read(Duration::from_secs(30)));
-            }
-            while session.read(Duration::from_millis(30)) {}
+            // Two lines and the picture itself, twice, as the first can be for the old size.
+            session.wait_for_pictures(6);
             let text = session.terminal.text();
             let (_, shown) = text.split_once(START).unwrap();
             let lines: Vec<_> = shown.trim().lines().collect();
@@ -540,7 +652,10 @@ fn a_signal_between_two_pictures_removes_the_first() {
     assert!(modes.contains(LocalModes::ISIG) && !modes.contains(LocalModes::ECHO));
     // Echoed, it would move the picture.
     session.press("\r");
-    while session.read(Duration::from_millis(100)) {}
+    while ioctl_fionread(&session.theirs).unwrap() == 0 {
+        thread::sleep(Duration::from_millis(5));
+    }
+    session.read_all();
     assert!(session.terminal.text().ends_with("✓  Shown\n"));
     session.send(Signal::INT);
     let (status, left) = session.end();
@@ -569,18 +684,19 @@ const STEPS: [&str; 5] = [
     "✓  Explained what was found",
 ];
 
+/// With two equal files, large enough to be compared. Comparing opens them, so another purgd would
+/// see them as in use.
+fn copy_demo() -> Demo {
+    let demo = Demo::new();
+    let now = SystemTime::now();
+    let fixture = demo.fixture;
+    let fixture = fixture.file("me/Documents/v.mp4", 2_000_000, now);
+    let fixture = fixture.file("me/Downloads/v.mp4", 2_000_000, now);
+    Demo { fixture, ..demo }
+}
+
 #[test]
 fn the_steps_stay_above_the_result() {
-    // Comparing opens the files, so another purgd would see them as in use.
-    let new_demo = || {
-        let demo = Demo::new();
-        let now = SystemTime::now();
-        // Large enough to be compared.
-        let fixture = demo.fixture;
-        let fixture = fixture.file("me/Documents/v.mp4", 2_000_000, now);
-        let fixture = fixture.file("me/Downloads/v.mp4", 2_000_000, now);
-        Demo { fixture, ..demo }
-    };
     let compared = "✓  Compared every byte";
     let commands = [
         ("scan", None, "Your home folder"),
@@ -589,7 +705,7 @@ fn the_steps_stay_above_the_result() {
         ("explain ~/Downloads/v.mp4", Some(compared), "Exact copy"),
     ];
     let check = |columns| {
-        let demo = new_demo();
+        let demo = copy_demo();
         for (words, more, result) in commands {
             let mut session = Session::purgd(&demo, words, columns, 24);
             if more.is_some() {
@@ -618,7 +734,7 @@ fn the_steps_stay_above_the_result() {
     };
     // The plan replaces the whole list, with the steps of both.
     let words = "clean --review ~/Downloads/v.mp4";
-    let demo = new_demo();
+    let demo = copy_demo();
     let mut session = Session::purgd(&demo, words, 80, 24);
     session.wait_for("to the Trash?");
     let steps = STEPS
@@ -680,7 +796,10 @@ fn the_steps_go_if_only_the_result_is_wanted() {
 
 /// The lines after the command, of what is on the screen.
 fn shown(terminal: &Terminal) -> Vec<String> {
-    let text = terminal.text();
+    shown_in(&terminal.text())
+}
+
+fn shown_in(text: &str) -> Vec<String> {
     let (_, shown) = text.rsplit_once(START).unwrap();
     shown.lines().map(str::to_owned).collect()
 }
@@ -754,19 +873,42 @@ fn after_a_yes_the_list_stays_and_says_what_happened() {
 
 #[test]
 fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
-    for words in ["clean", "clean --yes"] {
+    let check = |words: &str| {
         let demo = long_demo();
+        let is_asked = words == "clean";
+        let new_gate = || Gate::new(&demo, long_rules());
+        // Without a question, purgd has to wait from the start, where it reads the rules too.
+        let mut gate = (!is_asked).then(new_gate);
         let changed = ["f10", "f13", "f16", "f19", "f22", "f25", "f28"];
         let mut session = Session::purgd(&demo, words, 100, 24);
-        if words == "clean" {
+        if is_asked {
             session.wait_for("to the Trash?");
             for name in changed {
                 fs::rename(demo.path(name), demo.path(&format!("old-{name}"))).unwrap();
                 fs::create_dir(demo.path(name)).unwrap();
             }
+            gate = Some(new_gate());
             session.press("\r");
+        } else {
+            session.let_go(gate.as_ref().unwrap());
+        }
+        let gate = gate.unwrap();
+        // The next one is always there. It moves in the order of the list, so that only goes down.
+        let mut tops = Vec::new();
+        for done in 0..24 {
+            session.wait_for(&progress(done));
+            let text = session.terminal.text();
+            let next = format!("Item {}", done + 6);
+            assert!(done < 4 || text.contains(&next), "no {next}: {text}");
+            tops.extend(top(&text));
+            session.let_go(&gate);
         }
         assert!(session.finish().success());
+        tops.dedup();
+        assert!(
+            tops.len() > 3 && tops.is_sorted_by(|a, b| a < b),
+            "{tops:?}"
+        );
         let after = shown(&session.terminal);
         let text = after.join("\n");
         let result = after.iter().position(|line| line.starts_with("✓  Moved "));
@@ -781,7 +923,7 @@ fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
         let rows = rows.count();
         let hidden = format!("{} more not shown", 24 - rows);
         assert!(rows < 24 && text.contains(&hidden), "{text}");
-        if words == "clean" {
+        if is_asked {
             let inside = after[..result].iter().filter(|line| line.contains(" ✕ "));
             let below = after[result..]
                 .iter()
@@ -793,16 +935,12 @@ fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
             assert!(more.is_none_or(|more| text.contains(&more)), "{text}");
         }
         assert!(!text.contains("↑↓"), "{text}");
-        // It moves in the order of the list, from 10 to 29, so the list only goes down.
-        let pictures = session.terminal.pictures.iter();
-        let pictures = pictures.filter(|picture| picture.contains("Moving to the Trash"));
-        let mut tops: Vec<_> = pictures.filter_map(|picture| top(picture)).collect();
-        tops.dedup();
-        assert!(
-            tops.len() > 3 && tops.is_sorted_by(|a, b| a < b),
-            "{tops:?}"
-        );
-    }
+    };
+    thread::scope(|scope| {
+        for words in ["clean", "clean --yes"] {
+            scope.spawn(move || check(words));
+        }
+    });
 }
 
 /// The first `Item` in a picture.
@@ -811,32 +949,22 @@ fn top(picture: &str) -> Option<u32> {
     name[..2].parse().ok()
 }
 
-/// Two large files that take long to compare, right before the first one moves.
-fn slow_demo() -> Demo {
-    let demo = Demo::new();
-    let now = SystemTime::now();
-    let fixture = demo.fixture;
-    let fixture = fixture.file("me/Documents/v.mp4", 2_000_000, now);
-    let fixture = fixture.file("me/Downloads/v.mp4", 2_000_000, now);
-    let demo = Demo { fixture, ..demo };
-    for folder in ["Documents", "Downloads"] {
-        let path = demo.path(folder).join("v.mp4");
-        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
-        file.set_len(400_000_000).unwrap();
-        file.set_modified(now).unwrap();
-    }
-    demo
-}
-
 #[test]
 fn ctrl_c_before_the_first_one_moved_changes_nothing() {
-    let demo = slow_demo();
+    let demo = copy_demo();
     let words = "clean --review ~/Downloads/v.mp4";
     let mut session = Session::purgd(&demo, words, 100, 40);
     session.wait_for("to the Trash?");
-    session.press("\r");
-    session.wait_for("0 of 1");
-    session.press(CTRL_C);
+    let gate = Gate::new(&demo, String::new());
+    // Together, so that Ctrl+C is there when purgd looks at the keys after the first picture.
+    session.press(&format!("\r{CTRL_C}"));
+    let second = format!("{}  Moving to the Trash", SPINNER[1]);
+    session.wait_until(&second, |terminal| {
+        let mut pictures = terminal.pictures.iter();
+        pictures.any(|picture| picture.contains(&second))
+    });
+    assert!(session.terminal.text().contains("0 of 1"));
+    session.let_go(&gate);
     let (status, left) = session.end();
     assert_eq!(status.code(), Some(130));
     let text = left.join("\n");
@@ -856,14 +984,13 @@ fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
         let demo = long_demo();
         let mut session = Session::purgd(&demo, "clean", 100, 50);
         session.wait_for("to the Trash?");
+        let gate = Gate::new(&demo, long_rules());
         session.press("\r");
-        session.wait_for("1 of 24");
-        let before = shown(&session.terminal).len();
-        session.resize(columns, rows);
+        session.wait_for(&progress(0));
+        session.let_go(&gate);
+        session.wait_for(&progress(1));
         let first = session.terminal.pictures.len();
-        assert!(session.finish().success());
-        // What was above the smaller window is out of reach, for every program.
-        let out_of_reach = before - (usize::from(rows) - 1);
+        session.resize(columns, rows);
         let split = |lines: Vec<String>| {
             let plan = lines.iter().rposition(|line| line.starts_with("   Plan"));
             let below = lines[plan.unwrap()..].to_vec();
@@ -873,12 +1000,16 @@ fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
             let mut widths = lines.iter().map(|line| line.chars().count());
             lines.len() < rows.into() && widths.all(|width| width <= columns.into())
         };
-        let during = &session.terminal.pictures[first..];
-        assert!(
-            during
-                .iter()
-                .any(|text| text.contains("Moving to the Trash"))
-        );
+        let is_new = |text: &str| fits(&split(shown_in(text)).1);
+        session.wait_until("a picture that fits", |terminal| is_new(&terminal.text()));
+        assert!(session.terminal.text().contains(&progress(1)));
+        session.let_all_go(&gate);
+        assert!(session.finish().success());
+        // What was above the smaller window before that is out of reach, for every program.
+        let pictures = &session.terminal.pictures[first..];
+        let old = pictures.iter().take_while(|text| !is_new(text)).last();
+        let before = shown_in(old.unwrap()).len();
+        let out_of_reach = before - (usize::from(rows) - 1);
 
         let left = shown(&session.terminal);
         let text = left.join("\n");
@@ -905,7 +1036,22 @@ fn ctrl_c_halfway_shows_what_moved_and_what_did_not() {
     let demo = long_demo();
     let mut session = Session::purgd(&demo, "clean", 100, 50);
     session.wait_for("to the Trash?");
-    session.press("\r\x03");
+    let gate = Gate::new(&demo, long_rules());
+    session.press("\r");
+    let mut done = 0;
+    session.wait_for(&progress(0));
+    while session.let_go(&gate) {
+        done += 1;
+        let progress = progress(done);
+        session.wait_until(&progress, |terminal| {
+            let text = terminal.text();
+            text.contains(&progress) || text.contains("Stopped.")
+        });
+        // The first items are others.
+        if done == 6 {
+            session.press(CTRL_C);
+        }
+    }
     assert_eq!(session.finish().code(), Some(130));
     let after = shown(&session.terminal);
     let text = after.join("\n");
@@ -923,7 +1069,8 @@ fn ctrl_c_halfway_shows_what_moved_and_what_did_not() {
         assert_eq!(demo.path(&format!("f{i}")).exists(), !is_moved, "{text}");
         moved += usize::from(is_moved);
     }
-    assert!(moved < 20, "{text}");
+    // None after the last one that was let go.
+    assert!(moved == done - 4 && moved < 20, "{moved} of {done}: {text}");
 }
 
 #[test]
@@ -1014,7 +1161,7 @@ fn a_long_delete_list_scrolls_below_its_warning() {
     session.wait_for("Keep them");
     for _ in 0..23 {
         session.press("\x1b[B");
-        while session.read(Duration::from_millis(30)) {}
+        session.wait_for_pictures(1);
         let text = session.terminal.text();
         let has_all = ["24 items", "This can't be undone.", "[ Keep them ]", "›"];
         assert!(has_all.iter().all(|part| text.contains(part)), "{text}");
@@ -1039,15 +1186,14 @@ fn a_window_that_gets_narrower_leaves_nothing_behind() {
         for columns in [70, 50, 90] {
             session.resize(columns, 30);
             // The picture from before has the same words, so they don't say that it was replaced.
-            let is_drawn = |text: &str| {
+            let is_drawn = |terminal: &Terminal| {
+                let text = terminal.text();
                 let lines = text.lines().skip_while(|line| *line != START);
                 let widest = lines.map(|line| line.chars().count()).max();
                 text.matches(ready).count() == 1 && widest < Some(columns.into())
             };
             let what = format!("{words}, once and {columns} wide");
             session.wait_until(&what, is_drawn);
-            let text = session.terminal.text();
-            assert!(is_drawn(&text), "{what}: {text}");
         }
         session.press(CTRL_C);
         let (status, left) = session.end();

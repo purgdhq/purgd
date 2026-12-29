@@ -26,6 +26,7 @@ Everything found in Downloads needs a look first.
 - purgd says so if a download is open in a program or mounted as a disk, instead of knowing nothing about it.
 - Moved conda, mamba and PyTorch folders always need a look, as other files can be in them.
 - `purgd rules` answers at once if you have no rules, without a scan.
+- The history is kept in a new form. After 0.2.0 has run once, 0.1 can still scan on that computer, but no longer clean or restore.
 
 ### Fixed
 

@@ -243,7 +243,7 @@ impl Found<'_> {
                     Verdict::Keep => "keep",
                 },
                 path: rule.path.to_string(),
-                older_than_days: rule.older_than_days,
+                older_than_days: rule.older_than_days.map(|days| days.0),
                 larger_than: rule.larger_than,
                 sum: self.sum(places.map(|(i, _)| i).collect()),
             }

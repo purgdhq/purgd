@@ -293,7 +293,9 @@ impl<'a> Assessor<'a, '_> {
     /// Nothing has to be true for a folder to be protected.
     fn applies(&self, entry: &Entry, totals: Totals) -> bool {
         let age = (self.scan.started - totals.newest) / DAY;
-        let is_old = entry.older_than_days.is_none_or(|days| age >= days.into());
+        let is_old = entry
+            .older_than_days
+            .is_none_or(|days| age >= days.0.into());
         let is_large = entry.larger_than.is_none_or(|size| totals.disk > size.0);
         entry.verdict() == Verdict::Protected || is_old && is_large
     }

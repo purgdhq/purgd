@@ -79,13 +79,17 @@ pub struct Entry {
     /// Only for user rules, like the two below. The first of those is also for old installers.
     #[serde(skip_serializing)]
     protect: bool,
-    pub older_than_days: Option<u32>,
+    pub older_than_days: Option<Days>,
     pub larger_than: Option<Size>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "String")]
 pub struct Size(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "toml::Value")]
+pub struct Days(pub u32);
 
 /// Folders that are always protected and never listed.
 #[derive(Deserialize)]
@@ -299,16 +303,12 @@ impl Catalog {
             let start = text[..span.start].rfind('\n').map_or(0, |at| at + 1);
             let shown = text[start..].lines().next().unwrap_or_default();
             let end = |at: usize| (at - start).min(shown.len());
-            let is_days = shown.trim_start().starts_with("older-than-days");
             RulesError {
                 path: path.to_owned(),
                 line: Some(line(span.start)),
                 text: shown.to_owned(),
                 wrong: end(span.start)..end(span.end),
-                message: match is_days && message.starts_with("invalid") {
-                    true => "older-than-days takes a number of days, like 30".to_owned(),
-                    false => message.to_owned(),
-                },
+                message: message.to_owned(),
             }
         };
         let rules: Rules = toml::from_str(&text)
@@ -344,10 +344,10 @@ impl Catalog {
         if rule.protect == rule.verdict.is_some() {
             return Err("a rule needs either a verdict or protect = true".into());
         }
-        if rule.verdict == Some(Verdict::SafeIf) && rule.condition.is_none() {
-            return Err("a rule with the verdict safe-if needs a condition".into());
-        }
         if rule.verdict == Some(Verdict::SafeIf) {
+            if rule.condition.is_none() {
+                return Err("a rule with the verdict safe-if needs a condition".into());
+            }
             // purgd can't check what the user wrote there.
             rule.verdict = Some(Verdict::Review);
         }
@@ -370,8 +370,7 @@ impl Catalog {
     pub(crate) fn user_keeps(&self, folder: &Path) -> bool {
         let at = Pattern::exactly(folder);
         self.rules.iter().any(|rule| {
-            matches!(rule.verdict(), Verdict::Protected | Verdict::Keep)
-                && (at.is_inside(&rule.path) || at.can_hold(&rule.path))
+            rule.verdict().stays() && (at.is_inside(&rule.path) || at.can_hold(&rule.path))
         })
     }
 
@@ -514,6 +513,16 @@ fn protected<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> impl Iterator<
     entries
         .into_iter()
         .filter(|entry| entry.verdict() == Verdict::Protected)
+}
+
+impl TryFrom<toml::Value> for Days {
+    type Error = &'static str;
+
+    fn try_from(value: toml::Value) -> Result<Self, Self::Error> {
+        let days = value.as_integer().and_then(|days| days.try_into().ok());
+        days.map(Self)
+            .ok_or("older-than-days takes a number of days, like 30")
+    }
 }
 
 impl TryFrom<String> for Size {

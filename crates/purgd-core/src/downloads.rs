@@ -142,7 +142,10 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
     let mut done = packages::no_longer_needed(search, &installers);
     for (download, installer) in installers {
         let why = done.remove(&download.path);
-        let days = installer.entry.older_than_days.map(i64::from);
+        let days = installer
+            .entry
+            .older_than_days
+            .map(|days| i64::from(days.0));
         let is_old = days.is_some_and(|days| search.now - download.newest() >= days * DAY);
         if !is_old && why.is_none() || installer.is_app && may_be_used(download) {
             continue;

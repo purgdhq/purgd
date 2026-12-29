@@ -264,7 +264,10 @@ fn rules_with_other_mistakes() {
     let extra = "verdict = 'safe'\nolder-than-days = 90\nlarger-than = '500 MB'";
     let catalog = with_rules(&rule("~/x", extra)).unwrap();
     let entry = find(&catalog, "~/x").entry;
-    let limits = entry.older_than_days.zip(entry.larger_than);
+    let limits = entry
+        .older_than_days
+        .map(|days| days.0)
+        .zip(entry.larger_than);
     assert_eq!(limits, Some((90, Size(500_000_000))));
     assert_eq!(entry.clean, Clean::Trash);
 }
@@ -280,7 +283,7 @@ fn the_examples_in_the_docs_are_right() {
     assert_eq!(verdict(&catalog, "~/dev/my-app/target"), Verdict::Protected);
     let old = find(&catalog, "~/exports").entry;
     assert_eq!(
-        (old.verdict(), old.older_than_days),
+        (old.verdict(), old.older_than_days.map(|days| days.0)),
         (Verdict::Safe, Some(30))
     );
 

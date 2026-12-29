@@ -66,12 +66,12 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
                 let error = "Nothing that purgd moved is in the Trash.";
                 return Err(Failure::with_command(
                     error,
-                    "See all of it.",
+                    "See all of the Trash.",
                     "purgd trash",
                 ));
             }
             if screen.options.json || !screen.can_ask {
-                let next = "Run it in a terminal to confirm.";
+                let next = "Run the same command in a terminal to confirm.";
                 return Err(Failure::new("Nothing was deleted.", next));
             }
             delete(engine, screen, chosen)
@@ -625,7 +625,7 @@ impl Done {
     fn tell_rest<'d>(&'d self, failed: impl Iterator<Item = &'d Action>, screen: &mut Screen) {
         let why = |action: &Action| format!("{}: {}", screen.tidy(&action.path), action.result);
         let failed = failed.map(why).collect();
-        screen.few(&red("✕  "), failed, "stay in the Trash.");
+        screen.few(&red("✕  "), failed, "left in the Trash.");
         screen.warn_unlogged(self.results());
         if self.results().count() < self.items.len() {
             let done = self.good().count();

@@ -164,6 +164,11 @@ impl<'a> Finding<'a> {
         }
     }
 
+    /// The user's own files, which only go one by one.
+    pub(crate) fn is_own_downloads(&self) -> bool {
+        self.source == Source::BuiltIn && self.entry.is_downloads()
+    }
+
     /// The place in every list: the largest first. The path decides between equal ones, as each
     /// filesystem lists its files in another order.
     pub fn place(&self) -> (Reverse<u64>, &Path) {

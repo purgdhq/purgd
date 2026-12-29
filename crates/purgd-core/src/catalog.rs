@@ -449,6 +449,13 @@ impl Catalog {
         all.filter(|entry| at.can_hold(&entry.path)).collect()
     }
 
+    /// Whether this, or something that can be in it, has to stay.
+    pub(crate) fn keeps(&self, path: &Path, entry: &Entry) -> bool {
+        let here = self.find(path).map(|found| found.entry);
+        let stays = here.is_some_and(|entry| entry.verdict().stays());
+        stays || !self.kept_inside(path, here.unwrap_or(entry)).is_empty()
+    }
+
     /// The places that are the same for everyone, apart from where the user moved them.
     pub(crate) fn known(&self) -> impl Iterator<Item = (&Entry, PathBuf)> {
         let entries = self.built_in.iter();

@@ -70,7 +70,7 @@ pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
     }
     screen.show(&parts);
     if rules.is_empty() {
-        screen.advise(next("Added one?"), "purgd rules check");
+        screen.advise(next("Added a rule?"), "purgd rules check");
     }
     Ok(true)
 }

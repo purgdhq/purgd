@@ -177,6 +177,7 @@ impl Found<'_> {
                 &self.engine.catalog,
                 &self.open,
                 is_confirmed,
+                part.seen,
             );
         }
         plan

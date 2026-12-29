@@ -376,7 +376,7 @@ fn an_app_image_in_a_menu_stays() {
     }
 }
 
-/// Its size moves out of "Downloads", so all sums stay what they were.
+/// Its size moves out of "Downloads", which is in no sum of what can go.
 #[test]
 fn each_byte_counts_once() {
     let fixture = Fixture::new();
@@ -399,8 +399,14 @@ fn each_byte_counts_once() {
     let after = sums(&engine);
     engine.now = now;
     let before = sums(&engine);
-    assert_eq!(after.0, before.0);
-    assert_eq!((before.1, after.1), (1, 3));
+    let [(scanned, safe, review, kept), (all, same, none, more)] =
+        [after.0, before.0].map(|sums| (sums[0], sums[1], sums[2], sums[3]));
+    assert_eq!((scanned, safe), (all, same));
+    assert_eq!(
+        (review, kept + review),
+        (disk(&deb) + disk(&iso), none + more)
+    );
+    assert_eq!((before.1, after.1), (0, 2));
     assert_eq!(before.2 - after.2, disk(&deb) + disk(&iso));
 }
 

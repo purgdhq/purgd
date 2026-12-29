@@ -193,7 +193,7 @@ fn each_command_shows_its_items() {
             "scan",
             &[
                 "    5 items",
-                "    2 items",
+                "     1 item\n",
                 "3 MB  npm cache ",
                 "[!]    4 MB  Rust build output ",
                 "~/dev/old-app/target\n",
@@ -331,11 +331,11 @@ fn yes_never_takes_review_items() {
     assert!(demo.path("dev/old-app/target/a").exists() && demo.path("Downloads/a.iso").exists());
     assert!(!demo.path(".npm/_cacache").exists());
     let shown = demo.plain("clean --yes");
-    assert!(shown.has(&["You can free 6 MB with purgd clean\n"]).is_done);
+    assert!(shown.has(&["You can free 4 MB with purgd clean\n"]).is_done);
     assert!(!shown.text.contains('✓'), "{}", shown.text);
     assert_eq!(demo.plain("clean --yes -q").text.lines().count(), 1);
     demo.plain("scan")
-        .has(&["You can free 6 MB with purgd clean\n"]);
+        .has(&["You can free 4 MB with purgd clean\n"]);
     fs::remove_dir_all(demo.path("dev")).unwrap();
     fs::remove_dir_all(demo.path("Downloads")).unwrap();
     assert!(demo.plain("clean --yes").text.starts_with("✓  "));
@@ -350,7 +350,7 @@ fn what_is_in_use_stays() {
     demo.plain("explain pip").has(&["purgd clean pip\n"]);
     let mut other = Command::new("sleep").arg("60").stdin(file).spawn().unwrap();
     demo.refuses("clean pip --yes", &["sleep is using it"]);
-    let note = "1 more is in use and stays. Why: purgd explain\n";
+    let note = "   pip cache stays, because it is in use.\n";
     demo.plain("scan").has(&["    3 items", note]);
     demo.show("clean", Some(100), &[LEAVE]).has(&[note]);
     demo.plain("explain")
@@ -612,13 +612,13 @@ fn an_old_installer_needs_a_look() {
     let mut deb = b"!<arch>\ndebian-binary".to_vec();
     deb.resize(3_000_000, 0);
     fs::write(demo.path("Downloads/app.deb"), deb).unwrap();
-    demo.plain("scan").has(&["9 MB    2 items"]);
+    demo.plain("scan").has(&["4 MB     1 item"]);
     demo.engine.now = || {
         let time = SystemTime::UNIX_EPOCH.elapsed().unwrap();
         time.as_secs() as i64 + 31 * 24 * 60 * 60
     };
     demo.plain("scan").has(&[
-        "9 MB    3 items",
+        "7 MB    2 items",
         "[!]    3 MB  Old installer ",
         "~/Downloads/app.deb\n",
     ]);
@@ -759,7 +759,7 @@ fn what_needs_its_own_command_is_never_moved() {
 
     let scan = demo.plain("scan").text;
     // None of it is in the sums of what purgd can clean, nor is anything inside.
-    for sum in ["7 MB    4 items", "6 MB    2 items"] {
+    for sum in ["7 MB    4 items", "4 MB     1 item"] {
         assert!(scan.contains(sum), "{scan}");
     }
     for (item, command, file) in [
@@ -972,7 +972,7 @@ fn a_plan_that_is_too_long_scrolls_in_the_same_columns() {
             let picture = &shown[shown.rfind("Plan").unwrap()..];
             assert!(picture.lines().count() < 24, "{picture}");
             assert!(picture.contains(" of 26, ↑↓ for more"), "{picture}");
-            assert!(picture.contains(" › ["), "{picture}");
+            assert!(picture.contains("\n › "), "{picture}");
             let titles = picture.lines().find(|line| line.contains("Size"));
             places.insert(titles.unwrap().trim_end().to_owned());
             let rows = picture.matches(" kB  ").count() + picture.matches(" MB  ").count();
@@ -1000,6 +1000,37 @@ fn history_never_says_not_moved_when_it_is_not_known() {
 }
 
 #[test]
+fn what_is_in_use_is_named_if_there_is_room() {
+    let demo = Demo::new();
+    let mut held = Vec::new();
+    let mut hold = |path: &str| {
+        let file = File::open(demo.path(path)).unwrap();
+        held.push(Command::new("sleep").arg("60").stdin(file).spawn().unwrap());
+    };
+    hold(".cache/pip/a");
+    hold(".npm/_cacache/a");
+    hold(".cache/yarn/a");
+    let named = "   npm cache, pip cache and Yarn cache stay, because they are in use.\n";
+    let counted = " because they are in use.  See which: purgd explain";
+    demo.plain("scan").has(&[named]);
+    demo.show("clean", Some(100), &[LEAVE]).has(&[named]);
+    let narrow = demo.show("clean", Some(60), &[LEAVE]);
+    let words: Vec<_> = narrow.text.split_whitespace().collect();
+    let words = words.join(" ");
+    assert!(
+        words.contains("3 items, 6 MB, stay because they are in use."),
+        "{words}"
+    );
+    hold("dev/old-app/target/a");
+    demo.plain("scan")
+        .has(&["   4 items, 10 MB, stay", counted]);
+    for mut other in held {
+        other.kill().unwrap();
+        other.wait().unwrap();
+    }
+}
+
+#[test]
 fn at_most_three_reasons_are_listed() {
     let rule = |i| format!("[[entry]]\npath = '~/f{i}'\nverdict = 'keep'\nname = 'Item {i}'\n");
     let demo = Demo::with_rules(&(1..=5).map(rule).collect::<String>());
@@ -1013,7 +1044,7 @@ fn at_most_three_reasons_are_listed() {
         "{}",
         shown.text
     );
-    shown.has(&["2 more were not moved."]);
+    shown.has(&["2 more items were not moved."]);
 
     demo.plain("clean --yes");
     for path in [
@@ -1026,7 +1057,7 @@ fn at_most_three_reasons_are_listed() {
     }
     let shown = demo.plain("trash restore npm pip yarn thumbnails");
     assert_eq!(shown.text.matches("✕  ~/").count(), 3, "{}", shown.text);
-    shown.has(&["1 more stay in the Trash."]);
+    shown.has(&["1 more item left in the Trash."]);
 }
 
 #[test]
@@ -1068,11 +1099,6 @@ fn what_needs_a_look_has_to_be_opened_before_its_tick() {
     // It was opened, so now a tick is enough.
     demo.show(words, Some(100), &[SPACE, CLEAN, LEAVE])
         .has(&["Move 1 item, 2 MB to"]);
-    // Nothing opens the way for what never goes.
-    let keys = [SPACE, SPACE, Key::Escape, CLEAN, LEAVE];
-    let shown = demo.show("scan ~/Downloads", Some(100), &keys);
-    assert!(!shown.text.contains("Space ticks it"), "{}", shown.text);
-    assert!(!shown.text.contains("?  Move"), "{}", shown.text);
     // In a pipe nobody saw it.
     let demo = Demo::new();
     let is_reviewed = |demo: &Demo| {
@@ -1092,15 +1118,23 @@ fn programs_that_cannot_be_checked_are_named() {
     let demo = Demo::new();
     let found = demo.engine.scan(&|_| {}).unwrap();
     let mut report = found.report();
-    let names = ["sshd", "systemd", "user-agent"].map(str::to_owned).into();
+    let names = ["(sd-pam)", "ssh-agent", "systemd"]
+        .map(str::to_owned)
+        .into();
     report.unchecked = &names;
     let mut screen = Screen::new(Box::new(Output::default()), 100, true);
-    let line = |screen: &Screen| explain::unchecked(&report, screen)[0][0].1.clone();
-    let text = "Linux keeps systemd and 2 more private, so purgd can't check them.";
-    assert_eq!(line(&screen), text);
+    let line = |report: &_, screen: &Screen| explain::unchecked(report, screen)[0][0].1.clone();
+    let start = "purgd can't see which files 3 background programs have open";
+    let text = format!("{start}, such as ssh-agent.  Names: -v");
+    assert_eq!(line(&report, &screen), text);
+    let one = ["systemd".to_owned()].into();
+    report.unchecked = &one;
+    let text = "purgd can't see which files systemd has open.";
+    assert_eq!(line(&report, &screen), text);
+    report.unchecked = &names;
     screen.options.verbose = true;
-    let text = "Linux keeps systemd, sshd and user-agent private, so purgd can't check them.";
-    assert_eq!(line(&screen), text);
+    let text = format!("{start}: (sd-pam), ssh-agent and systemd.");
+    assert_eq!(line(&report, &screen), text);
 }
 
 #[test]
@@ -1135,6 +1169,93 @@ fn an_item_opens_into_its_parts() {
         .has(&["  talk.mp4 ", "ram media  today\n"]);
 }
 
+/// The list and its sums only have what purgd can move.
+#[test]
+fn what_cannot_be_moved_is_only_in_explain() {
+    let kept = "[[entry]]\npath = '~/.npm/_cacache/mine'\nprotect = true\n";
+    let demo = Demo::with_rules(kept);
+    fs::create_dir_all(demo.path(".npm/_cacache/mine")).unwrap();
+    fs::write(demo.path(".npm/_cacache/mine/a"), "").unwrap();
+    let locked = demo.path(".cache/yarn/locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, Permissions::from_mode(0o000)).unwrap();
+
+    let scan = demo.plain("scan");
+    scan.has(&["3 MB    2 items", "[✓]    2 MB  pip cache"]);
+    assert!(!scan.text.contains("npm") && !scan.text.contains("Yarn"));
+    let json = demo.json("scan").0;
+    assert_eq!(json["safe"]["items"], 2);
+    demo.plain("explain").has(&[
+        "Can't be moved",
+        "3 MB  npm cache    something in it has to stay\n",
+        "1 MB  Yarn cache   purgd can't read all of it\n",
+    ]);
+    let immovable = &demo.json("explain").0["immovable"];
+    assert_eq!(immovable.as_array().unwrap().len(), 2, "{immovable}");
+    let ends = "purgd leaves this alone.";
+    demo.plain("explain npm")
+        .has(&["Why not", "this has to stay: ", ends]);
+    demo.plain("explain yarn")
+        .has(&["Why not", "whether it is in use.", ends]);
+
+    let all = demo.plain("clean --yes");
+    assert!(all.has(&["✓  Moved 3 MB, 2 items to the Trash\n"]).is_done);
+    assert!(demo.path(".npm/_cacache/a").exists() && demo.path(".cache/yarn/a").exists());
+    // Named, it is still refused by the checks.
+    demo.refuses("clean yarn --yes", &["can't read all of it"]);
+    demo.refuses("clean npm --yes", &["this has to stay: "]);
+    fs::set_permissions(&locked, Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Safety rule 3, for the user's own files.
+#[test]
+fn downloads_opens_and_only_ticked_files_go() {
+    let demo = Demo::new();
+    fs::write(demo.path("Downloads/letter"), "x").unwrap();
+    // As the last item. No key ticks it, also not from its card.
+    let last = vec![Key::Down; 9];
+    for keys in [
+        vec![SPACE, SPACE, SPACE],
+        vec![YES, SPACE, Key::Escape],
+        vec![Key::Right, SPACE, Key::Left, SPACE],
+        vec![SPACE, YES, SPACE, Key::Escape],
+    ] {
+        let keys = [last.clone(), keys, vec![CLEAN, LEAVE]].concat();
+        let shown = demo.show("scan", Some(100), &keys);
+        shown.has(&["2 MB  Downloads ", "→ 2 inside", "Move 4 items, 7 MB to"]);
+        assert!(!shown.text.contains("[-]"), "{}", shown.text);
+    }
+    // It is in no sum, and nothing takes it without a tick.
+    let scan = demo.plain("scan");
+    scan.has(&["4 MB     1 item", "         2 MB  Downloads "]);
+    assert_eq!(demo.json("scan").0["review"]["items"], 1);
+    for words in ["clean --yes", "clean ~/Downloads --yes"] {
+        assert!(demo.plain(words).is_done, "{words}");
+    }
+    assert!(!demo.json("clean downloads --yes").1);
+    assert!(demo.path("Downloads/a.iso").exists() && demo.path("Downloads/letter").exists());
+
+    // One file, by its name alone. The row of the folder never claims more than that.
+    fs::write(demo.path("Downloads/letter"), vec![1; 1_500_000]).unwrap();
+    let keys = [SPACE, Key::Down, SPACE, CLEAN, YES];
+    demo.show("clean downloads", Some(100), &keys).has(&[
+        "[ ]    2 MB    a.iso ",
+        "[-]    3 MB  Downloads ",
+        "[✓]    2 MB    a.iso ",
+        "Move 1 item, 2 MB to",
+        "✓     2 MB  Downloads ",
+        "✓  Moved 2 MB, 1 item to the Trash",
+    ]);
+    assert!(!demo.path("Downloads/a.iso").exists() && demo.path("Downloads/letter").exists());
+    demo.plain("trash")
+        .has(&["~/Downloads/a.iso", "a.iso from Downloads"]);
+    // With every file ticked, the folder itself still stays.
+    let keys = [SPACE, Key::Down, SPACE, CLEAN, YES];
+    demo.show("clean ~/Downloads", Some(100), &keys)
+        .has(&["Move 1 item", "1 item to the Trash"]);
+    assert_eq!(fs::read_dir(demo.path("Downloads")).unwrap().count(), 0);
+}
+
 #[test]
 fn one_folder_has_its_own_list() {
     let demo = Demo::new();
@@ -1158,6 +1279,17 @@ fn one_folder_has_its_own_list() {
         ),
     ] {
         demo.show(words, Some(100), &[LEAVE]).has(&[name]);
+    }
+    // purgd doesn't know what is in there, so it doesn't call that tidy.
+    fs::create_dir(demo.path("Games")).unwrap();
+    fs::write(demo.path("Games/world"), vec![1; 2_000_000]).unwrap();
+    let nothing = "✓  Nothing here that purgd can clean.\n";
+    for words in ["scan ~/Games", "clean ~/Games --yes"] {
+        demo.plain(words).has(&[nothing]);
+    }
+    for words in ["scan ~/Downloads", "clean ~/Downloads --yes"] {
+        demo.plain(words)
+            .has(&["✓  Nothing here that purgd can clean by itself.\n"]);
     }
     demo.refuses("scan ~/nothing", &["Can't look at "]);
     demo.refuses(

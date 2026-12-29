@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use purgd_core::catalog::{Clean, Verdict};
+use purgd_core::clean::{CANNOT_READ, NEVER_WHOLE};
 use purgd_core::engine::{Details, Engine, Failure, Group, Item, Report, quote};
 use serde_json::json;
 
@@ -73,13 +74,16 @@ pub fn card(details: &Details, screen: &Screen) -> Vec<Vec<Line>> {
     let Item { group, finding, .. } = details.item;
     let state = match group {
         Group::Safe => green("●  Safe"),
-        Group::Review => yellow("●  Needs a look"),
+        Group::Review | Group::Yours => yellow("●  Needs a look"),
+        Group::Immovable => yellow("●  Can't be moved"),
         Group::Kept => dim("●  Kept"),
         Group::System => dim("●  System"),
     };
     // Every byte of a copy was compared.
     let head = head(finding.exact_name(), state, finding.freed, screen);
-    let inside = match *group == Group::Review || screen.options.verbose {
+    let inside = match matches!(group, Group::Review | Group::Yours | Group::Immovable)
+        || screen.options.verbose
+    {
         true => inside(details, screen),
         false => Vec::new(),
     };
@@ -94,14 +98,14 @@ fn offer(details: &Details, short: &str, screen: &mut Screen) {
     match (group, finding.clean, &finding.entry.tool_command) {
         (_, Some(Clean::Tool), Some(command)) => {
             // No Trash and no way back, unlike what purgd does.
-            let title = "Want it gone? Run it yourself.";
+            let title = "Want it gone? Run this command yourself.";
             let title = match finding.verdict {
                 Verdict::Review => look_first(title),
                 _ => next(title),
             };
             screen.advise(title, command);
         }
-        (Group::Review, Some(Clean::NeverWhole), _) => {
+        (Group::Yours | Group::Immovable, _, _) if finding.entry.clean == Clean::NeverWhole => {
             let title = "Never cleaned whole. Want to offer old files?";
             screen.advise(look_first(title), "purgd rules");
         }
@@ -118,11 +122,13 @@ fn stays(engine: &Engine, screen: &mut Screen) -> Outcome {
     let found = last_scan(engine, screen, None, false)?;
     let report = found.report();
     let in_use = report.in_use();
+    let immovable = report.in_group(Group::Immovable);
     let system_items = report.in_group(Group::System);
     if screen.options.json {
         let items = |all: &[usize]| all.iter().map(|i| &report.items[*i]).collect::<Vec<_>>();
         screen.json(&json!({
             "in_use": items(&in_use),
+            "immovable": items(&immovable),
             "system": items(&system_items),
             "hidden": report.hidden,
             "unchecked": report.unchecked,
@@ -149,12 +155,33 @@ fn stays(engine: &Engine, screen: &mut Screen) -> Outcome {
     if !used.is_empty() {
         used.insert(0, section("In use", "Close the program, then clean again."));
     }
+    let immovable = immovable.iter().map(|i| &report.items[*i]);
+    let immovable = immovable.filter(|item| item.finding.freed >= SMALL);
+    let mut stuck: Vec<_> = immovable
+        .flat_map(|item| {
+            let (finding, why) = (item.finding, item.cannot_move.unwrap_or_default());
+            stays_row(
+                size(finding.freed),
+                &finding.entry.name,
+                why.to_owned(),
+                screen,
+            )
+        })
+        .collect();
+    if !stuck.is_empty() {
+        stuck.insert(
+            0,
+            section("Can't be moved", "Every clean leaves these where they are."),
+        );
+    }
     let hidden = hidden::part(&report, screen);
-    let is_nothing = used.is_empty() && system_items.is_empty() && hidden.is_empty();
+    let is_nothing =
+        used.is_empty() && stuck.is_empty() && system_items.is_empty() && hidden.is_empty();
     let has_hidden = !hidden.is_empty();
     let parts = [
         vec![head],
         used,
+        stuck,
         system(&report, screen),
         hidden,
         unchecked(&report, screen),
@@ -208,17 +235,21 @@ pub fn unchecked(report: &Report, screen: &Screen) -> Vec<Line> {
     if report.unchecked.is_empty() {
         return Vec::new();
     }
-    let mut programs: Vec<_> = report.unchecked.iter().cloned().collect();
-    // Everyone has it, and knows its name.
-    programs.sort_by_key(|name| name != "systemd");
-    let most = if screen.options.verbose {
-        programs.len()
-    } else {
-        1
+    let programs: Vec<_> = report.unchecked.iter().cloned().collect();
+    // Some are only named by what they do, such as "(sd-pam)".
+    let example = programs.iter().find(|name| !name.starts_with('('));
+    let example = example.unwrap_or(&programs[0]);
+    let who = match programs.len() {
+        1 => format!("{example} has open."),
+        many => {
+            let all = match screen.options.verbose {
+                true => format!(": {}.", names(&programs, many, " and ")),
+                false => format!(", such as {example}.  Names: -v"),
+            };
+            format!("{many} background programs have open{all}")
+        }
     };
-    let them = if programs.len() == 1 { "it" } else { "them" };
-    let programs = names(&programs, most, " and ");
-    let text = format!("Linux keeps {programs} private, so purgd can't check {them}.");
+    let text = format!("purgd can't see which files {who}");
     vec![vec![dim(text)]]
 }
 
@@ -234,7 +265,16 @@ fn about(details: &Details, screen: &Screen) -> Vec<Line> {
         let text = format!("{}, every byte compared", screen.tidy(other));
         about.push(fact("The same as", text));
     }
-    if finding.verdict == Verdict::Review {
+    if *group == Group::Immovable {
+        let why = finding
+            .reason
+            .as_deref()
+            .unwrap_or(match finding.entry.clean {
+                Clean::NeverWhole => NEVER_WHOLE,
+                _ => CANNOT_READ,
+            });
+        about.push(fact("Why not", sentence(why)));
+    } else if finding.verdict == Verdict::Review {
         let why = finding.reason.as_deref().or(entry.condition.as_deref());
         let why = why.unwrap_or("Only you know whether you still need it.");
         about.push(fact("Why ask", sentence(why)));
@@ -287,7 +327,8 @@ fn shared(details: &Details, screen: &Screen) -> Vec<Line> {
     let others = names(&others, FEW, " and ");
     let (all, freed) = (size(finding.shared), size(finding.freed));
     let text = format!("{all} here is also used by {others}.");
-    let rest = format!("It stays when you clean this, so it isn't counted in {freed}.");
+    let name = &finding.entry.name;
+    let rest = format!("That space stays when you clean {name}, so {freed} leaves it out.");
     vec![fact("Shared", text), more(rest)]
 }
 

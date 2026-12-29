@@ -11,7 +11,7 @@ use purgd_core::store::Action;
 
 use crate::Options;
 use crate::keys::{self, Drawn, Key};
-use crate::text::{printable, shorten, size, width_of, wrap};
+use crate::text::{count, printable, shorten, size, width_of, wrap};
 
 /// Wider than this, lines get hard to follow.
 const WIDEST: usize = 100;
@@ -327,7 +327,7 @@ impl Screen {
             self.print([sign.clone(), plain(text)]);
         }
         if left > 0 {
-            self.print([dim(format!("   {left} more {more}"))]);
+            self.print([dim(format!("   {} {more}", count(left, "more item")))]);
         }
     }
 

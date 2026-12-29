@@ -123,7 +123,7 @@ impl Moves {
             .filter(|(i, state)| !shown.contains(i) && !matches!(state, State::NotChosen));
         let more = match hidden.count() {
             0 => String::new(),
-            more => format!("{more} more"),
+            more => format!("{more} more in the list"),
         };
         (first, more)
     }
@@ -148,7 +148,7 @@ mod tests {
         let moves = Moves::new(vec![State::Waiting; 4], order.into());
         // Two of the four fit. The others stay if they can.
         let follow = || moves.follow(2, 3, 4);
-        assert_eq!(follow(), (2, "2 more".to_owned()));
+        assert_eq!(follow(), (2, "2 more in the list".to_owned()));
         *moves.shown.lock().unwrap() = 1..3;
         assert_eq!(follow().0, 1);
         moves.set(0, &Status::Done);

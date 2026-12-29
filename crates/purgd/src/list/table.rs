@@ -122,6 +122,7 @@ impl List<'_> {
         screen: &Screen,
     ) -> Line {
         let finding = self.item(entry).finding;
+        let has_box = self.item(entry).group != Group::Yours || self.may_tick(entry, piece);
         let piece = piece.map(|piece| &entry.pieces[piece]);
         let tick = match piece {
             Some(piece) if piece.is_on => Tick::All,
@@ -130,13 +131,23 @@ impl List<'_> {
         };
         let mark = match (state, tick) {
             (Some(state @ (State::Done | State::Failed(_))), _) => state.sign(),
+            (_, Tick::None) if !has_box => plain("   "),
             _ => self.mark(self.item(entry), tick),
         };
         let is_dim = matches!(state, Some(State::Done | State::NotChosen));
         let shade = if is_dim { dim } else { plain };
         let (name, bytes, changed) = match piece {
             Some(piece) => (format!("  {}", piece.name), piece.bytes(), piece.changed()),
-            None => (self.name(entry), finding.freed, finding.newest),
+            None => {
+                // Once it moves, only what is ticked. The rest of it stays.
+                let is_partly = state.is_some() && tick == Tick::Some;
+                let on = entry.pieces.iter().filter(|piece| piece.is_on);
+                let bytes = match is_partly {
+                    true => on.map(Piece::bytes).sum(),
+                    false => finding.freed,
+                };
+                (self.name(entry), bytes, finding.newest)
+            }
         };
         let name = shorten(&name, columns.name.saturating_sub(2));
         let here = if is_here { " › " } else { "   " };
@@ -162,9 +173,11 @@ impl List<'_> {
         } else {
             String::new()
         };
-        let note = match state.is_none() && piece.is_none() {
-            true => self.row_note(entry, is_here, columns, screen),
-            false => String::new(),
+        let note = match (state, piece) {
+            (Some(_), None) if tick == Tick::Some => stays(entry),
+            (None, None) => self.row_note(entry, is_here, columns, screen),
+            (None, Some(piece)) => piece.cannot_move().unwrap_or_default().to_owned(),
+            _ => String::new(),
         };
         // A piece of it would say nothing.
         let note = Some(note).filter(|note| width_of(note) <= columns.note);
@@ -179,7 +192,8 @@ impl List<'_> {
     /// Each has another sign, and what needs a look also another colour.
     fn mark(&self, item: &Item, tick: Tick) -> Span {
         let needs_look = item.group == Group::Review;
-        let on = if needs_look { yellow } else { green };
+        let is_safe = item.group == Group::Safe;
+        let on = if is_safe { green } else { yellow };
         match tick {
             Tick::All => on("[✓]"),
             Tick::Some => on("[-]"),
@@ -190,10 +204,12 @@ impl List<'_> {
 
     fn row_note(&self, entry: &Entry, is_here: bool, columns: &Columns, screen: &Screen) -> String {
         if entry.tick() == Tick::Some {
-            let off = entry.pieces.iter().filter(|piece| !piece.is_on);
-            return format!("{} stays", size(off.map(Piece::bytes).sum()));
+            return stays(entry);
         }
         let finding = self.item(entry).finding;
+        if self.item(entry).group == Group::Yours && !entry.is_open && !entry.pieces.is_empty() {
+            return format!("→ {} inside", entry.pieces.len());
+        }
         if let Some(kind) = finding
             .entry
             .parts
@@ -227,5 +243,14 @@ impl List<'_> {
             vec![line, vec![plain("   "), dim(path)]]
         });
         [self.titles(&columns)].into_iter().chain(rows).collect()
+    }
+}
+
+/// Of an item that goes in part. Empty if all of its parts go.
+fn stays(entry: &Entry) -> String {
+    let off = entry.pieces.iter().filter(|piece| !piece.is_on);
+    match off.clone().next() {
+        Some(_) => format!("{} stays", size(off.map(Piece::bytes).sum())),
+        None => String::new(),
     }
 }

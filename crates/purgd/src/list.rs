@@ -127,8 +127,11 @@ impl<'v> List<'v> {
     }
 
     /// Safety rule 3. Some items have to be opened first, and some never go.
-    fn may_tick(&self, entry: &Entry) -> bool {
+    fn may_tick(&self, entry: &Entry, piece: Option<usize>) -> bool {
         let item = self.item(entry);
+        if item.group == Group::Yours {
+            return piece.is_some_and(|piece| entry.pieces[piece].cannot_move().is_none());
+        }
         let is_enough = || {
             let ticked = [entry.item].into();
             let confirmed = self.report.confirmed_by_tick(&ticked, &self.opened);
@@ -182,7 +185,7 @@ impl<'v> List<'v> {
             (View::List, _) => return self.press_in_list(key),
             (View::Card(Ok(_)), Key::Char(' ')) => {
                 let (entry, _) = self.here();
-                if self.may_tick(&self.entries[entry]) {
+                if self.may_tick(&self.entries[entry], None) {
                     self.entries[entry].turn();
                     self.view = View::List;
                 }
@@ -220,7 +223,14 @@ impl<'v> List<'v> {
                 self.at = self.rows().iter().position(|row| *row == (i, None))?;
             }
             Key::Enter => return self.explain(i),
-            Key::Char(' ') if !self.may_tick(&self.entries[i]) => return self.explain(i),
+            Key::Char(' ') if !self.may_tick(&self.entries[i], piece) => {
+                let entry = &mut self.entries[i];
+                match (self.report.items[entry.item].group, piece) {
+                    (Group::Yours, Some(_)) => {}
+                    (Group::Yours, None) if !entry.pieces.is_empty() => entry.is_open = true,
+                    _ => return self.explain(i),
+                }
+            }
             Key::Char(' ') => match piece {
                 Some(piece) => self.entries[i].pieces[piece].is_on ^= true,
                 None => self.entries[i].turn(),

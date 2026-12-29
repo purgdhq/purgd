@@ -7,9 +7,11 @@ use purgd_core::engine::{Choice, Engine, Failure, Found, Group, Reason, Report, 
 use crate::Outcome;
 use crate::list::{End, List, as_json, reason};
 use crate::rules::mistake;
-use crate::scan::{One, all_tidy, end_if_stopped, find_one, in_use_note, last_scan, scan_now};
+use crate::scan::{
+    One, all_tidy, command, end_if_stopped, find_one, in_use_note, last_scan, scan_now,
+};
 use crate::screen::{FEW, Line, Screen, bold, dim, label, look_first, plain, yellow};
-use crate::text::{since, size};
+use crate::text::{count, since, size};
 
 /// From then on, a scan is so old that people should know.
 const OLD: i64 = 60 * 60;
@@ -51,9 +53,9 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         let can_ask = is_asked && screen.can_ask && !screen.options.json;
         let left = take_impossible(found, &report, &mut choice, can_ask, screen);
         if choice.items.is_empty() || !can_ask && choice.ticked.is_empty() {
-            return nothing(&report, &choice, &left, screen);
+            return nothing(found, &report, &choice, &left, screen);
         }
-        let note = in_use_note(&report).filter(|_| choice.is_all);
+        let note = in_use_note(found, &report, screen).filter(|_| choice.is_all);
         let (items, ticked) = (&choice.items, &choice.ticked);
         let left = left.into_iter();
         let left = left.map(|(item, why)| (report.items[item].finding.path.clone(), why));
@@ -118,7 +120,10 @@ fn subject<'e>(
     };
     if let Some(folder) = engine.path_of(text)?.filter(|path| path.is_dir()) {
         let found = last_scan(engine, screen, Some(&folder), is_new)?;
-        let item = found.report().look_up(text, &screen.home)?;
+        let report = found.report();
+        let item = report.look_up(text, &screen.home)?;
+        // Then this is about everything in it.
+        let item = item.filter(|item| report.items[*item].group != Group::Yours);
         return Ok(Subject {
             found,
             named: item.into_iter().collect(),
@@ -161,6 +166,10 @@ fn take_impossible(
     let named: HashSet<_> = choice.items.iter().copied().collect();
     let plan = found.plan(&named, &HashSet::new());
     let reason = |item: usize| {
+        if can_ask && report.items[item].group == Group::Yours {
+            // It opens, and what is in it can go.
+            return None;
+        }
         let path = &report.items[item].finding.path;
         let Some(planned) = plan.items.iter().find(|planned| planned.path == *path) else {
             return Some(Failure::new("It no longer exists.", "").into());
@@ -205,6 +214,7 @@ pub fn from_scan(engine: &Engine, found: &Found) -> Line {
 }
 
 fn nothing(
+    found: &Found,
     report: &Report,
     choice: &Choice,
     left: &[(usize, Reason)],
@@ -218,35 +228,32 @@ fn nothing(
     }
     if choice.is_all && !report.in_group(Group::Review).is_empty() {
         screen.print([bold("Nothing was moved.")]);
-        screen.advise_free(look_first, report.review.bytes, "purgd clean");
+        screen.advise_free(look_first, report.review.bytes, &command(found, screen));
         return Ok(true);
     }
     if choice.is_all {
         if !screen.options.quiet {
-            let note = in_use_note(report);
-            let lines = [Some(all_tidy()), note];
+            let note = in_use_note(found, report, screen);
+            let lines = [Some(all_tidy(found, report)), note];
             screen.print_all(lines.into_iter().flatten().collect());
         }
         return Ok(true);
     }
     let mut parts = Vec::new();
     for (item, reason) in left.iter().take(FEW) {
-        let (title, next) = match reason {
+        let finding = report.items[*item].finding;
+        let title = format!("Not moved: {}", finding.entry.name);
+        let next = match reason {
             Reason::InUse(programs) => {
                 let names = programs.join(", ");
                 let (verb, them) = match programs.len() {
-                    1 => ("is", "it"),
+                    1 => ("is", &*names),
                     _ => ("are", "them"),
                 };
-                let next = format!("Close {them}, then run the same command again.");
-                (format!("Not moved: {names} {verb} using it."), next)
+                format!("{names} {verb} using it. Close {them}, then run the same command again.")
             }
-            _ => (
-                "Not moved: it stays where it is.".to_owned(),
-                reason.to_string(),
-            ),
+            _ => reason.to_string(),
         };
-        let finding = report.items[*item].finding;
         let place = format!("   {}, {}", screen.tidy(&finding.path), size(finding.freed));
         parts.push(vec![
             vec![yellow("!  "), bold(title)],
@@ -255,8 +262,11 @@ fn nothing(
         ]);
     }
     if left.len() > FEW {
-        let more = left.len() - FEW;
-        parts.push(vec![vec![dim(format!("{more} more were not moved."))]]);
+        let (more, were) = match left.len() - FEW {
+            1 => ("1 more item".to_owned(), "was"),
+            more => (count(more, "more item"), "were"),
+        };
+        parts.push(vec![vec![dim(format!("{more} {were} not moved."))]]);
     }
     screen.print_all(parts.join(&Vec::new()));
     Ok(false)

@@ -12,7 +12,7 @@ use serde::Serialize;
 use super::find::{find, slug};
 use super::{Engine, Failure, Found, Reason, Result};
 use crate::assess::{About, Finding, Source};
-use crate::catalog::{BUILT_IN, Entry, Size, Verdict};
+use crate::catalog::{BUILT_IN, Clean, Entry, Size, Verdict};
 use crate::clean;
 use crate::downloads::InUse;
 use crate::hidden::Hidden;
@@ -24,6 +24,11 @@ use crate::store::{SavedScan, Store};
 pub enum Group {
     Safe,
     Review,
+    /// Downloads: only what the user ticks in it goes, never the folder. purgd can't know whether
+    /// any of it can, so it is in no sum.
+    Yours,
+    /// It could go, but purgd can't move it: see [`Item::cannot_move`].
+    Immovable,
     Kept,
     /// Outside the home, where purgd can't clean.
     System,
@@ -36,6 +41,8 @@ pub struct Item<'f> {
     pub group: Group,
     /// The user looked at it, and it is still the same.
     pub reviewed: bool,
+    /// Why every clean would refuse it, whatever the user does, in a few words.
+    pub cannot_move: Option<&'static str>,
     #[serde(flatten)]
     pub finding: &'f Finding<'f>,
 }
@@ -101,6 +108,21 @@ pub struct Rule {
     pub sum: Sum,
 }
 
+/// The checks of a clean refuse these too. Here they stay out of what purgd offers and adds up.
+fn cannot_move(finding: &Finding) -> Option<&'static str> {
+    if finding.is_own_downloads() {
+        None
+    } else if finding.entry.clean == Clean::NeverWhole {
+        Some("only what is inside can go")
+    } else if finding.clean.is_none() {
+        Some("something in it has to stay")
+    } else if finding.size_incomplete {
+        Some("purgd can't read all of it")
+    } else {
+        None
+    }
+}
+
 impl Item<'_> {
     /// Whether it takes space that can be free again now. What a program uses has to wait.
     pub(super) fn counts(&self) -> bool {
@@ -123,17 +145,22 @@ impl Engine {
             || !entry.path.is_exact()
             || BUILT_IN.entry.iter().filter(same_name).count() > 1;
         let inside = path.strip_prefix(&self.home.path).ok();
+        let cannot_move = cannot_move(finding);
+        let group = match finding.verdict {
+            Verdict::Keep | Verdict::Protected => Group::Kept,
+            _ if inside.is_none() || entry.tool_command.is_some() => Group::System,
+            _ if finding.is_own_downloads() => Group::Yours,
+            _ if cannot_move.is_some() => Group::Immovable,
+            Verdict::Review => Group::Review,
+            Verdict::Safe | Verdict::SafeIf => Group::Safe,
+        };
         Item {
             id: match slug(&entry.name) {
                 name if is_vague => format!("{name}:{}", inside.unwrap_or(path).display()),
                 name => name,
             },
-            group: match finding.verdict {
-                Verdict::Keep | Verdict::Protected => Group::Kept,
-                _ if inside.is_none() || entry.tool_command.is_some() => Group::System,
-                Verdict::Review => Group::Review,
-                Verdict::Safe | Verdict::SafeIf => Group::Safe,
-            },
+            group,
+            cannot_move: cannot_move.filter(|_| group == Group::Immovable),
             reviewed: store.is_some_and(|store| store.is_reviewed(finding).unwrap_or(false)),
             finding,
         }
@@ -223,17 +250,17 @@ impl Found<'_> {
             Some(other) => findings[other].path.display().to_string(),
             None => "other folders".to_owned(),
         });
-        let can_go = matches!(item.group, Group::Safe | Group::Review);
+        let is_explained = !matches!(item.group, Group::Kept | Group::System);
         let copy_of = finding.may_be_copy_of.as_ref();
         Ok(Details {
             item,
             exact_copy_of: copy_of.map(|path| path.display().to_string()),
             in_use: clean::check_unused(&finding.path, &self.open)
                 .err()
-                .filter(|_| can_go)
+                .filter(|_| is_explained)
                 .map(|reason| reason.to_string()),
             shared_with: others.collect(),
-            inside: if can_go {
+            inside: if is_explained {
                 self.inside(finding)
             } else {
                 Vec::new()

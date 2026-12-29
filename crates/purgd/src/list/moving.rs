@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use purgd_core::clean::{Plan, Step};
-use purgd_core::engine::{Engine, Failure, Reason};
+use purgd_core::engine::{Engine, Failure, Group, Reason};
 use purgd_core::store::{Action, Status};
 use serde_json::json;
 
@@ -61,7 +61,11 @@ impl List<'_> {
         let (mut whole, mut parts, mut items) = (Vec::new(), 0, HashSet::new());
         for unit in units {
             let entry = &self.entries[rows[unit.rows[0]].0];
-            items.insert(entry.item);
+            // The user's own files are an item each.
+            items.insert(match self.item(entry).group {
+                Group::Yours => unit.path,
+                _ => &self.item(entry).finding.path,
+            });
             match self.item(entry).finding.path == unit.path {
                 true => whole.push((entry.item, unit.bytes)),
                 false => parts += unit.bytes,
@@ -86,7 +90,11 @@ impl List<'_> {
                 let some = some.flat_map(|entry| &entry.pieces);
                 let some = some.filter(|piece| piece.is_on).map(Piece::bytes);
                 let whole: Vec<_> = whole.collect();
-                (self.found.bytes(&whole) + some.sum::<u64>(), on.len())
+                let items = on.iter().map(|entry| match self.item(entry).group {
+                    Group::Yours => entry.pieces.iter().filter(|piece| piece.is_on).count(),
+                    _ => 1,
+                });
+                (self.found.bytes(&whole) + some.sum::<u64>(), items.sum())
             }
         };
         format!("{}, {}", count(items, "item"), size(bytes))
@@ -178,11 +186,16 @@ impl List<'_> {
         let notes = notes.collect();
         screen.few(&red("✕  "), notes, "left as is.");
         if results.len() < ready.len() {
-            screen.warn("Stopped. The rest stays where it was.");
+            let text = match ready.len() - results.len() {
+                1 => "1 item stays where it was.".to_owned(),
+                left => format!("{} stay where they were.", count(left, "item")),
+            };
+            screen.warn(format!("Stopped. {text}"));
         }
         screen.warn_unlogged(&results);
-        if plan.may_free_more && !screen.options.quiet {
-            let text = "Some of this shares space with other files; more may be freed.";
+        if items > 0 && plan.may_free_more && !screen.options.quiet {
+            let text = "Some of the moved files share space with other files, so more than";
+            let text = format!("{text} {} may be freed.", size(bytes));
             screen.print([dim(text)]);
         }
         Ok(is_whole)

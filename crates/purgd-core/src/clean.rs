@@ -42,10 +42,25 @@ impl Plan {
         catalog: &Catalog,
         open: &OpenFiles,
         is_confirmed: bool,
+        seen: Option<Seen>,
     ) {
         let step = next_step(finding, catalog, open, is_confirmed);
-        let mut item = plan_item(finding, step);
+        let mut item = PlanItem {
+            seen,
+            ..plan_item(finding, step)
+        };
         if item.step == Step::Ready {
+            for copy in self
+                .items
+                .iter_mut()
+                .filter(|other| other.step == Step::Ready)
+            {
+                if let Some(other) = &copy.copy_of
+                    && other.starts_with(&item.path)
+                {
+                    copy.step = Step::Refused(both_would_move(other));
+                }
+            }
             let shared = shared([&item.path], &HashSet::new());
             self.may_free_more |= shared > 0;
             item.bytes = item.bytes.saturating_sub(shared);
@@ -70,6 +85,8 @@ pub struct PlanItem {
     name: String,
     /// It only moves if this one is still the same.
     pub copy_of: Option<PathBuf>,
+    /// It only moves if it still looks like this.
+    seen: Option<Seen>,
     pub step: Step,
 }
 
@@ -140,12 +157,16 @@ fn alone(finding: &Finding, inner: Option<&Path>, may_move: &HashSet<&Path>) -> 
         let error = format!("{} is inside and would move too.", inner.display());
         Failure::new(error, "Select both.")
     } else if let Some(other) = other.filter(|other| may_move.contains(other)) {
-        let error = format!("{} would move too, and one has to stay.", other.display());
-        Failure::new(error, "Choose only one.")
+        return Step::Refused(both_would_move(other));
     } else {
         return Step::Ready;
     };
     Step::Refused(why.into())
+}
+
+fn both_would_move(other: &Path) -> Reason {
+    let error = format!("{} would move too, and one has to stay.", other.display());
+    Failure::new(error, "Choose only one.").into()
 }
 
 /// Goes down the list in as few rounds as possible: only an inner one that is listed below the
@@ -175,6 +196,7 @@ fn plan_item(finding: &Finding, step: Step) -> PlanItem {
         entry: finding.entry.clone().into_owned(),
         name: finding.exact_name().to_owned(),
         copy_of: finding.may_be_copy_of.clone(),
+        seen: None,
         step,
     }
 }
@@ -228,6 +250,10 @@ pub(crate) fn open_quietly(path: &Path) -> io::Result<File> {
     open(OFlags::NOATIME).or_else(|_| open(OFlags::empty()))
 }
 
+pub const NEVER_WHOLE: &str =
+    "purgd never cleans all of it, as only you know what you need in there.";
+pub const CANNOT_READ: &str = "purgd can't read all of it, so it can't tell whether it is in use.";
+
 fn next_step(finding: &Finding, catalog: &Catalog, open: &OpenFiles, is_confirmed: bool) -> Step {
     let error = if let Some(error) = catalog.rules_error() {
         return Step::Refused(Reason::Other(error.into()));
@@ -238,13 +264,12 @@ fn next_step(finding: &Finding, catalog: &Catalog, open: &OpenFiles, is_confirme
     } else if finding.clean == Some(Clean::Tool) {
         return Step::Run(finding.entry.tool_command.clone().unwrap_or_default());
     } else if finding.clean == Some(Clean::NeverWhole) {
-        let error = "purgd never cleans all of it, as only you know what you need in there.";
         let next = "Remove what you don't need yourself.";
-        return Step::Refused(Failure::new(error, next).into());
+        return Step::Refused(Failure::new(NEVER_WHOLE, next).into());
     } else if !finding.path.starts_with(&catalog.home) {
         "It's outside your home folder, and purgd can't clean there yet."
     } else if finding.size_incomplete {
-        "purgd can't read all of it, so it can't tell whether it is in use."
+        CANNOT_READ
     } else if let Err(reason) = check_unused(&finding.path, open) {
         return Step::Refused(reason);
     } else if finding.verdict == Verdict::Review && !is_confirmed {
@@ -331,7 +356,14 @@ fn check(item: &PlanItem, catalog: &Catalog, stop: &AtomicBool) -> Result<(), Re
 
     let look = || Ok::<_, Reason>(OpenFiles::current().map_err(Failure::from)?);
     let Some(other) = &item.copy_of else {
-        return check_unused(path, &look()?);
+        check_unused(path, &look()?)?;
+        return match item.seen {
+            Some(before) if seen(path)? != before => {
+                let error = "It changed since you saw it in the list.";
+                Err(Failure::new(error, "Look at it again.").into())
+            }
+            _ => Ok(()),
+        };
     };
     let compared = copies::compare(path, other, catalog, stop, &|_| {})?;
     let open = look()?;
@@ -356,6 +388,29 @@ pub(crate) fn check_unused(path: &Path, open: &OpenFiles) -> Result<(), Reason> 
         return Ok(());
     }
     Err(Reason::InUse(programs.into_iter().cloned().collect()))
+}
+
+/// How something looked, with all that is in it. Any change, also of a name or inside a file, makes
+/// the newest one newer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Seen {
+    newest: (i64, i64),
+    count: usize,
+}
+
+pub(crate) fn seen(path: &Path) -> Result<Seen, Reason> {
+    let mut seen = Seen {
+        newest: (i64::MIN, 0),
+        count: 0,
+    };
+    let mut look = |_: &Path, meta: &Metadata| {
+        seen.newest = seen.newest.max((meta.ctime(), meta.ctime_nsec()));
+        seen.count += 1;
+    };
+    let meta = fs::symlink_metadata(path).map_err(|_| Failure::from(TrashError::Gone))?;
+    look_at_all(path, &meta, &HashSet::new(), &mut look)
+        .map_err(|error| Failure::new(format!("It can't be checked: {error}."), ""))?;
+    Ok(seen)
 }
 
 /// Never follows symlinks, and leaves out what is in `others`.

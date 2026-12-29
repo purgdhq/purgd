@@ -2,16 +2,16 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use purgd_core::engine::{Engine, Failure, Found, Progress, Report, quote};
+use purgd_core::engine::{Engine, Failure, Found, Group, Progress, Report, quote};
 use serde_json::json;
 
 use crate::Outcome;
 use crate::explain::system;
 use crate::list::{End, List};
 use crate::screen::{
-    Line, Screen, Span, alarm, bar, bold, dim, green, look_first, next, plain, yellow,
+    FEW, Line, Screen, Span, alarm, bar, bold, dim, green, look_first, next, plain, yellow,
 };
-use crate::text::{count, size};
+use crate::text::{count, names, shorten, size, width_of};
 
 /// Items below this are not worth a line of their own.
 pub const SMALL: u64 = 1_000_000;
@@ -99,7 +99,8 @@ pub fn find_one<'e>(
     text: &str,
 ) -> Result<One<'e>, Failure> {
     let home = screen.home.clone();
-    let known = screen.working(&engine.stop, "Checking it", || engine.known(text))?;
+    let checking = format!("Checking {}", shorten(text, 40));
+    let known = screen.working(&engine.stop, &checking, || engine.known(text))?;
     end_if_stopped(engine)?;
     if let Some(found) = known {
         let item = found.report().look_up(text, &home)?;
@@ -231,7 +232,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
         let can_pick = screen.can_ask && engine.rules_error().is_none() && !items.is_empty();
         if !can_pick {
             screen.print_all(head);
-            print_all(&list, &report, screen);
+            print_all(&list, &found, &report, screen);
             advise(engine, &found, &report, screen);
             return Ok(true);
         }
@@ -253,14 +254,14 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
 }
 
 /// Every item, for scripts and where nobody can press keys.
-fn print_all(list: &List, report: &Report, screen: &mut Screen) {
+fn print_all(list: &List, found: &Found, report: &Report, screen: &mut Screen) {
     let mut lines = Vec::new();
-    if report.safe.items + report.review.items > 0 {
+    if !report.choose(&[], true).items.is_empty() {
         lines.push(Vec::new());
         lines.extend(list.lines(screen));
     }
     lines.extend(screen.page(&[system(report, screen)]));
-    if let Some(note) = in_use_note(report) {
+    if let Some(note) = in_use_note(found, report, screen) {
         lines.extend([Vec::new(), note]);
     }
     if !report.not_compared.is_empty() {
@@ -276,21 +277,47 @@ fn print_all(list: &List, report: &Report, screen: &mut Screen) {
     screen.print_all(lines);
 }
 
-pub fn in_use_note(report: &Report) -> Option<Line> {
-    let text = match report.in_use().len() {
+/// Names what would be in the list if no program used it, or says how much it is.
+pub fn in_use_note(found: &Found, report: &Report, screen: &Screen) -> Option<Line> {
+    let items = report.in_use();
+    let named = items.iter().map(|item| report.items[*item].finding);
+    let mut all: Vec<_> = named.clone().map(|f| f.entry.name.clone()).collect();
+    let text = match all.len() {
         0 => return None,
-        1 => "1 more is in use and stays.".to_owned(),
-        more => format!("{more} more are in use and stay."),
+        1 => format!("   {} stays, because it is in use.", all[0]),
+        many => format!(
+            "   {} stay, because they are in use.",
+            names(&all, many, " and ")
+        ),
     };
-    Some(vec![dim(format!("   {text} Why: purgd explain"))])
+    // Two with the same name would not say which.
+    all.sort_unstable();
+    all.dedup();
+    let is_clear = items.len() <= FEW && all.len() == items.len();
+    if is_clear && (screen.is_piped() || width_of(&text) < screen.width) {
+        return Some(vec![dim(text)]);
+    }
+    let freed: Vec<_> = items.iter().copied().zip(named.map(|f| f.freed)).collect();
+    let (number, bytes) = (count(items.len(), "item"), size(found.bytes(&freed)));
+    let (stay, they_are) = match items.len() {
+        1 => ("stays", "it is"),
+        _ => ("stay", "they are"),
+    };
+    let text = format!("   {number}, {bytes}, {stay} because {they_are} in use.");
+    Some(vec![dim(text + "  See which: purgd explain")])
+}
+
+/// Cleans what was found in this scan.
+pub fn command(found: &Found, screen: &Screen) -> String {
+    match found.folder.as_os_str().is_empty() {
+        true => "purgd clean".to_owned(),
+        false => format!("purgd clean {}", quote(&screen.tidy(&found.folder))),
+    }
 }
 
 /// The end of a scan.
 fn advise(engine: &Engine, found: &Found, report: &Report, screen: &mut Screen) {
-    let clean = match found.folder.as_os_str().is_empty() {
-        true => "purgd clean".to_owned(),
-        false => format!("purgd clean {}", quote(&screen.tidy(&found.folder))),
-    };
+    let clean = command(found, screen);
     if engine.rules_error().is_some() {
         let title = alarm("Your rules have a mistake, so purgd can't clean.");
         screen.advise(title, "purgd rules check");
@@ -299,12 +326,21 @@ fn advise(engine: &Engine, found: &Found, report: &Report, screen: &mut Screen) 
     } else if report.review.items > 0 {
         screen.advise_free(look_first, report.review.bytes, &clean);
     } else {
-        screen.end(all_tidy());
+        screen.end(all_tidy(found, report));
     }
 }
 
-pub fn all_tidy() -> Line {
-    vec![green("✓  "), bold("All tidy.")]
+/// For when nothing is offered. In one folder purgd may not know any of the files.
+pub fn all_tidy(found: &Found, report: &Report) -> Line {
+    let is_everything = found.folder.as_os_str().is_empty();
+    let has_own_files = !report.in_group(Group::Yours).is_empty();
+    let text = match (is_everything, has_own_files) {
+        (true, _) => "All tidy.",
+        // Those can be ticked in the list.
+        (false, true) => "Nothing here that purgd can clean by itself.",
+        (false, false) => "Nothing here that purgd can clean.",
+    };
+    vec![green("✓  "), bold(text)]
 }
 
 /// Only the groups with something in them.

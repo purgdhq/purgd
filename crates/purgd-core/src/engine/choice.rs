@@ -46,7 +46,8 @@ impl Report<'_> {
     ) -> HashSet<usize> {
         let is_enough = |i: &&usize| {
             let item = &self.items[**i];
-            opened.contains(i) || item.reviewed || item.finding.entry.tick_in_list
+            let needs_no_look = item.group == Group::Yours || item.finding.entry.tick_in_list;
+            opened.contains(i) || item.reviewed || needs_no_look
         };
         ticked.iter().filter(is_enough).copied().collect()
     }
@@ -61,9 +62,12 @@ impl Report<'_> {
         }
         if is_all && is_asked {
             items.extend(self.in_group(Group::Review));
+            items.extend(self.in_group(Group::Yours));
         }
         let mut items: Vec<_> = items.into_iter().collect();
-        items.sort_by_key(|i| self.items[*i].finding.place_in_plan());
+        // What is in no sum is last.
+        let is_yours = |i: usize| self.items[i].group == Group::Yours;
+        items.sort_by_key(|i| (is_yours(*i), self.items[*i].finding.place_in_plan()));
         let is_safe = |i: &&usize| self.items[**i].group == Group::Safe;
         Choice {
             ticked: items.iter().filter(is_safe).copied().collect(),

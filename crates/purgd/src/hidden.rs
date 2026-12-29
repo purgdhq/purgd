@@ -104,11 +104,13 @@ pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
     let folders = folders.filter(|path| quote(path) == **path).take(3);
     let folders: Vec<_> = folders.map(String::as_str).collect();
     if hidden.disks.is_empty() {
-        screen.end([plain("   purgd can't tell on this filesystem.")]);
+        screen.end([plain(
+            "   purgd can't tell what is hidden on this filesystem.",
+        )]);
     } else if !folders.is_empty() {
         let command = format!("sudo du -xsh {}", folders.join(" "));
         // People should know that before they run it as root.
-        let title = next("Want their sizes? It only reads.");
+        let title = next("Want the sizes of these folders? The command only reads.");
         screen.advise(title, &command);
     } else if let Some(snapshots) = hidden.snapshots.first() {
         screen.advise(next("Want to see the snapshots?"), &snapshots.command);
@@ -140,7 +142,7 @@ fn in_short(hidden: &Hidden) -> Vec<Line> {
         };
         let programs = names(&programs, FEW, " and ");
         let text = format!(
-            "{} more comes back when {programs} {restart}.",
+            "{} in deleted files is free again when {programs} {restart}.",
             size(deleted)
         );
         lines.push(fact("Deleted", text));
@@ -218,7 +220,7 @@ fn about(disk: &Disk) -> Vec<Line> {
     }
     if matches!(&*disk.fs_type, "btrfs" | "xfs" | "bcachefs" | "f2fs") {
         lines.push(more(format!(
-            "{} needs some of it for itself.",
+            "{} needs some of this space for itself.",
             disk.fs_type
         )));
     }

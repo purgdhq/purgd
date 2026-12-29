@@ -30,6 +30,7 @@ use crate::keys::Key;
 use crate::screen::picture::SPINNER;
 use crate::screen::{Screen, plain};
 use crate::tests::{Demo, rules_for_filled};
+use crate::text::count;
 use crate::{Cli, finish, obey};
 
 const START: &str = "$ purgd";
@@ -773,7 +774,7 @@ fn a_list_stays_where_it_is_while_its_keys_change() {
         session.wait_for(if is_clean {
             "to the Trash?"
         } else {
-            "Enter explains"
+            "Space ticks,"
         });
         let list = |terminal: &Terminal| {
             let lines = shown(terminal).into_iter().enumerate();
@@ -784,16 +785,16 @@ fn a_list_stays_where_it_is_while_its_keys_change() {
         };
         let first = list(&session.terminal);
         assert!(first.len() > 2, "{first:?}");
-        let (list_keys, question) = ("Enter explains", "Enter confirms");
+        let (list_keys, question) = ("Space ticks,", "Enter confirms");
         let start = if is_clean { ESCAPE } else { "x" };
         for (key, ready) in [
             (start, list_keys),
             ("c", question),
             (ESCAPE, list_keys),
             ("\r", "Esc goes back, q"),
-            (ESCAPE, "Enter explains"),
-            (" ", "Enter explains"),
-            (" ", "Enter explains"),
+            (ESCAPE, "Space ticks,"),
+            (" ", "Space ticks,"),
+            (" ", "Space ticks,"),
             ("c", question),
         ] {
             session.press(key);
@@ -924,7 +925,7 @@ fn after_a_yes_the_list_stays_and_says_what_happened() {
         signs("   [ ]"),
         signs("   [!]"),
     );
-    assert_eq!(all, (22, 1, 1, 2), "{text}");
+    assert_eq!(all, (22, 1, 1, 1), "{text}");
     // Its reason is in its row, and nowhere else.
     let failed = after.iter().find(|line| line.contains("Item 15")).unwrap();
     assert!(failed.contains("✕") && !failed.contains("~/f15"), "{text}");
@@ -976,7 +977,7 @@ fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
         let is_row = |line: &&String| line.contains(" MB  ") || line.contains(" kB  ");
         let rows = after.iter().filter(is_row);
         let rows = rows.count();
-        let hidden = format!("  {} more", 24 - rows);
+        let hidden = format!("  {} more in the list", 24 - rows);
         assert!(rows < 24 && text.contains(&hidden), "{text}");
         if is_asked {
             let inside = after[..result].iter().filter(|line| line.contains(" ✕ "));
@@ -986,7 +987,7 @@ fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
             let (inside, below) = (inside.count(), below.count());
             assert_eq!(below, (changed.len() - inside).min(3), "{text}");
             let more = changed.len() - inside - below;
-            let more = (more > 0).then(|| format!("{more} more left as is."));
+            let more = (more > 0).then(|| format!("{} left as is.", count(more, "more item")));
             assert!(more.is_none_or(|more| text.contains(&more)), "{text}");
         }
     };
@@ -1033,7 +1034,7 @@ fn ctrl_c_before_the_first_one_moved_changes_nothing() {
     assert!(!row.contains('✕') && text.contains("   [✓]"), "{text}");
     let end = [
         "Nothing was moved.",
-        "!  Stopped. The rest stays where it was.",
+        "!  Stopped. 1 item stays where it was.",
     ];
     assert_eq!(left[left.len() - 2..], end, "{text}");
     assert!(demo.path("Downloads/v.mp4").exists());
@@ -1085,7 +1086,10 @@ fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
             list.last().unwrap().ends_with("items to the Trash"),
             "{text}"
         );
-        assert!(list.iter().any(|line| line.ends_with(" more")), "{text}");
+        assert!(
+            list.iter().any(|line| line.ends_with(" more in the list")),
+            "{text}"
+        );
     };
     thread::scope(|scope| {
         for (columns, rows) in [(60, 30), (45, 24), (80, 12)] {
@@ -1119,7 +1123,7 @@ fn ctrl_c_halfway_shows_what_moved_and_what_did_not() {
     let after = shown(&session.terminal);
     let text = after.join("\n");
     assert!(
-        text.contains("!  Stopped. The rest stays where it was."),
+        text.contains("!  Stopped. ") && text.contains(" items stay where they were."),
         "{text}"
     );
     let mut moved = 0;
@@ -1176,7 +1180,10 @@ fn ctrl_c_without_keys_finishes_the_item_and_says_what_moved() {
             "{text}"
         );
         assert!(
-            text.ends_with("!  Stopped. The rest stays where it was."),
+            text.ends_with(&format!(
+                "!  Stopped. {} items stay where they were.",
+                24 - moved
+            )),
             "{text}"
         );
         // The log knows how all of them ended.
@@ -1539,7 +1546,7 @@ fn a_long_delete_list_scrolls_and_stays_with_its_result() {
     let text = left.join("\n");
     let done = left.iter().filter(|line| line.trim().starts_with("✓ "));
     // The result has the same sign.
-    let hidden = format!("  {} more", 24 - (done.count() - 1));
+    let hidden = format!("  {} more in the list", 24 - (done.count() - 1));
     assert!(left.len() < 24 && text.contains(&hidden), "{text}");
     assert!(
         !text.contains("Keep them") && !text.contains("undone"),

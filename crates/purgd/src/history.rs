@@ -4,7 +4,7 @@ use serde_json::json;
 
 use crate::Outcome;
 use crate::screen::{Line, Screen, Span, bold, dim, green, label, plain, yellow};
-use crate::text::size;
+use crate::text::{count, size};
 
 const BARS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 const MONTHS: &str = "JanFebMarAprMayJunJulAugSepOctNovDec";
@@ -45,7 +45,7 @@ pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
     if runs.len() > limit {
         let more = runs.len() - limit;
         rows.push(vec![dim(format!(
-            "  {more} older. To see them all: purgd history -v"
+            "  {more} older entries. To see all: purgd history -v"
         ))]);
     }
     screen.show(&[vec![head], chart(&history, screen), rows, vec![note]]);
@@ -111,7 +111,10 @@ pub fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
         [_, _, ..] if run.what == What::Delete => {
             format!("{} items from the Trash", run.items.len())
         }
-        [first, second, _, ..] => format!("{first}, {second}, {} more", run.items.len() - 2),
+        [first, second, _, ..] => format!(
+            "{first}, {second}, {}",
+            count(run.items.len() - 2, "more item")
+        ),
         names => names.join(", "),
     };
     if let Some(why) = &run.error {

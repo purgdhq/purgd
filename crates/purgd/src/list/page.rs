@@ -17,7 +17,7 @@ impl List<'_> {
         };
         let (entry, _) = self.here();
         let entry = &self.entries[entry];
-        let keys = match (details.is_ok() && self.may_tick(entry), entry.tick()) {
+        let keys = match (details.is_ok() && self.may_tick(entry, None), entry.tick()) {
             (false, _) => "Esc goes back, q leaves",
             (true, Tick::All) => "Space unticks it, Esc goes back, q leaves",
             (true, _) => "Space ticks it, Esc goes back, q leaves",

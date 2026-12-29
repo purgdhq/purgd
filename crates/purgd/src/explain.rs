@@ -7,8 +7,8 @@ use serde_json::json;
 use crate::Outcome;
 use crate::scan::{listed, look};
 use crate::screen::{
-    Line, Screen, Span, Style, ago, bold, count, dim, green, label, look_first, next, plain, size,
-    yellow,
+    Line, Screen, Span, Style, ago, bold, count, dim, green, label, look_first, names, next, plain,
+    size, yellow,
 };
 use crate::steps::{Step, Steps, keep, progress};
 
@@ -162,14 +162,11 @@ fn shared(details: &Details, screen: &Screen) -> Vec<Line> {
     if finding.shared == 0 {
         return Vec::new();
     }
-    let others = &details.shared_with;
-    let names = others.iter().take(3);
-    let mut names: Vec<_> = names.map(|other| screen.tidy(other.as_ref())).collect();
-    if others.len() > 3 {
-        names.push(format!("{} more", others.len() - 3));
-    }
+    let others = details.shared_with.iter();
+    let others: Vec<_> = others.map(|other| screen.tidy(other.as_ref())).collect();
+    let others = names(&others, " and ");
     let (all, freed) = (size(finding.shared), size(finding.freed));
-    let text = format!("{all} here is also used by {}.", names.join(" and "));
+    let text = format!("{all} here is also used by {others}.");
     let rest = format!("It stays when you clean this, so it isn't counted in {freed}.");
     vec![fact("Shared", text), vec![dim("").left(17), dim(rest)]]
 }

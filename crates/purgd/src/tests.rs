@@ -18,7 +18,7 @@ use purgd_fixtures::Fixture;
 use serde_json::{Value, json};
 
 use crate::keys::Key;
-use crate::screen::{Screen, label, plain, shorten, size, width_of};
+use crate::screen::{Screen, label, names, plain, shorten, size, width_of};
 use crate::{Cli, fail, help, obey};
 
 const YES: Key = Key::Enter;
@@ -608,6 +608,10 @@ fn text_on_the_screen() {
         text.contains("\npurgd ") && text.contains("\nFirst time here\n"),
         "{text}"
     );
+    let all = ["a", "b", "c", "d", "e"].map(str::to_owned);
+    let joined = [1, 2, 3, 5].map(|number| names(&all[..number], " and "));
+    assert_eq!(joined, ["a", "a and b", "a, b and c", "a, b, c and 2 more"]);
+    assert_eq!(names(&all, ", "), "a, b, c, 2 more");
     for (bytes, text) in [(999_600, "1 MB"), (99_960_000_000, "100 GB")] {
         assert_eq!(size(bytes), text);
     }

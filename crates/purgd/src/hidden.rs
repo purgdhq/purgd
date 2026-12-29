@@ -5,7 +5,7 @@ use serde_json::json;
 use crate::Outcome;
 use crate::explain::{fact, head};
 use crate::scan::{SMALL, look};
-use crate::screen::{Line, Screen, count, dim, label, next, plain, size};
+use crate::screen::{Line, Screen, count, dim, label, names, next, plain, size};
 use crate::steps::keep;
 
 /// The part of `purgd scan`, if it is worth showing.
@@ -35,7 +35,7 @@ pub fn part(report: &Report, screen: &Screen) -> Vec<Line> {
                 rows.extend(row(size(rest), "Not visible to purgd", note(refused(disk))));
             }
             if disk.deleted_bytes >= SMALL {
-                let programs = note(Some(few(&disk.programs, ", ")));
+                let programs = note(Some(names(&disk.programs, ", ")));
                 rows.extend(row(
                     size(disk.deleted_bytes),
                     "Deleted, still open",
@@ -117,7 +117,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
 }
 
 fn about(disk: &Disk) -> Vec<Line> {
-    let places = few(&disk.places, " and ");
+    let places = names(&disk.places, " and ");
     let mut seen = size(disk.scanned_bytes);
     for swap in disk.swap_files.iter().filter(|swap| swap.is_scanned) {
         let (path, bytes) = (&swap.path, size(swap.bytes));
@@ -130,7 +130,7 @@ fn about(disk: &Disk) -> Vec<Line> {
     ];
     let more = |text: String| vec![dim("").left(17), dim(text)];
     if disk.deleted_bytes > 0 {
-        let (bytes, programs) = (size(disk.deleted_bytes), few(&disk.programs, " and "));
+        let (bytes, programs) = (size(disk.deleted_bytes), names(&disk.programs, " and "));
         lines.push(fact(
             "Deleted",
             format!("{bytes}, still open in {programs}"),
@@ -155,7 +155,7 @@ fn about(disk: &Disk) -> Vec<Line> {
     };
     lines.push(fact("Not visible", size(rest)));
     if let Some(folders) = refused(disk) {
-        let shown = few(&disk.need_root, ", ");
+        let shown = names(&disk.need_root, ", ");
         let text = match disk.need_root.len() {
             0 => format!("{folders}."),
             _ => format!("{folders}: {shown}."),
@@ -224,18 +224,4 @@ fn refused(disk: &Disk) -> Option<String> {
 
 fn needs_root(snapshots: &purgd_core::hidden::Snapshots) -> bool {
     snapshots.command.starts_with("sudo ")
-}
-
-/// Such as `firefox, code, 2 more`.
-fn few(names: &[String], and: &str) -> String {
-    let mut texts: Vec<_> = names.iter().take(3).cloned().collect();
-    if names.len() > 3 {
-        texts.push(format!("{} more", names.len() - 3));
-        return texts.join(", ");
-    }
-    let last = texts.pop().unwrap_or_default();
-    match texts.is_empty() {
-        true => last,
-        false => format!("{}{and}{last}", texts.join(", ")),
-    }
 }

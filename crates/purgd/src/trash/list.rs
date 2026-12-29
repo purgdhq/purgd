@@ -76,7 +76,7 @@ impl List {
         let about = screen.about_row("Was at ", &screen.tidy(&here.path), by);
         let ticked = self.ticked();
         let step = match ticked.is_empty() {
-            true => Err("Tick what you want back, then r restores it"),
+            true => Err("Tick it, then r restores it"),
             false => Ok(format!("r restores {}", sum(&ticked))),
         };
         let keys = screen.about_keys("↑↓ move, Space ticks, d deletes for good, q leaves");

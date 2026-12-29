@@ -2,6 +2,7 @@ mod pattern;
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -496,6 +497,12 @@ impl Catalog {
 
     fn is_rule(&self, entry: &Entry) -> bool {
         self.rules.iter().any(|rule| std::ptr::eq(rule, entry))
+    }
+
+    /// The names of built-in entries that are meant, each once.
+    pub(crate) fn names(&self, is_meant: impl Fn(&str) -> bool) -> BTreeSet<&str> {
+        let names = self.built_in.iter().map(|entry| &*entry.name);
+        names.filter(|name| is_meant(name)).collect()
     }
 
     /// The places that are the same for everyone, apart from where the user moved them.

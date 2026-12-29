@@ -18,15 +18,17 @@ What each release brought is in the [changelog](../CHANGELOG.md).
 - **The `purgd` command,** with `--json` for scripts.
 - **What other programs leave behind:** old Snap versions, unused Flatpak runtimes and old kernels.
 - **Downloads:** old installers, unused AppImages and copies of files you have elsewhere.
+- **One list** of all that takes space, known or not, to look, sort, choose and clean, for the whole disk or one folder.
 
 ## Next
 
-1. **More installers.** `.rpm` and Flatpak downloads found as soon as they're installed, as `.deb` files are now.
-2. **More copies.** Exact duplicates outside Downloads, and after that similar photos.
-3. **`purgd remove <app>`.** An app and all that belongs to it: cache, settings, data and menu entries, each explained. The app itself is removed by its package tool, with the command shown. The rest goes to the Trash, and settings and data need a look first. This also finds what apps left behind that are already gone.
-4. **`purgd schedule weekly`.** A systemd user timer that cleans only Safe items, logs it and tells you.
-5. **System folders.** A read-only scanner with its own polkit prompt, for system folders and the sizes of other users' homes. Cleanups such as `apt clean` become fixed actions, each with its own prompt.
-6. **Hardening.** Fuzzed path checks, race tests, and limits on time and memory checked in CI.
+1. **`purgd remove <app>`.** An app and all that belongs to it: cache, settings, data and menu entries, each explained. The app itself is removed by its package tool, with the command shown. The rest goes to the Trash, and settings and data need a look first. This also finds what apps left behind that are already gone.
+2. **More installers.** `.rpm` and Flatpak downloads found as soon as they're installed, as `.deb` files are now.
+3. **More copies.** Exact duplicates anywhere in your home folder, where one always stays. After that, similar photos.
+4. **Old versions of tools,** such as compilers and runtimes that a newer one replaced.
+5. **`purgd schedule weekly`.** A systemd user timer that cleans only Safe items, logs it and tells you.
+6. **System folders.** A read-only scanner with its own polkit prompt, for system folders and the sizes of other users' homes. Cleanups such as `apt clean` become fixed actions, each with its own prompt.
+7. **Hardening.** Fuzzed path checks, race tests, and limits on time and memory checked in CI.
 
 ## Later
 
@@ -41,4 +43,4 @@ What each release brought is in the [changelog](../CHANGELOG.md).
 - Tools that aren't installed (dpkg, docker, journalctl) are skipped with a note, never an error.
 - User rules are TOML, reach only inside the home folder, and never outrank the safety rules.
 - Empty folders and broken links stay. They take almost no space, and programs can need them.
-- Each scan is fresh: findings are never read from an old scan.
+- A saved scan only says where to look, for a day. Everything there is checked again before it is shown, and once more when it moves.

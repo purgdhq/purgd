@@ -211,7 +211,7 @@ impl Screen {
 
     /// If not, only the result stays on the screen, without what led to it.
     pub fn has_room_for_more(&self) -> bool {
-        self.is_terminal && self.is_tall() && !self.options.quiet && !self.options.json
+        self.is_terminal && self.height >= 16 && !self.options.quiet && !self.options.json
     }
 
     pub fn is_piped(&self) -> bool {

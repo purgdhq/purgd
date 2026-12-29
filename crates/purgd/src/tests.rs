@@ -1352,6 +1352,27 @@ fn long_names_are_shortened_in_what_stays() {
     demo.plain(&restore).has(&[long, &folder]);
 }
 
+#[test]
+fn what_is_known_but_not_there_is_told_in_one_line() {
+    let demo = Demo::new();
+    // Also right after it was cleaned.
+    assert!(demo.plain("clean npm --yes").is_done);
+    for (text, name) in [
+        ("npm", "npm cache"),
+        ("npm-cache", "npm cache"),
+        ("firefox-cache", "Firefox cache"),
+        // Several things have this name.
+        ("codex", "codex"),
+    ] {
+        for command in ["explain", "clean"] {
+            let shown = demo.plain(&format!("{command} {text}"));
+            assert!(!shown.is_done, "{}", shown.text);
+            let line = format!("✕  {name}: there is nothing here now.");
+            assert_eq!(shown.text.trim(), line, "{command} {text}");
+        }
+    }
+}
+
 /// The last picture of a list or a question, without what came before.
 fn last_list(shown: &Shown) -> &str {
     let start = shown.text.rfind("✓  Scanned").max(shown.text.rfind("Plan"));

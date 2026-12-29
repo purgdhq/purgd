@@ -11,7 +11,7 @@ A disk cleaner for Linux that explains before it cleans.
 [![CI](https://github.com/purgdhq/purgd/actions/workflows/ci.yml/badge.svg)](https://github.com/purgdhq/purgd/actions/workflows/ci.yml)
 [![License: GPL v3+](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-<img src="docs/images/scan.png" alt="purgd scan: what is safe to clean, what needs a look, and the biggest safe items" width="820">
+<img src="docs/images/scan.png" alt="purgd scan: what is safe to clean, what needs a look, what purgd doesn't know, and one list of it all, the largest first" width="820">
 
 [Website](https://purgdhq.github.io/) &nbsp; [Docs](https://purgdhq.github.io/docs/) &nbsp; [What’s new](https://purgdhq.github.io/whats-new/)
 
@@ -33,7 +33,7 @@ You can also [read the script first or build from source](#other-ways-to-install
 
 Most cleaners show a big number and a button. purgd tells you what each item is first.
 
-- **It explains.** For every item: what it is, what happens if it goes, and whether it comes back.
+- **It explains.** For every item: what it is and what happens if it goes.
 - **It asks.** You see the plan and the exact size before anything moves.
 - **It can be undone.** Cleaning moves items to your Trash, the same one your file manager uses.
 - **It stays on your machine.** No network, no telemetry, no account.
@@ -42,19 +42,23 @@ Most cleaners show a big number and a button. purgd tells you what each item is 
 
 ### 1. See what takes space
 
-`purgd scan` sorts what it finds into **Safe to clean**, **Needs a look** and **Kept** (the picture at the top).
+`purgd scan` lists what takes the most space, whatever it is (the picture at the top). Only what is **Safe** starts ticked. What purgd doesn't know is **Unknown**, and you decide about it.
+
+Move with ↑↓, open a folder with →, tick with Space, sort with `s`, and clean with `c`.
+
+Working on a project? `purgd scan .` looks only at the folder you are in.
 
 ### 2. Understand one item
 
-`purgd explain` tells you what an item is and what happens if you remove it.
+Press Enter on an item, or run `purgd explain npm`. It tells you what the item is and what happens if you remove it. `purgd explain` alone shows what stays, and why.
 
-<img src="docs/images/explain.png" alt="purgd explain: what the npm cache is, what happens if it is removed, and that it comes back" width="820">
+<img src="docs/images/explain.png" alt="purgd explain: what the npm cache is and what happens if it is removed" width="820">
 
 ### 3. Clean what you choose
 
-`purgd clean` shows the plan with every item and its size. Nothing moves until you say yes.
+`purgd clean` uses your last scan, so it doesn't scan twice. It shows what goes and asks. Esc opens the list, to change what is ticked. Every item is checked again first, and nothing moves until you say yes.
 
-<img src="docs/images/clean.png" alt="purgd clean: the plan with each item ticked, and the question before anything moves" width="820">
+<img src="docs/images/clean.png" alt="purgd clean: what goes, with sizes, and the question before anything moves" width="820">
 
 ### 4. Change your mind
 
@@ -82,12 +86,15 @@ purgd cleans only inside your home folder. For the rest, it shows the command if
 
 | Command | What it does |
 |---|---|
-| `purgd scan` | Shows what takes space, grouped by how safe it is to clean |
+| `purgd scan` | Lists what takes space, to explain, choose and clean right there |
+| `purgd scan <folder>` | The same for one folder, such as `.` or `~/dev` |
+| `purgd explain` | Shows what stays, and why: in use, system and hidden space |
 | `purgd explain <item>` | Explains one item, and what happens if it goes |
 | `purgd explain hidden` | Says where used space is that no file accounts for |
-| `purgd clean` | Shows the plan, asks, then moves the chosen items to the Trash |
-| `purgd clean --yes` | Moves every Safe item without asking. Never touches Needs a look |
-| `purgd clean --review <item>` | Also offers an item that needs a look |
+| `purgd clean` | Shows what goes, from the last scan, asks, then moves it to the Trash |
+| `purgd clean <item>` | Only this item, or this folder |
+| `purgd clean -s` | Scans first, instead of using the last scan |
+| `purgd clean -y` | Moves every Safe item without asking. Never anything else |
 | `purgd trash` | Lists what purgd moved, to restore or delete for good |
 | `purgd history` | Shows every clean, restore and delete, with sizes |
 | `purgd rules` | Shows your own rules. `purgd rules check` finds mistakes in them |
@@ -98,11 +105,12 @@ Add `--json` to any command for exact sizes in bytes, in a form that scripts can
 
 Every item gets one verdict.
 
-| Verdict | Meaning | Cleaned by `--yes`? |
+| Verdict | Meaning | Cleaned by `-y`? |
 |---|---|---|
 | **Safe** | Recreated automatically, such as package caches. Any condition, like "only when the app isn't running", is one purgd checks itself. | Yes |
-| **Needs a look** | Only you can judge, such as build output or old downloads. You open it and confirm it first. | Never |
-| **Keep** | Your files and the apps you use. | Never |
+| **Needs a look** | Only you can judge, such as build output or old downloads. It is never ticked for you, and most items have to be opened first. | Never |
+| **Unknown** | What purgd doesn't know, such as your own folders. It can go to the Trash only after you opened its card and ticked it yourself. Main folders such as Documents never go whole. | Never |
+| **Keep** | What has to stay, such as installed apps and their settings. | Never |
 | **Protected** | System and private locations such as `~/.ssh`. Never cleaned, never listed. | Never |
 
 ### Your own rules
@@ -125,7 +133,7 @@ verdict = "safe"
 older-than-days = 30
 ```
 
-`purgd clean --yes` moves what is Safe without asking. Use `verdict = "review"` if you want to look first. `safe-if` also becomes Needs a look in your own rules, because purgd can't check your condition.
+`purgd clean -y` moves what is Safe without asking. Use `verdict = "review"` if you want to look first. `safe-if` also becomes Needs a look in your own rules, because purgd can't check your condition.
 
 Rules only reach inside your home folder, and can never make a private or protected location cleanable. `purgd rules` shows what each rule covers, and `purgd rules check` finds mistakes.
 

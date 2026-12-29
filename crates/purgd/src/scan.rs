@@ -163,10 +163,11 @@ fn scanning(state: State, used: Option<u64>, sign: Span, screen: &Screen) -> Vec
 }
 
 fn took(what: &str, seconds: f64) -> Line {
-    vec![
-        green("✓  "),
-        plain(format!("Scanned {what} in {seconds:.1} s")),
-    ]
+    let time = match seconds {
+        ..0.1 => format!("{:.0} ms", seconds * 1000.0),
+        _ => format!("{seconds:.1} s"),
+    };
+    vec![green("✓  "), plain(format!("Scanned {what} in {time}"))]
 }
 
 /// With the first of the `details` that fits.
@@ -210,7 +211,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
             return Ok(true);
         }
         if screen.options.quiet {
-            screen.print_all(sums(&report));
+            screen.print_all(sums(&report, screen));
             return Ok(true);
         }
         let bytes = size(report.scanned_bytes);
@@ -219,7 +220,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
             None => bytes,
         };
         let mut head = vec![Vec::new(), took(&what, report.seconds)];
-        let sums = sums(&report);
+        let sums = sums(&report, screen);
         if !sums.is_empty() {
             head.extend([vec![Vec::new()], sums].concat());
         }
@@ -342,7 +343,7 @@ pub fn all_tidy(found: &Found, report: &Report) -> Line {
 }
 
 /// Only the groups with something in them.
-fn sums(report: &Report) -> Vec<Line> {
+fn sums(report: &Report, screen: &Screen) -> Vec<Line> {
     let groups = [
         (green("Safe to clean"), report.safe),
         (yellow("Needs a look"), report.review),
@@ -355,8 +356,12 @@ fn sums(report: &Report) -> Vec<Line> {
     let mut lines: Vec<_> = lines.collect();
     if report.unknown.items > 0 {
         let bytes = bold(size(report.unknown.bytes)).right(8);
-        let decide = dim("   purgd can't tell, you decide");
-        lines.push(vec![plain("   "), plain("Unknown").left(16), bytes, decide]);
+        let mut line = vec![plain("   "), plain("Unknown").left(16), bytes];
+        let used = line.iter().map(Span::width).sum();
+        let decide =
+            ["   purgd can't tell, you decide", "   you decide"].map(|text| vec![dim(text)]);
+        line.extend(screen.first_that_fits(&decide, used));
+        lines.push(line);
     }
     if report.trash_bytes >= SMALL {
         let trash = size(report.trash_bytes);

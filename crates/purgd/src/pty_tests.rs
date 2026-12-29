@@ -814,7 +814,7 @@ fn a_list_stays_where_it_is_while_its_keys_change() {
     };
     thread::scope(|scope| {
         for words in ["scan", "clean"] {
-            for (columns, rows) in [(100, 40), (80, 24), (45, 24), (100, 14)] {
+            for (columns, rows) in [(100, 40), (80, 24), (45, 24), (45, 16), (100, 14)] {
                 scope.spawn(move || check(words, columns, rows));
             }
         }
@@ -1215,7 +1215,7 @@ fn a_second_ctrl_c_without_keys_ends_it_at_once() {
 
 #[test]
 fn low_windows_and_quiet_only_get_the_short_result() {
-    for (words, columns, rows) in [("clean --yes", 100, 23), ("clean --yes -q", 100, 40)] {
+    for (words, columns, rows) in [("clean --yes", 100, 15), ("clean --yes -q", 100, 40)] {
         let (status, left) = Session::purgd(&Demo::new(), words, columns, rows).end();
         assert!(
             status.success() && left[0].starts_with("✓  Moved "),
@@ -1224,7 +1224,7 @@ fn low_windows_and_quiet_only_get_the_short_result() {
     }
     // The question already said what isn't included.
     let demo = Demo::new();
-    let mut session = Session::purgd(&demo, "clean", 100, 23);
+    let mut session = Session::purgd(&demo, "clean", 100, 15);
     session.wait_for("to the Trash?");
     session.press("\r");
     let (_, left) = session.end();
@@ -1426,7 +1426,7 @@ fn a_long_delete_list_shows_all_before_the_yes() {
 
     // Without room for the list only the result is left, with the first names.
     let demo = full_demo();
-    let mut session = Session::purgd(&demo, "trash delete", 80, 23);
+    let mut session = Session::purgd(&demo, "trash delete", 80, 15);
     session.wait_for("Keep them");
     session.press("\x1b[D\r");
     let (_, left) = session.end();

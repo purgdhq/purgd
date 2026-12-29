@@ -7,11 +7,11 @@ use std::sync::atomic::Ordering;
 
 use serde::Serialize;
 
-use super::find::{find, slug};
+use super::find::{find, slug, starts_with_words};
 use super::scan::is_large;
 use super::{Failure, Found, Order, Reason, Result};
 use crate::assess::{About, Finding, Source};
-use crate::catalog::{BUILT_IN, Clean, Entry, Size, Verdict};
+use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, Size, Verdict};
 use crate::clean::CANNOT_READ;
 use crate::downloads::InUse;
 use crate::hidden::Hidden;
@@ -87,6 +87,8 @@ pub struct Report<'f> {
     pub not_compared: &'f BTreeSet<String>,
     #[serde(skip)]
     downloads_in_use: &'f BTreeMap<PathBuf, InUse>,
+    #[serde(skip)]
+    catalog: &'f Catalog,
     #[serde(skip)]
     pub(super) folder: &'f Path,
     /// This has a line of its own.
@@ -249,6 +251,7 @@ impl Found<'_> {
             hidden: &self.hidden,
             not_compared: &self.not_compared,
             downloads_in_use: &self.downloads_in_use,
+            catalog: &self.engine.catalog,
             folder: &self.folder,
             trash: items
                 .iter()
@@ -361,6 +364,16 @@ impl Report<'_> {
             };
             let error = format!("{text} is {state}, so purgd didn't look at it.");
             return Err(Failure::new(error, next));
+        }
+        let is_meant = |name: &str| {
+            let id = slug(name);
+            id == text || starts_with_words(&id, text)
+        };
+        let names: Vec<_> = self.catalog.names(is_meant).into_iter().collect();
+        if !names.is_empty() {
+            let name = if let [only] = names[..] { only } else { text };
+            let error = format!("{name}: there is nothing here now.");
+            return Err(Failure::new(error, ""));
         }
         Err(Failure::with_command(
             format!("purgd does not recognise {text}."),

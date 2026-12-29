@@ -7,8 +7,8 @@ use crate::text::{ago, shorten, size, width_of};
 pub const START: usize = 16;
 /// Room for names, so that short ones don't bring the last column close.
 const SHORTEST: usize = 28;
-/// "Last changed".
-const AGE: usize = 12;
+/// "12 months ago".
+const AGE: usize = 13;
 
 /// How wide the names and the times are. The same for every state of a list, so that nothing moves
 /// to the side.

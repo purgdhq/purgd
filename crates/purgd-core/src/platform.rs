@@ -1,6 +1,7 @@
 //! Parsers take text and readers take a root folder, so that tests can use samples.
 
 mod distro;
+mod files;
 mod home;
 mod mounts;
 mod open_files;
@@ -11,11 +12,12 @@ use std::{fmt, fs, io};
 use crate::failure::Failure;
 
 pub use distro::{Distro, Family};
+pub use files::FileId;
+pub(crate) use files::{BLOCK, FileState, device_number, id_of, on_disk};
 pub use home::Home;
 pub use mounts::{Mount, MountKind, Space, current_mounts, parse_mounts, space};
 pub(crate) use mounts::{is_local_disk, mount_holding, other_places, unescape};
-pub(crate) use open_files::{BLOCK, FileState, device_number, id_of, on_disk};
-pub use open_files::{FileId, OpenFiles};
+pub use open_files::OpenFiles;
 
 #[derive(Debug)]
 pub enum PlatformError {

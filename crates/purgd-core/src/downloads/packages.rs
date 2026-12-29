@@ -6,22 +6,22 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use super::{Download, Search, installer};
+use super::{Download, Installer, Search};
 use crate::dpkg::{self, Installed, Package, Read, compare};
 use crate::platform::FileState;
 
 /// For each one, why it isn't needed any more. Only what is certain.
-pub(super) fn no_longer_needed<'d>(
+pub(super) fn no_longer_needed(
     search: &Search,
-    downloads: impl Iterator<Item = &'d Download>,
+    installers: &[(&Download, &Installer)],
 ) -> HashMap<PathBuf, String> {
     let Search {
         places, dpkg, stop, ..
     } = *search;
     let mut read = Vec::new();
-    for download in downloads {
+    for (download, _) in installers {
         let name = download.name.to_string_lossy().to_lowercase();
-        if !name.ends_with(".deb") || installer(download).is_none() {
+        if !name.ends_with(".deb") {
             continue;
         }
         let package = dpkg::read(places.root, &download.path, stop);
@@ -30,7 +30,7 @@ pub(super) fn no_longer_needed<'d>(
             break;
         }
         if is_unchanged(download) {
-            read.push((download, package));
+            read.push((*download, package));
         }
     }
     if read.is_empty() {

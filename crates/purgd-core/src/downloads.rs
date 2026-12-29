@@ -24,6 +24,7 @@ use crate::dpkg::Status;
 use crate::leftovers::Places;
 use crate::platform::{FileId, OpenFiles, id_of, on_disk};
 use crate::walker::{DAY, Scan};
+use copies::Copies;
 
 /// Next to a download that isn't complete yet.
 const UNFINISHED: [&str; 3] = [".part", ".crdownload", ".aria2"];
@@ -68,6 +69,18 @@ struct Download {
     meta: Metadata,
 }
 
+impl Download {
+    /// Some downloads get the date they had on the server, so when it arrived counts too.
+    fn newest(&self) -> i64 {
+        self.meta.mtime().max(self.meta.ctime())
+    }
+
+    fn finding(&self, entry: Cow<'static, Entry>) -> Finding<'static> {
+        let (path, id, size) = (self.path.clone(), id_of(&self.meta), on_disk(&self.meta));
+        Finding::new(Source::Download, entry, path, id, size, self.newest())
+    }
+}
+
 pub(crate) struct Search<'a> {
     pub places: &'a Places<'a>,
     pub scan: &'a Scan,
@@ -94,114 +107,101 @@ pub(crate) enum InUse {
 /// Adds old installers and possible copies to the findings, and takes their size off the Downloads
 /// folder.
 pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
-    let Search {
-        places,
-        catalog,
-        open,
-        now,
-        ..
-    } = *search;
-    let home = &places.home.path;
     let is_downloads = |found: &Finding| {
         // Never true for a rule of the user.
-        found.entry.is_downloads() && found.path.starts_with(home)
+        found.entry.is_downloads() && found.path.starts_with(&search.places.home.path)
     };
     let Some(outer) = findings.iter().position(is_downloads) else {
         return LeftOut::default();
     };
-    let (folder, id) = (findings[outer].path.clone(), findings[outer].id);
-    let is_same = |meta: &Metadata| meta.is_dir() && id_of(meta) == id;
-    let owner = match fs::symlink_metadata(&folder) {
-        Ok(meta) if is_same(&meta) => meta.uid(),
-        _ => return LeftOut::default(),
-    };
-    let Ok(names) = names_in(&folder) else {
+    let Some((downloads, in_use)) = downloads_in(&findings[outer], search) else {
         return LeftOut::default();
     };
-    if is_synced(&folder, home) {
-        return LeftOut::default();
-    }
-    let mounted = mounted_images(places.root);
-    let menus = LazyCell::new(|| menu_entries(places));
+    let menus = LazyCell::new(|| menu_entries(search.places));
     let may_be_used = |download: &Download| {
         let can_start = download.meta.mode() & 0o111 != 0;
         let menus = || menus.as_ref();
         can_start || menus().is_none_or(|menus| is_named(&download.name, menus))
     };
-    let mut in_use = BTreeMap::new();
-    let downloads = names.into_iter().filter_map(|name| {
-        let path = folder.join(&name);
-        let meta = fs::symlink_metadata(&path).ok()?;
-        let is_own = meta.is_file() && meta.uid() == owner && meta.nlink() == 1;
-        if !is_own || is_unfinished(&path) {
-            return None;
-        }
-        let is_known = catalog
-            .find(&path)
-            .is_some_and(|found| found.entry.is_downloads());
-        if !is_known {
-            return None;
-        }
-        if let Some(programs) = open.in_use.get(&id_of(&meta)) {
-            in_use.insert(path, InUse::Programs(programs.clone()));
-            return None;
-        }
-        if mounted.iter().any(|image| image.is(&name, &meta)) {
-            in_use.insert(path, InUse::Mounted);
-            return None;
-        }
-        Some(Download { path, name, meta })
+    let Copies {
+        found: mut copies,
+        not_compared,
+    } = copies::find(search, &downloads, &findings[outer], findings);
+    let (copied, others): (Vec<_>, Vec<_>) = downloads
+        .iter()
+        .partition(|download| copies.contains_key(&download.path) && !may_be_used(download));
+    let copied = copied.into_iter().map(|download| Finding {
+        may_be_copy_of: copies.remove(&download.path),
+        ..download.finding(Cow::Borrowed(&BUILT_IN.downloads.copy))
     });
-    let downloads: Vec<_> = downloads.collect();
-    let mut copies = copies::find(search, &downloads, &findings[outer], findings);
-    copies.found.retain(|path, _| {
-        let download = downloads.iter().find(|download| download.path == *path);
-        download.is_some_and(|download| !may_be_used(download))
-    });
-    let is_copy = |download: &Download| copies.found.contains_key(&download.path);
-    let packages = downloads.iter().filter(|download| !is_copy(download));
-    let mut done = packages::no_longer_needed(search, packages);
-    for download in downloads {
-        // Some downloads get the date they had on the server, so when it arrived counts too.
-        let newest = download.meta.mtime().max(download.meta.ctime());
-        let copy_of = copies.found.remove(&download.path);
+    let mut found: Vec<_> = copied.collect();
+
+    let others = others.into_iter();
+    let installers = others.filter_map(|download| Some((download, installer(download)?)));
+    let installers: Vec<_> = installers.collect();
+    let mut done = packages::no_longer_needed(search, &installers);
+    for (download, installer) in installers {
         let why = done.remove(&download.path);
-        let entry = match &copy_of {
-            Some(_) => &BUILT_IN.downloads.copy,
-            None => {
-                let Some(installer) = installer(&download) else {
-                    continue;
-                };
-                let days = installer.entry.older_than_days;
-                let is_old = days.is_some_and(|days| now - newest >= i64::from(days) * DAY);
-                if !is_old && why.is_none() || installer.is_app && may_be_used(&download) {
-                    continue;
-                }
-                &installer.entry
-            }
-        };
-        let entry = match why {
-            None => Cow::Borrowed(entry),
+        let days = installer.entry.older_than_days.map(i64::from);
+        let is_old = days.is_some_and(|days| search.now - download.newest() >= days * DAY);
+        if !is_old && why.is_none() || installer.is_app && may_be_used(download) {
+            continue;
+        }
+        let mut entry = Cow::Borrowed(&installer.entry);
+        if why.is_some() {
             // Not the `reason` of a finding, as that is why something can't be cleaned.
-            condition => {
-                let mut entry = entry.clone();
-                entry.condition = condition;
-                Cow::Owned(entry)
-            }
-        };
-        let size = on_disk(&download.meta);
-        findings[outer].freed = findings[outer].freed.saturating_sub(size);
-        let (path, id) = (download.path, id_of(&download.meta));
+            entry.to_mut().condition = why;
+        }
+        found.push(download.finding(entry));
+    }
+    found.sort_by(|one, other| one.path.cmp(&other.path));
+    for found in found {
+        findings[outer].freed = findings[outer].freed.saturating_sub(found.freed);
         findings.push(Finding {
-            may_be_copy_of: copy_of,
             outer: Some(outer),
-            ..Finding::new(Source::Download, entry, path, id, size, newest)
+            ..found
         });
     }
     LeftOut {
-        not_compared: copies.not_compared,
+        not_compared,
         in_use,
     }
+}
+
+/// Those that nothing speaks against, and those in use. `None` if the folder can't be read, is
+/// another one than in the scan, or is the same on other computers.
+fn downloads_in(
+    outer: &Finding,
+    search: &Search,
+) -> Option<(Vec<Download>, BTreeMap<PathBuf, InUse>)> {
+    let folder = &outer.path;
+    let meta = fs::symlink_metadata(folder).ok()?;
+    let is_same = meta.is_dir() && id_of(&meta) == outer.id;
+    if !is_same || is_synced(folder, &search.places.home.path) {
+        return None;
+    }
+    let owner = meta.uid();
+    let mounted = mounted_images(search.places.root);
+    let (mut downloads, mut in_use) = (Vec::new(), BTreeMap::new());
+    for name in names_in(folder).ok()? {
+        let path = folder.join(&name);
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let is_own = meta.is_file() && meta.uid() == owner && meta.nlink() == 1;
+        let known = || search.catalog.find(&path);
+        if !is_own || is_unfinished(&path) || !known().is_some_and(|it| it.entry.is_downloads()) {
+            continue;
+        }
+        if let Some(programs) = search.open.in_use.get(&id_of(&meta)) {
+            in_use.insert(path, InUse::Programs(programs.clone()));
+        } else if mounted.iter().any(|image| image.is(&name, &meta)) {
+            in_use.insert(path, InUse::Mounted);
+        } else {
+            downloads.push(Download { path, name, meta });
+        }
+    }
+    Some((downloads, in_use))
 }
 
 fn is_unfinished(path: &Path) -> bool {

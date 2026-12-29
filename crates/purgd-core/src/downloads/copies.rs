@@ -16,7 +16,7 @@ use crate::assess::{About, Finding};
 use crate::catalog::Catalog;
 use crate::clean::shares_all;
 use crate::failure::Failure;
-use crate::platform::{FileId, id_of};
+use crate::platform::{FileId, FileState, id_of};
 use crate::walker::Scan;
 
 /// Smaller ones aren't worth a question.
@@ -266,21 +266,10 @@ fn parts(path: &Path) -> io::Result<Vec<u8>> {
     Ok(parts)
 }
 
-/// Which file is there, and what changes if somebody writes to it.
-#[derive(PartialEq, Eq)]
-pub(crate) struct State([(FileId, u64, [i64; 4]); 2]);
-
-impl State {
-    pub(crate) fn of(copy: &Path, other: &Path) -> io::Result<Self> {
-        let state = |path: &Path| {
-            let meta = fs::symlink_metadata(path)?;
-            let modified = [meta.mtime(), meta.mtime_nsec()];
-            let changed = [meta.ctime(), meta.ctime_nsec()];
-            let times = [modified[0], modified[1], changed[0], changed[1]];
-            io::Result::Ok((id_of(&meta), meta.len(), times))
-        };
-        Ok(Self([state(copy)?, state(other)?]))
-    }
+/// Of the copy and of the other one.
+pub(crate) fn states(copy: &Path, other: &Path) -> io::Result<[FileState; 2]> {
+    let state = |path| io::Result::Ok(FileState::of(&fs::symlink_metadata(path)?));
+    Ok([state(copy)?, state(other)?])
 }
 
 /// Compares every byte. Fails if they aren't the same, or if that isn't certain. `progress` gets
@@ -291,7 +280,7 @@ pub(crate) fn compare(
     catalog: &Catalog,
     stop: &AtomicBool,
     progress: &dyn Fn(u64),
-) -> Result<State, Failure> {
+) -> Result<[FileState; 2], Failure> {
     let shown = other.display();
     let fail = |text: String| Failure::new(text, "");
     let unsure = |error: io::Error| match error.kind() {
@@ -307,10 +296,10 @@ pub(crate) fn compare(
         let text = format!("purgd no longer knows that the other one stays: {shown}");
         return Err(fail(text));
     }
-    let before = State::of(copy, other).map_err(unsure)?;
+    let before = states(copy, other).map_err(unsure)?;
     let differs = || fail(format!("It isn't the same as {shown}, so it stays."));
-    let [(own_id, size, _), (other_id, other_size, _)] = before.0;
-    if own_id == other_id || size != other_size {
+    let [own, kept] = &before;
+    if own.id == kept.id || own.length != kept.length {
         return Err(differs());
     }
     let files = [
@@ -318,7 +307,7 @@ pub(crate) fn compare(
         open_in_place(other).map_err(unsure)?,
     ];
     let mut buffers = [vec![0; 1 << 20], vec![0; 1 << 20]];
-    let mut done = 0;
+    let (size, mut done) = (own.length, 0);
     while done < size {
         if stop.load(Ordering::Relaxed) {
             return Err(fail("Stopped. Nothing was changed.".to_owned()));
@@ -334,7 +323,7 @@ pub(crate) fn compare(
         done += length as u64;
         progress(done);
     }
-    match State::of(copy, other).map_err(unsure)? == before {
+    match states(copy, other).map_err(unsure)? == before {
         true => Ok(before),
         false => Err(changed()),
     }

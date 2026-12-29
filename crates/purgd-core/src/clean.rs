@@ -14,7 +14,7 @@ use rustix::fs::{FsWord, OFlags};
 
 use crate::assess::{Assessment, Finding};
 use crate::catalog::{Catalog, Clean, Entry, Verdict};
-use crate::downloads::copies::{self, State};
+use crate::downloads::copies;
 use crate::failure::{Failure, Reason};
 use crate::platform::{FileId, OpenFiles, id_of, on_disk};
 use crate::store::{Action, Status, Store, What};
@@ -296,7 +296,7 @@ fn check(item: &PlanItem, catalog: &Catalog, stop: &AtomicBool) -> Result<(), Re
     check_unused(path, &open)?;
     check_unused(other, &open)?;
     // Nothing slow comes between this and the move.
-    match State::of(path, other).is_ok_and(|now| now == compared) {
+    match copies::states(path, other).is_ok_and(|now| now == compared) {
         true => Ok(()),
         false => Err(copies::changed().into()),
     }

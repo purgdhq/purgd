@@ -3,13 +3,12 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use super::{Download, Search, installer};
 use crate::dpkg::{self, Installed, Package, Read, compare};
-use crate::platform::id_of;
+use crate::platform::FileState;
 
 /// For each one, why it isn't needed any more. Only what is certain.
 pub(super) fn no_longer_needed<'d>(
@@ -30,7 +29,7 @@ pub(super) fn no_longer_needed<'d>(
             // The next ones could be just as slow.
             break;
         }
-        if is_same(download) {
+        if is_unchanged(download) {
             read.push((download, package));
         }
     }
@@ -69,16 +68,7 @@ pub(super) fn no_longer_needed<'d>(
 }
 
 /// Whether nobody changed it while it was read.
-fn is_same(download: &Download) -> bool {
-    let state = |meta: &fs::Metadata| {
-        let modified = (meta.mtime(), meta.mtime_nsec());
-        (
-            id_of(meta),
-            meta.len(),
-            modified,
-            (meta.ctime(), meta.ctime_nsec()),
-        )
-    };
+fn is_unchanged(download: &Download) -> bool {
     let now = fs::symlink_metadata(&download.path);
-    now.is_ok_and(|now| state(&now) == state(&download.meta))
+    now.is_ok_and(|now| FileState::of(&now) == FileState::of(&download.meta))
 }

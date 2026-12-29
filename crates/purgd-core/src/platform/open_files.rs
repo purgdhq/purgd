@@ -213,6 +213,26 @@ fn parse_map_line(line: &[u8]) -> Option<MappedFile> {
     Some(((number(major)?, number(minor)?), inode, path.into()))
 }
 
+/// Which file it is, and what changes if somebody writes to it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileState {
+    pub id: FileId,
+    pub length: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl FileState {
+    pub(crate) fn of(meta: &Metadata) -> Self {
+        Self {
+            id: id_of(meta),
+            length: meta.len(),
+            modified: (meta.mtime(), meta.mtime_nsec()),
+            changed: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+}
+
 /// The system counts in these, whatever the filesystem uses.
 pub(crate) const BLOCK: u64 = 512;
 

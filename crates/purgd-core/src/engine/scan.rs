@@ -129,6 +129,7 @@ impl Engine {
             stop: &self.stop,
         };
         let left_out = downloads::add(&search, &mut assessment.findings);
+        assessment.sort();
         (assessment, left_out)
     }
 }

@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::time::SystemTime;
 
+use purgd_core::clean::Step;
 use purgd_core::engine::{Choice, Engine, Group};
 use purgd_core::platform::{Home, Space, parse_mounts};
 use purgd_fixtures::Fixture;
@@ -219,4 +220,70 @@ fn only_what_purgd_moved_is_ours() {
             "{name}"
         );
     }
+}
+
+/// Everything else counts on the numbers of the items, so they have to change together.
+#[test]
+fn items_are_in_the_order_of_their_paths() {
+    let now = SystemTime::now();
+    let mut fixture = Fixture::new()
+        .file("me/.npm/_cacache/a", 3_000_000, now)
+        .file("me/.cache/pip/a", 1_000_000, now)
+        .file("me/Downloads/a", 1_000_000, now);
+    for i in 10..30 {
+        fixture = fixture
+            .file(&format!("me/dev/{i}/Cargo.toml"), 10, now)
+            .file(&format!("me/dev/{i}/target/a"), 1_000_000 + i * 10_000, now)
+            // One that is inside another.
+            .file(&format!("me/dev/{i}/node_modules/x/package.json"), 10, now)
+            .file(&format!("me/dev/{i}/package.json"), 10, now);
+    }
+    let engine = common::engine(&fixture);
+    let me = &engine.home.path;
+    fs::create_dir(me.join(".cache/pip/inner")).unwrap();
+    fs::hard_link(me.join(".npm/_cacache/a"), me.join(".cache/pip/inner/b")).unwrap();
+    let rules = me.join(".config/purgd/rules.toml");
+    fs::create_dir_all(rules.parent().unwrap()).unwrap();
+    let inner = "[[entry]]\npath = '~/.cache/pip/inner'\nverdict = 'safe'\n";
+    fs::write(rules, inner).unwrap();
+    let engine = common::engine(&fixture);
+
+    let found = engine.scan(&|_| {}).unwrap();
+    let report = found.report();
+    let paths: Vec<_> = report.items.iter().map(|item| &item.finding.path).collect();
+    assert!(paths.len() > 40 && paths.is_sorted(), "{paths:#?}");
+    for item in &report.items {
+        let outer = item
+            .finding
+            .outer
+            .map(|outer| &report.items[outer].finding.path);
+        assert!(outer.is_none_or(|outer| item.finding.path.starts_with(outer)));
+        let at = report
+            .find(&item.finding.path.to_string_lossy(), me)
+            .unwrap();
+        assert_eq!(report.items[at].finding.path, item.finding.path);
+    }
+    let at = |path: &str| report.find(path, me).unwrap();
+    let [npm, pip, inner] = ["~/.npm/_cacache", "~/.cache/pip", "~/.cache/pip/inner"].map(at);
+    assert_eq!(report.items[inner].finding.outer, Some(pip));
+
+    // The file with two names is only free again if both go.
+    let file = common::disk(&me.join(".npm/_cacache/a"));
+    let ready = |items: &[usize]| -> Vec<_> {
+        let items = items.iter();
+        items
+            .map(|item| (*item, report.items[*item].finding.freed))
+            .collect()
+    };
+    let alone = found.bytes(&ready(&[npm])) + found.bytes(&ready(&[inner]));
+    assert_eq!(found.bytes(&ready(&[npm, inner])), alone + file);
+    let plan = found.plan(
+        &[at("~/dev/17/target")].into(),
+        &[at("~/dev/17/target")].into(),
+    );
+    assert_eq!(plan.items.len(), 1);
+    assert_eq!(
+        (&plan.items[0].path, &plan.items[0].step),
+        (&me.join("dev/17/target"), &Step::Ready)
+    );
 }

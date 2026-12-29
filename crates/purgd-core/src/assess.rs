@@ -181,6 +181,31 @@ impl<'a> Finding<'a> {
 }
 
 impl Assessment<'_> {
+    /// By path. Several threads read the folders, so without this the order is another one each
+    /// time. Outer ones stay before those inside them.
+    pub fn sort(&mut self) {
+        let by_path = |one: &Finding, other: &Finding| one.path.cmp(&other.path);
+        let mut order: Vec<_> = (0..self.findings.len()).collect();
+        order.sort_by(|one, other| by_path(&self.findings[*one], &self.findings[*other]));
+        let mut places = vec![0; order.len()];
+        for (new, old) in order.into_iter().enumerate() {
+            places[old] = new;
+        }
+        self.findings.sort_by(by_path);
+        for outer in self.findings.iter_mut().filter_map(|f| f.outer.as_mut()) {
+            *outer = places[*outer];
+        }
+        let shared = std::mem::take(&mut self.shared).into_iter();
+        let shared = shared.map(|(mut names, bytes)| {
+            for name in names.iter_mut().flatten() {
+                *name = places[*name];
+            }
+            names.sort_unstable();
+            (names, bytes)
+        });
+        self.shared = shared.collect();
+    }
+
     /// A file with several names only counts if all of them are in the selection.
     pub fn freed(&self, selection: impl IntoIterator<Item = usize>) -> u64 {
         let selection: HashSet<_> = selection.into_iter().map(Some).collect();

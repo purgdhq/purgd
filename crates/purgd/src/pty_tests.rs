@@ -1484,7 +1484,7 @@ fn leaving_the_trash_names_the_items_with_one_total_each() {
         session.wait_until("the list again", |terminal| !terminal.text().contains(said));
     };
     // The largest is the first: npm, pip, yarn, thumbnails.
-    act(" r", "✕ ");
+    act(" r", "Nothing was restored.");
     act("\x1b[B r", "✓  Restored ");
     act(" r", "✓  Restored ");
     fs::remove_dir(&in_the_way).unwrap();

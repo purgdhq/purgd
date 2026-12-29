@@ -177,7 +177,7 @@ pub fn explain(
             .sort_by_key(|place| (place.len(), place.clone()));
         disk.work_out_the_rest();
     }
-    disks.sort_by_key(|disk| Reverse(disk.used_bytes));
+    disks.sort_by_cached_key(|disk| (Reverse(disk.used_bytes), disk.places.clone()));
     Hidden {
         snapshots: snapshots(&disks, scan, mounts, root),
         disks,

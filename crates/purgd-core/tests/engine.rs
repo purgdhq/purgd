@@ -1,3 +1,6 @@
+use std::fs;
+use std::time::SystemTime;
+
 use purgd_core::engine::Engine;
 use purgd_core::platform::{Home, Space, parse_mounts};
 use purgd_fixtures::Fixture;
@@ -63,4 +66,49 @@ fn every_disk_and_every_zfs_dataset_counts_once() {
         };
         assert_eq!(engine.used().1, expected, "{mounts}");
     }
+}
+
+/// Created in both orders, as filesystems list the oldest first, the newest first or in no order.
+#[test]
+fn equal_ones_inside_an_item_are_listed_by_name() {
+    let names: Vec<_> = (10..30).map(|i| format!("file-{i}")).collect();
+    let add = |fixture: Fixture, path: String| fixture.file(&path, 5000, SystemTime::now());
+    let first = names.iter().map(|name| format!("me/.cache/pip/{name}"));
+    let last = names.iter().rev();
+    let last = last.map(|name| format!("me/.cache/yarn/{name}"));
+    let fixture = first.chain(last).fold(Fixture::new(), add);
+    let mut engine = Engine::new(Home::new(fixture.root().join("me")), Vec::new()).unwrap();
+    engine.root = fixture.root();
+    let found = engine.scan(&|_| {}).unwrap();
+    let report = found.report();
+    assert_eq!(report.items.len(), 2);
+    for item in &report.items {
+        let details = found.explain(item, &|_| {}).unwrap();
+        let inside: Vec<_> = details.inside.into_iter().map(|inner| inner.name).collect();
+        assert_eq!(inside, names);
+    }
+}
+
+#[test]
+fn equal_ones_in_the_trash_are_listed_by_path() {
+    let now = SystemTime::now();
+    let fixture = Fixture::new();
+    let home = Home::new(fixture.root().join("me"));
+    let engine = Engine::new(home, Vec::new()).unwrap();
+    // Both names give the same id, and only a space comes before a dot.
+    let mut fixture = fixture;
+    for (name, path) in [("x 1", "/z"), ("x.1", "/a"), ("y", "/b")] {
+        let info = format!("me/.local/share/Trash/info/{name}.trashinfo");
+        fixture = fixture
+            .file(&format!("me/.local/share/Trash/files/{name}"), 5000, now)
+            .file(&info, 0, now);
+        let text = format!("[Trash Info]\nPath={path}\nDeletionDate=2026-12-01T10:00:00\n");
+        fs::write(fixture.root().join(info), text).unwrap();
+    }
+    let trash = engine.trash().unwrap();
+    let list = trash
+        .iter()
+        .map(|item| (item.path.to_str().unwrap(), &*item.id));
+    let list: Vec<_> = list.collect();
+    assert_eq!(list, [("/a", "x-1"), ("/b", "y"), ("/z", "x-1-2")]);
 }

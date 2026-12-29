@@ -109,6 +109,28 @@ fn what_is_left_is_worked_out_for_each_disk() {
 }
 
 #[test]
+fn equal_disks_are_listed_by_path() {
+    let now = SystemTime::now();
+    let fixture = Fixture::new().file("a/a", 5000, now).file("b/a", 5000, now);
+    let root = fixture.root();
+    let (one, two) = (("a", "ext4 /dev/a", ""), ("b", "ext4 /dev/b", ""));
+    for lines in [[one, two], [two, one]] {
+        let mounts = mounts(&root, &lines);
+        let roots: Vec<PathBuf> = mounts.iter().map(|m| m.mount_point.clone()).collect();
+        let scan = walk(&roots, &[], &mounts);
+        let hidden = explain(&scan, &OpenFiles::default(), &mounts, &root, ten);
+        let places: Vec<_> = hidden.disks.iter().map(|disk| &disk.places[0]).collect();
+        assert_eq!(
+            places,
+            [
+                &*root.join("a").to_string_lossy(),
+                &*root.join("b").to_string_lossy()
+            ]
+        );
+    }
+}
+
+#[test]
 fn only_worth_showing_if_it_is_much() {
     let fixture = Fixture::new();
     let (_, mut hidden) = one_disk(&fixture, &OpenFiles::default(), "ext4");

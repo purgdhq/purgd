@@ -793,13 +793,13 @@ fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
             assert!(more.is_none_or(|more| text.contains(&more)), "{text}");
         }
         assert!(!text.contains("↑↓"), "{text}");
-        // It moves in the order of the list, from 29 to 10, so the list only goes down.
+        // It moves in the order of the list, from 10 to 29, so the list only goes down.
         let pictures = session.terminal.pictures.iter();
         let pictures = pictures.filter(|picture| picture.contains("Moving to the Trash"));
         let mut tops: Vec<_> = pictures.filter_map(|picture| top(picture)).collect();
         tops.dedup();
         assert!(
-            tops.len() > 3 && tops.is_sorted_by(|a, b| a > b),
+            tops.len() > 3 && tops.is_sorted_by(|a, b| a < b),
             "{tops:?}"
         );
     }

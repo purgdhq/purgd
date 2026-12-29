@@ -1,5 +1,6 @@
 //! One door in: everything that the CLI and the app can do.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -415,7 +416,8 @@ impl Engine {
             });
         let mut list: Vec<_> = list.collect();
         // The newest gets the plain name, so that means the last one cleaned.
-        list.sort_by_key(|item| std::cmp::Reverse(item.moved));
+        // The path decides between equal ones.
+        list.sort_by_cached_key(|item| (Reverse(item.moved), item.path.clone()));
         let mut ids = HashSet::new();
         for item in &mut list {
             let (name, mut number) = (item.id.clone(), 1);
@@ -426,7 +428,8 @@ impl Engine {
         }
         let now = now();
         let day = |time| (time - now) / (24 * 60 * 60);
-        list.sort_by_key(|item| std::cmp::Reverse((item.moved.map(day), item.bytes)));
+        // Equal ones keep the order from above.
+        list.sort_by_key(|item| Reverse((item.moved.map(day), item.bytes)));
         Ok(list)
     }
 
@@ -650,7 +653,7 @@ impl Found<'_> {
             })
         });
         let mut inside: Vec<_> = inside.collect();
-        inside.sort_by_key(|inner| std::cmp::Reverse(inner.bytes));
+        inside.sort_by_cached_key(|inner| (Reverse(inner.bytes), inner.name.clone()));
         inside
     }
 
@@ -681,6 +684,8 @@ impl Found<'_> {
         let free = free.filter(|item| !used.contains_key(item));
         let catalog = &self.engine.catalog;
         let mut plan = clean::plan(&self.assessment, catalog, &free.collect(), confirmed);
+        let mut used: Vec<_> = used.into_iter().collect();
+        used.sort_by_key(|(item, _)| findings[*item].place());
         for (item, reason) in used {
             let (finding, step) = (&findings[item], Step::Refused(reason));
             plan.items.push(clean::plan_item(finding, step));

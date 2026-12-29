@@ -413,6 +413,20 @@ fn named_items_are_listed_with_the_largest_first() {
     let names = ["npm cache", "pip cache", "Yarn cache", "Rust build output"];
     let places = names.map(|name| shown.text.find(name).unwrap());
     assert!(places.is_sorted(), "{}", shown.text);
+
+    // Equal ones by their path.
+    let names = ["item-a", "item-b", "item-c", "item-d"];
+    let rule = |name| format!("[[entry]]\npath = '~/{name}'\nverdict = 'safe'\nname = '{name}'\n");
+    let demo = Demo::with_rules(&names.map(rule).concat());
+    for name in ["item-c", "item-a", "item-d", "item-b"] {
+        fs::create_dir(demo.path(name)).unwrap();
+        fs::write(demo.path(name).join("a"), vec![1; 2_000_000]).unwrap();
+    }
+    for words in ["clean item-c item-a item-d item-b", "clean", "scan --all"] {
+        let shown = demo.plain(words).text;
+        let places = names.map(|name| shown.find(&format!("~/{name}")).unwrap());
+        assert!(places.is_sorted(), "{words}: {shown}");
+    }
 }
 
 #[test]

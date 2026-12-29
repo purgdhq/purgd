@@ -129,6 +129,12 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Assess
 }
 
 impl Finding<'_> {
+    /// The place in every list: the largest first. The path decides between equal ones, as each
+    /// filesystem lists its files in another order.
+    pub fn place(&self) -> (Reverse<u64>, &Path) {
+        (Reverse(self.freed), &self.path)
+    }
+
     /// For a possible copy, only once every byte was compared.
     pub fn exact_name(&self) -> &str {
         match self.may_be_copy_of {
@@ -159,7 +165,8 @@ impl Assessment<'_> {
         }
         others.remove(&Some(finding));
         let mut others: Vec<(_, u64)> = others.into_iter().collect();
-        others.sort_by_key(|(name, bytes)| (Reverse(*bytes), *name));
+        let path = |i: usize| &self.findings[i].path;
+        others.sort_by_key(|(name, bytes)| (Reverse(*bytes), name.map(path)));
         others.into_iter().map(|(name, _)| name).collect()
     }
 }

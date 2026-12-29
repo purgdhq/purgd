@@ -1,4 +1,3 @@
-use std::cmp::Reverse;
 use std::iter;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -118,7 +117,7 @@ pub fn of(report: &Report, group: Group) -> Vec<usize> {
     let items = report.items.iter().enumerate();
     let items = items.filter(|(_, item)| item.group == group && item.finding.freed > 0);
     let mut items: Vec<_> = items.map(|(i, _)| i).collect();
-    items.sort_by_key(|i| Reverse(report.items[*i].finding.freed));
+    items.sort_by_key(|i| report.items[*i].finding.place());
     items
 }
 

@@ -275,6 +275,66 @@ fn the_largest_moves_first_but_never_before_what_is_inside() {
     }
 }
 
+/// A scan has them in the order of the disk, which differs from one filesystem to the next.
+#[test]
+fn equal_ones_move_in_the_order_of_their_paths() {
+    let folders = ["b", "a", "a/in", "d", "c", "big"];
+    let rule =
+        |path: &&str| format!("[[entry]]\nname = 'x'\npath = '~/{path}'\nverdict = 'safe'\n");
+    let setup = Setup::new("", &folders.iter().map(rule).collect::<String>());
+    let me = setup.path("me");
+    let folder = |i: usize, name: &OsStr, parent, disk| Folder {
+        name: name.into(),
+        id: (1, i as u64),
+        parent,
+        totals: Totals {
+            disk,
+            ..Totals::default()
+        },
+        sensitive: false,
+    };
+    for order in [
+        ["b", "a", "d", "big", "c"],
+        ["c", "d", "big", "a", "b"],
+        ["a", "b", "big", "c", "d"],
+    ] {
+        let mut scan = Scan::default();
+        scan.folders.push(folder(1, me.as_os_str(), None, 100));
+        for name in order {
+            // Without what is inside, `a` is as large as the others.
+            let disk = match name {
+                "a" => 20,
+                "big" => 30,
+                _ => 10,
+            };
+            let i = scan.folders.len();
+            scan.folders
+                .push(folder(i + 1, name.as_ref(), Some(0), disk));
+            if name == "a" {
+                let inner = folder(i + 2, "in".as_ref(), Some(i as u32), 10);
+                scan.folders.push(inner);
+            }
+        }
+        let found = assess(&scan, &setup.catalog, &OpenFiles::default());
+        assert_eq!(found.findings.len(), folders.len());
+        let mut list: Vec<_> = found.findings.iter().collect();
+        list.sort_by_key(|finding| finding.place());
+        let list: Vec<_> = list.iter().map(|finding| finding.path.clone()).collect();
+        assert_eq!(
+            list,
+            ["big", "a", "a/in", "b", "c", "d"].map(|name| me.join(name))
+        );
+
+        let all = (0..folders.len()).collect();
+        let plan = plan(&found, &setup.catalog, &all, &HashSet::new());
+        let paths: Vec<_> = plan.items.into_iter().map(|item| item.path).collect();
+        assert_eq!(
+            paths,
+            ["a/in", "big", "a", "b", "c", "d"].map(|name| me.join(name))
+        );
+    }
+}
+
 #[test]
 fn everything_is_checked_again_before_it_moves() {
     type Change = fn(&Setup, &Path);

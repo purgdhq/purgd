@@ -50,8 +50,8 @@ pub enum Step {
     Refused(Reason),
 }
 
-/// In the list: whether it is Review, its size, and its finding.
-type Place = (bool, Reverse<u64>, usize);
+/// In the list: whether it is Review, and `Finding::place`.
+type Place<'f> = (bool, (Reverse<u64>, &'f Path));
 
 /// `confirmed` are those that the user opened and agreed to, which Review needs.
 pub fn plan(
@@ -110,15 +110,13 @@ pub fn plan(
 
 /// Goes down the list in as few rounds as possible: only an inner one that is listed below the
 /// one around it needs a round before that.
-fn order(findings: &[Finding], selection: &HashSet<usize>) -> Vec<(Reverse<usize>, Place)> {
-    let place = |(i, finding): (usize, &Finding)| {
-        (
-            finding.verdict == Verdict::Review,
-            Reverse(finding.freed),
-            i,
-        )
-    };
-    let places: Vec<Place> = findings.iter().enumerate().map(place).collect();
+fn order<'f>(
+    findings: &'f [Finding],
+    selection: &HashSet<usize>,
+) -> Vec<(Reverse<usize>, Place<'f>)> {
+    let places = findings.iter();
+    let places = places.map(|finding| (finding.verdict == Verdict::Review, finding.place()));
+    let places: Vec<Place> = places.collect();
     // How many rounds come after the one of each.
     let mut rounds = vec![0; findings.len()];
     // Those around others come first in the findings. If one isn't selected, then the ones

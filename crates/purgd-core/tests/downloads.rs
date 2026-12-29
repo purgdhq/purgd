@@ -199,7 +199,7 @@ fn what_is_open_or_mounted_stays() {
     assert_eq!(find("free.iso"), Ok(()));
     let unknown = find("other.iso").unwrap_err().error;
     assert!(
-        unknown.starts_with("purgd knows nothing about other.iso"),
+        unknown.starts_with("purgd does not recognise other.iso"),
         "{unknown}"
     );
 }

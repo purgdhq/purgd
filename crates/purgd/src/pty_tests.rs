@@ -909,7 +909,7 @@ fn after_a_yes_the_list_stays_and_says_what_happened() {
     let question = question.unwrap();
     assert!(after[question].starts_with("✓  Moved "), "{text}");
     assert!(
-        after[question].ends_with(", 22 items, to the Trash"),
+        after[question].ends_with(", 22 items to the Trash"),
         "{text}"
     );
     // Nothing comes after the result.
@@ -1084,7 +1084,7 @@ fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
             "{above} of {before}: {text}"
         );
         assert!(
-            list.last().unwrap().ends_with("items, to the Trash"),
+            list.last().unwrap().ends_with("items to the Trash"),
             "{text}"
         );
         assert!(list.join("\n").contains("more not shown"), "{text}");
@@ -1174,7 +1174,7 @@ fn ctrl_c_without_keys_finishes_the_item_and_says_what_moved() {
         let moved = moved(&demo);
         assert!((3..24).contains(&moved), "{words}: {text}");
         assert!(
-            text.contains(&format!(", {moved} items, to the Trash")),
+            text.contains(&format!(", {moved} items to the Trash")),
             "{text}"
         );
         assert!(

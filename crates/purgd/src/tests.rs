@@ -212,7 +212,7 @@ fn what_each_command_tells() {
         ),
         ("trash", &["The Trash is empty."]),
         ("history", &["Nothing was cleaned yet."]),
-        ("clean pip --yes", &["Moved 2 MB, 1 item, "]),
+        ("clean pip --yes", &["Moved 2 MB, 1 item to"]),
         (
             "trash",
             &["1 item, 2 MB.", "~/.cache/pip ", "purgd trash delete"],
@@ -351,7 +351,7 @@ fn yes_never_takes_review_items() {
         &["Not moved", "purgd explain old-app"],
     );
     let all = demo.plain("clean --yes");
-    assert!(all.has(&["✓  Moved 7 MB, 4 items, to the Trash\n"]).is_done);
+    assert!(all.has(&["✓  Moved 7 MB, 4 items to the Trash\n"]).is_done);
     assert!(demo.path("dev/old-app/target/a").exists() && demo.path("Downloads/a.iso").exists());
     assert!(!demo.path(".npm/_cacache").exists());
     let left = "Nothing was moved.\n\n2 items, 6 MB, need a look first.  purgd explain <item>\n";
@@ -417,7 +417,7 @@ fn a_clean_that_could_not_move_everything_fails() {
     let shown = demo.plain("clean --yes");
     set_mode(0o700);
     shown.has(&[
-        "✓  Moved 3 MB, 1 item, to the Trash",
+        "✓  Moved 3 MB, 1 item to the Trash",
         "You may not change it.",
     ]);
     assert!(!shown.is_done, "{}", shown.text);
@@ -518,14 +518,14 @@ fn a_whole_clean() {
     shown.has(&[
         "› [ ]",
         "[ ]     4 MB  Rust build output",
-        "Move 3 items, 4 MB, to",
-        "✓  Moved 4 MB, 3 items, to the Trash",
+        "Move 3 items, 4 MB to",
+        "✓  Moved 4 MB, 3 items to the Trash",
     ]);
     assert!(demo.path(".npm/_cacache/a").exists() && demo.path("dev/old-app/target/a").exists());
     assert!(!demo.path(".cache/pip").exists() && !demo.path(".cache/yarn").exists());
     // Naming it with --review still asks.
     demo.show("clean --review old-app", Some(100), &[YES])
-        .has(&["Move 1 item, 4 MB, to"]);
+        .has(&["Move 1 item, 4 MB to"]);
     assert!(!demo.path("dev/old-app/target").exists());
 
     let one = [SPACE, Key::Char('r'), Key::Escape];
@@ -760,7 +760,7 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     )
     .unwrap();
     demo.show(review, Some(100), &[YES])
-        .has(&["Moved 3 MB, 1 item, to the Trash"]);
+        .has(&["Moved 3 MB, 1 item to the Trash"]);
     assert!(!demo.path("Downloads/film.mp4").exists());
     demo.plain("trash").has(&["Exact copy"]);
 
@@ -810,7 +810,7 @@ fn an_installer_says_why_it_does_not_wait() {
     explain.has(&["Old installer", "Why ask        0.19.0 is installed.\n"]);
     demo.refuses("clean --yes app.deb", &["Needs a look first"]);
     demo.show("clean --review app.deb", Some(100), &[YES])
-        .has(&["1 item, to the Trash"]);
+        .has(&["1 item to the Trash"]);
     assert!(!demo.path("Downloads/app.deb").exists());
 }
 
@@ -1074,7 +1074,7 @@ fn hidden_space_is_shown_only_if_it_is_much() {
 
     // A folder with this name is still found by its path.
     fs::create_dir(demo.path("hidden")).unwrap();
-    demo.refuses("explain ~/hidden", &["purgd knows nothing about"]);
+    demo.refuses("explain ~/hidden", &["purgd does not recognise"]);
 }
 
 #[test]
@@ -1249,7 +1249,7 @@ fn every_result_and_error_starts_at_the_very_left() {
         &demo,
         "explain nothing-like-it",
         &[],
-        "✕  purgd knows nothing",
+        "✕  purgd does not recognise",
     );
     check(&demo, "clean downloads", &[], "!  Not moved");
     check(&demo, "rules check", &[], "✓  No mistakes");

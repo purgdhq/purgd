@@ -404,7 +404,7 @@ fn question(items: &[&Trashed], pick: &Pick, screen: &Screen) -> Vec<Line> {
     let bytes = size(items.iter().map(|item| item.bytes).sum());
     let number = count(items.len(), "item");
     let question = [
-        red(format!("Delete {number}, {bytes}, for good?")),
+        red(format!("Delete {number}, {bytes} for good?")),
         plain(" This can't be undone."),
     ];
     let delete = format!("Delete {bytes} for good");

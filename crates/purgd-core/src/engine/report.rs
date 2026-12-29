@@ -283,7 +283,7 @@ impl Report<'_> {
             return Err(Failure::new(error, next));
         }
         Err(Failure::with_command(
-            format!("purgd knows nothing about {text}, so it never offers it for cleaning."),
+            format!("purgd does not recognise {text}."),
             "See what it knows.",
             "purgd scan --all",
         ))

@@ -396,7 +396,7 @@ impl Cleaning<'_> {
     fn question(&self, pick: &Pick, screen: &Screen) -> Vec<Line> {
         let on: Vec<_> = pick.ticked(&self.ready).copied().collect();
         let bytes = size(self.found.bytes(&on));
-        let what = bold(format!("{}, {bytes},", count(on.len(), "item")));
+        let what = bold(format!("{}, {bytes}", count(on.len(), "item")));
         let (question, style) = match on.is_empty() {
             true => (vec![plain("Tick something first.")], Style::Dim),
             false => {
@@ -519,7 +519,7 @@ impl Cleaning<'_> {
             true => vec![bold("Nothing was moved.")],
             false => {
                 let items = count(moved.len(), "item");
-                let text = format!("Moved {}, {items}, to the Trash", size(bytes));
+                let text = format!("Moved {}, {items} to the Trash", size(bytes));
                 vec![green("✓  "), bold(text)]
             }
         };
@@ -585,8 +585,8 @@ mod tests {
         cleaning.finish(&plan, &results, None, &mut screen).unwrap();
         // 3 MB and 2 MB, less the million that is shared.
         let text = without_codes(&String::from_utf8(output.0.take()).unwrap());
-        assert!(text.contains("Move 2 items, 4 MB, to the Trash?"), "{text}");
-        assert!(text.contains("Moved 4 MB, 2 items, to the Trash"), "{text}");
+        assert!(text.contains("Move 2 items, 4 MB to the Trash?"), "{text}");
+        assert!(text.contains("Moved 4 MB, 2 items to the Trash"), "{text}");
 
         screen.options.json = true;
         cleaning.finish(&plan, &results, None, &mut screen).unwrap();

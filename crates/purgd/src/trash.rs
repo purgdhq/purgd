@@ -9,6 +9,7 @@ use serde_json::json;
 use crate::Outcome;
 use crate::keys::Key;
 use crate::moves::{Moves, State};
+use crate::scan::go_on;
 use crate::screen::{
     Line, Pick, Screen, Span, Style, ago, alarm, bold, count, cut, dim, green, label, picking,
     plain, red, shorten, size, turn,
@@ -88,7 +89,9 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
 }
 
 fn list(engine: &Engine, screen: &mut Screen) -> Result<Vec<Trashed>, Failure> {
-    screen.working(&engine.stop, "Looking into the Trash", || engine.trash())
+    let all = screen.working(&engine.stop, "Looking into the Trash", || engine.trash())?;
+    go_on(engine)?;
+    Ok(all)
 }
 
 /// The list stays above the result if there is room, and says what happened to each item.

@@ -370,15 +370,19 @@ fn what_is_in_use_stays() {
 }
 
 #[test]
-fn trash_counts_each_item_once_and_says_when_it_stopped() {
+fn trash_counts_each_item_once_and_ends_if_stopped() {
     let demo = Demo::new();
     demo.plain("clean --yes");
     let words = "trash delete pip pip-cache ~/.cache/pip";
     demo.show(words, Some(100), &[YES])
         .has(&["Delete 2 MB for good"]);
     demo.engine.stop.store(true, Ordering::Relaxed);
-    let text = "Stopped. 0 items done, 2 items left in the Trash.";
-    demo.refuses("trash restore pip yarn", &[text]);
+    // Also before a list opens that waits for keys.
+    for words in ["trash", "trash restore pip yarn"] {
+        let shown = demo.show(words, Some(100), &[]);
+        let is_ended = shown.text.ends_with("✕  Stopped. Nothing was changed.\n");
+        assert!(!shown.is_done && is_ended, "{}", shown.text);
+    }
     demo.engine.stop.store(false, Ordering::Relaxed);
     demo.plain("trash").has(&["4 items, 7 MB."]);
 }

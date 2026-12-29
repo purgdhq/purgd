@@ -113,14 +113,6 @@ fn took(bytes: u64, seconds: f64) -> String {
     format!("{} in {seconds:.1} s", size(bytes))
 }
 
-pub fn of(report: &Report, group: Group) -> Vec<usize> {
-    let items = report.items.iter().enumerate();
-    let items = items.filter(|(_, item)| item.group == group && item.finding.freed > 0);
-    let mut items: Vec<_> = items.map(|(i, _)| i).collect();
-    items.sort_by_key(|i| report.items[*i].finding.place());
-    items
-}
-
 pub fn unchecked(report: &Report) -> Option<Line> {
     let names: Vec<_> = report.unchecked.iter().map(String::as_str).collect();
     let names = names.join(", ");
@@ -146,7 +138,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
         return Ok(true);
     }
     let groups = [Group::Safe, Group::Review, Group::System];
-    let [safe, review, system] = groups.map(|group| of(&report, group));
+    let [safe, review, system] = groups.map(|group| report.in_group(group));
     if !has_steps {
         screen.print([]);
         let took = took(report.scanned_bytes, report.seconds);

@@ -1,5 +1,6 @@
 //! One door in: everything that the CLI and the app can do.
 
+mod choice;
 mod find;
 mod history;
 mod report;
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+pub use self::choice::Choice;
 pub use self::find::find;
 pub use self::history::{History, Run};
 pub use self::report::{Details, Group, Inside, Item, Report, Rule, Sum};
@@ -151,8 +153,13 @@ impl Found<'_> {
         clean::plan(&self.assessment, catalog, &self.open, items, confirmed)
     }
 
-    /// The space that is free again if only these move.
-    pub fn bytes(&self, items: &HashSet<usize>) -> u64 {
-        self.assessment.freed(items.iter().copied())
+    /// The space that is free again if only these move, each with its bytes in the plan.
+    pub fn bytes(&self, ready: &[(usize, u64)]) -> u64 {
+        let all = self.assessment.freed(ready.iter().map(|(item, _)| *item));
+        // Files can share space with others without having the same number.
+        let findings = &self.assessment.findings;
+        let less = ready.iter();
+        let less = less.map(|(item, bytes)| findings[*item].freed.saturating_sub(*bytes));
+        all.saturating_sub(less.sum())
     }
 }

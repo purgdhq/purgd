@@ -14,7 +14,7 @@ use crate::explain::comparing;
 use crate::keys::Key;
 use crate::moves::{Moves, State};
 use crate::rules::mistake;
-use crate::scan::{advise_look, all_tidy, go_on, look, of, unchecked};
+use crate::scan::{advise_look, all_tidy, go_on, look, unchecked};
 use crate::screen::{
     FEW, Line, Pick, Screen, Span, Style, bold, column, count, cut, dim, green, label, picking,
     plain, red, shorten, size, turn, yellow,
@@ -54,22 +54,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         let texts = texts.iter();
         texts.map(|text| report.find(text, &screen.home)).collect()
     };
-    let (mut chosen, looked_at) = (find(&args.items)?, find(&args.review)?);
-    chosen.extend(&looked_at);
-    let is_all = chosen.is_empty();
-    let mut confirmed: HashSet<_> = looked_at.into_iter().collect();
-    let review = of(&report, Group::Review);
-    if !args.yes {
-        confirmed.extend(review.iter().filter(|i| report.items[**i].reviewed));
-    }
-    if is_all {
-        chosen = of(&report, Group::Safe);
-        chosen.extend(review.iter().filter(|i| confirmed.contains(i)));
-    }
-    let mut seen = HashSet::new();
-    chosen.retain(|item| seen.insert(*item));
-    // They also move in this order.
-    chosen.sort_by_key(|i| report.items[*i].finding.place_in_plan());
+    let choice = report.choose(&find(&args.items)?, &find(&args.review)?, !args.yes);
 
     let is_checked = AtomicBool::new(false);
     let checking = || match is_checked.load(Ordering::Relaxed) {
@@ -77,7 +62,8 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         false => vec![steps::Step::now("Checking what is in use", Vec::new())],
     };
     let plan = steps.run(engine, screen, &checking, || {
-        let plan = found.plan(&seen, &confirmed);
+        let all = choice.items.iter().copied().collect();
+        let plan = found.plan(&all, &choice.confirmed);
         is_checked.store(true, Ordering::Relaxed);
         Ok(plan)
     })?;
@@ -87,10 +73,10 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         report: &report,
         ready: Vec::new(),
         left: Vec::new(),
-        is_all,
+        is_all: choice.is_all,
         is_asked: !args.yes,
     };
-    let reasons = chosen.into_iter();
+    let reasons = choice.items.iter().copied();
     let mut reasons: Vec<_> = reasons
         .map(|item| (item, view.reason(&plan, item, screen)))
         .collect();
@@ -124,12 +110,13 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         return view.nothing(screen);
     }
     let ready = view.ready.iter();
-    let is_on = ready.map(|(item, _)| !is_all || report.items[*item].group == Group::Safe);
+    let is_on = ready.map(|(item, _)| choice.ticked.contains(item));
     let mut pick = Pick::new(is_on.collect(), !args.yes && screen.can_ask);
     if !args.yes {
-        if is_all {
-            let others = review.iter().filter(|i| !confirmed.contains(i));
-            let others = others.map(|item| (*item, view.look_first(*item, screen)));
+        if choice.is_all {
+            let others = report.in_group(Group::Review).into_iter();
+            let others = others.filter(|item| !choice.confirmed.contains(item));
+            let others = others.map(|item| (item, view.look_first(item, screen)));
             view.left.extend(others.collect::<Vec<_>>());
         }
         if screen.options.json || !screen.can_ask {
@@ -146,7 +133,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         }
     }
     let picked = pick.ticked(&view.ready).map(|(item, _)| *item).collect();
-    let plan = found.plan(&picked, &confirmed);
+    let plan = found.plan(&picked, &choice.confirmed);
     let moves = view.moves(&plan, &pick, screen);
     let has_list = screen.has_room_for_more();
     let picture = |sign: Span, screen: &Screen| {
@@ -209,15 +196,6 @@ impl View<'_> {
             Step::Refused(Reason::NeedsLook) => Err(self.look_first(item, screen)),
             Step::Refused(reason) => Err(reason.clone()),
         }
-    }
-
-    /// The space that some of the `ready` ones give back together.
-    fn bytes(&self, ready: &[&(usize, u64)]) -> u64 {
-        let items = ready.iter().map(|(item, _)| *item).collect();
-        // Files can share space with others without having the same number.
-        let less = ready.iter();
-        let less = less.map(|(item, bytes)| self.report.items[*item].finding.freed - bytes);
-        self.found.bytes(&items).saturating_sub(less.sum())
     }
 
     fn kinds(&self) -> String {
@@ -379,8 +357,8 @@ impl View<'_> {
     }
 
     fn question(&self, pick: &Pick, screen: &Screen) -> Vec<Line> {
-        let on: Vec<_> = pick.ticked(&self.ready).collect();
-        let bytes = size(self.bytes(&on));
+        let on: Vec<_> = pick.ticked(&self.ready).copied().collect();
+        let bytes = size(self.found.bytes(&on));
         let what = bold(format!("{}, {bytes},", count(on.len(), "item")));
         let (question, style) = match on.is_empty() {
             true => (vec![plain("Tick something first.")], Style::Dim),
@@ -486,9 +464,9 @@ impl View<'_> {
             false => self.left.clone(),
         };
         left.extend(failed);
-        let ready = self.ready.iter();
+        let ready = self.ready.iter().copied();
         let ready: Vec<_> = ready.filter(|(item, _)| moved.contains(item)).collect();
-        let bytes = self.bytes(&ready);
+        let bytes = self.found.bytes(&ready);
         let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
         let not_tried = ready.skip(results.len());
         if screen.options.json {

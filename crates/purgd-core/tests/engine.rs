@@ -1,7 +1,10 @@
+mod common;
+
+use std::collections::HashSet;
 use std::fs;
 use std::time::SystemTime;
 
-use purgd_core::engine::Engine;
+use purgd_core::engine::{Choice, Engine, Group};
 use purgd_core::platform::{Home, Space, parse_mounts};
 use purgd_fixtures::Fixture;
 
@@ -113,4 +116,56 @@ fn equal_ones_in_the_trash_are_listed_by_path() {
         .map(|item| (item.path.to_str().unwrap(), &*item.id));
     let list: Vec<_> = list.collect();
     assert_eq!(list, [("/a", "x-1"), ("/b", "y"), ("/z", "x-1-2")]);
+}
+
+#[test]
+fn a_clean_contains_what_is_safe_or_what_was_named() {
+    let now = SystemTime::now();
+    let fixture = Fixture::new()
+        .file("me/.npm/_cacache/a", 3_000_000, now)
+        .file("me/.cache/pip/a", 2_000_000, now)
+        .file("me/dev/app/Cargo.toml", 10, now)
+        .file("me/dev/app/target/a", 5_000_000, now)
+        .file("me/dev/other/Cargo.toml", 10, now)
+        .file("me/dev/other/target/a", 4_000_000, now)
+        .file("me/Documents/a", 9_000_000, now);
+    let engine = common::engine(&fixture);
+    let found = engine.scan(&|_| {}).unwrap();
+    let report = found.report();
+    let at = |text: &str| report.find(text, &engine.home.path).unwrap();
+    let [npm, pip, app, other] = ["npm", "pip", "~/dev/app/target", "~/dev/other/target"].map(at);
+    found.review(&report.items[app]).unwrap();
+
+    let report = found.report();
+    assert_eq!(report.in_group(Group::Review), [app, other]);
+    let sets = |choice: &Choice| (choice.ticked.clone(), choice.confirmed.clone());
+    // What was looked at before is offered, but never ticked.
+    let choice = report.choose(&[], &[], true);
+    assert_eq!(
+        (choice.is_all, &*choice.items),
+        (true, &[npm, pip, app][..])
+    );
+    assert_eq!(sets(&choice), ([npm, pip].into(), [app].into()));
+    // With --yes only what is Safe moves.
+    let choice = report.choose(&[], &[], false);
+    assert_eq!((choice.is_all, &*choice.items), (true, &[npm, pip][..]));
+    assert_eq!(sets(&choice), ([npm, pip].into(), HashSet::new()));
+    // In the same order, and each once.
+    let choice = report.choose(&[pip, other, npm, pip], &[other], true);
+    assert_eq!(
+        (choice.is_all, &*choice.items),
+        (false, &[npm, pip, other][..])
+    );
+    assert_eq!(
+        sets(&choice),
+        ([npm, pip, other].into(), [app, other].into())
+    );
+    // Naming one is not looking at it.
+    assert!(report.choose(&[app], &[], false).confirmed.is_empty());
+
+    // What the plan counts less is less in every sum.
+    let freed = |item: usize| report.items[item].finding.freed;
+    let all = [(npm, freed(npm) - 1_000_000), (pip, freed(pip))];
+    assert_eq!(found.bytes(&all), freed(npm) + freed(pip) - 1_000_000);
+    assert_eq!(found.bytes(&all[1..]), freed(pip));
 }

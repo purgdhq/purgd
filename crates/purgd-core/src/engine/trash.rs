@@ -11,7 +11,7 @@ use super::find::slug;
 use super::{Engine, Failure, Result, done};
 use crate::store::{Action, Status, What};
 use crate::trash::{Trash, TrashItem};
-use crate::walker::now;
+use crate::walker::{DAY, now};
 
 #[derive(Debug, Serialize)]
 pub struct Trashed {
@@ -77,7 +77,7 @@ impl Engine {
             }
         }
         let now = now();
-        let day = |time| (time - now) / (24 * 60 * 60);
+        let day = |time| (time - now) / DAY;
         // Equal ones keep the order from above.
         list.sort_by_key(|item| Reverse((item.moved.map(day), item.bytes)));
         Ok(list)

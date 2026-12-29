@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use std::{env, iter, thread};
 
 use purgd_core::store::Action;
+use purgd_core::walker::DAY;
 
 use crate::Options;
 use crate::keys::{self, Drawn, Key, Keys};
@@ -791,7 +792,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 
 pub fn ago(time: i64) -> String {
     let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-    match (now.as_secs() as i64 - time) / (24 * 60 * 60) {
+    match (now.as_secs() as i64 - time) / DAY {
         ..=0 => "today".to_owned(),
         1 => "yesterday".to_owned(),
         days @ 2..=6 => format!("{days} days ago"),

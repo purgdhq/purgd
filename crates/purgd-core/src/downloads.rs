@@ -23,9 +23,7 @@ use crate::clean::open_quietly;
 use crate::dpkg::Status;
 use crate::leftovers::Places;
 use crate::platform::{FileId, OpenFiles, id_of, on_disk};
-use crate::walker::Scan;
-
-const DAY: i64 = 24 * 60 * 60;
+use crate::walker::{DAY, Scan};
 
 /// Next to a download that isn't complete yet.
 const UNFINISHED: [&str; 3] = [".part", ".crdownload", ".aria2"];

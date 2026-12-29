@@ -243,6 +243,9 @@ impl Walk<'_> {
     }
 }
 
+/// In seconds.
+pub const DAY: i64 = 24 * 60 * 60;
+
 pub(crate) fn now() -> i64 {
     let time = SystemTime::UNIX_EPOCH.elapsed();
     time.map_or(0, |time| time.as_secs() as i64)

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, Verdict};
 use crate::platform::{FileId, OpenFiles};
-use crate::walker::{Scan, Totals};
+use crate::walker::{DAY, Scan, Totals};
 
 /// What a tool makes in a project that has the file `marker`. `.` is the folder that has it.
 #[derive(Deserialize)]
@@ -286,7 +286,7 @@ impl<'a> Assessor<'a, '_> {
 
     /// Nothing has to be true for a folder to be protected.
     fn applies(&self, entry: &Entry, totals: Totals) -> bool {
-        let age = (self.scan.started - totals.newest) / (24 * 60 * 60);
+        let age = (self.scan.started - totals.newest) / DAY;
         let is_old = entry.older_than_days.is_none_or(|days| age >= days.into());
         let is_large = entry.larger_than.is_none_or(|size| totals.disk > size.0);
         entry.verdict() == Verdict::Protected || is_old && is_large

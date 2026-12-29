@@ -217,7 +217,10 @@ impl KeyFile {
             group = title.unwrap_or(group);
             let (key, value) = match title {
                 Some(_) => ("", ""),
-                None => line.split_once('=').unwrap_or_default(),
+                None => match line.split_once('=') {
+                    Some(pair) => pair,
+                    None => continue,
+                },
             };
             keys.push([group, key.trim(), value.trim()].map(str::to_owned));
         }

@@ -15,8 +15,8 @@ use crate::keys::Key;
 use crate::rules::mistake;
 use crate::scan::{all_tidy, go_on, look, of, unchecked};
 use crate::screen::{
-    FEW, Line, Pick, Screen, Style, bold, count, dim, green, label, next, plain, quote, size, turn,
-    yellow,
+    FEW, Line, Pick, Screen, Span, Style, bold, count, dim, green, label, next, plain, quote, size,
+    turn, yellow,
 };
 
 #[derive(Args)]
@@ -67,8 +67,8 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
     chosen.retain(|item| seen.insert(*item));
 
     let plan = screen.working(&engine.stop, "Checking programs", || {
-        found.plan(&seen, &confirmed)
-    });
+        Ok::<_, Failure>(found.plan(&seen, &confirmed))
+    })?;
     go_on(engine)?;
     let mut view = View {
         found: &found,
@@ -137,13 +137,13 @@ fn press(pick: &mut Pick, key: Key) -> Option<bool> {
 fn move_all(plan: &Plan, engine: &Engine, screen: &mut Screen) -> Result<Vec<Action>, Failure> {
     let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
     let (all, done) = (ready.count(), AtomicUsize::new(0));
-    let picture = |spinner: &str, _: &Screen| {
+    let picture = |sign: Span, _: &Screen| {
         let done = done.load(Ordering::Relaxed);
         // One mark for each, as long as that fits.
         let cells = all.min(20);
         let full = done * cells / all.max(1);
         let text = format!("  {done} of {all}, each checked again first");
-        let start = [green(spinner), plain("  Moving to the Trash  ")];
+        let start = [sign, plain("  Moving to the Trash  ")];
         let marks = [green("▪".repeat(full)), dim("▫".repeat(cells - full))];
         vec![[&start[..], &marks[..], &[dim(text)]].concat()]
     };

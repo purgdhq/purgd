@@ -5,12 +5,12 @@ use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
-use std::{env, iter, mem, thread};
+use std::{env, iter, thread};
 
 use purgd_core::store::Action;
 
 use crate::Options;
-use crate::keys::{self, Key, Keys};
+use crate::keys::{self, Drawn, Key, Keys};
 
 const TICK: Duration = Duration::from_millis(85);
 /// Wider than this, lines get hard to follow.
@@ -44,8 +44,8 @@ pub struct Screen {
     pub is_stopped: bool,
     /// Keys that a test presses.
     pub pressed: VecDeque<Key>,
-    /// Like `Taken::lines`, for when no keys are read.
-    live: usize,
+    /// Like `Taken::drawn`, for when no keys are read.
+    drawn: Drawn,
     /// Some of the output could not be written.
     pub is_broken: bool,
 }
@@ -164,7 +164,7 @@ impl Screen {
             can_ask: false,
             is_stopped: false,
             pressed: VecDeque::new(),
-            live: 0,
+            drawn: Drawn::default(),
             is_broken: false,
         }
     }
@@ -182,20 +182,50 @@ impl Screen {
         }
     }
 
-    fn write(&mut self, text: &str) {
+    fn send(&mut self, text: &str) {
         let result = self.out.write_all(text.as_bytes());
         self.is_broken |= result.and_then(|()| self.out.flush()).is_err();
     }
 
-    pub fn print(&mut self, line: impl Into<Line>) {
-        for line in self.fold(line.into(), self.width) {
-            let text = self.paint(&line);
-            self.write(&(text.trim_end().to_owned() + "\n"));
+    /// Normal output, which takes the place of the picture.
+    fn write(&mut self, text: &str) {
+        let mut taken = keys::taken();
+        let codes = match taken.take() {
+            Some(mut taken) => taken.give_back(),
+            None => {
+                // Nothing to protect from a signal, which must not wait for a full reader.
+                drop(taken);
+                self.drawn.remove()
+            }
+        };
+        self.send(&(codes + text));
+    }
+
+    /// Before something else than this screen writes to the terminal, or nothing for a while.
+    pub fn remove_picture(&mut self) {
+        self.write("");
+    }
+
+    /// The picture becomes normal output, and the next one starts below it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no command keeps one yet"))]
+    pub fn keep_picture(&mut self) {
+        match &mut *keys::taken() {
+            Some(taken) => taken.drawn = Drawn::default(),
+            None => self.drawn = Drawn::default(),
         }
     }
 
+    pub fn print(&mut self, line: impl Into<Line>) {
+        self.print_all(vec![line.into()]);
+    }
+
     pub fn print_all(&mut self, lines: Vec<Line>) {
-        lines.into_iter().for_each(|line| self.print(line));
+        let lines = lines.into_iter();
+        let lines = lines.flat_map(|line| self.fold(line, self.width));
+        let text: String = lines
+            .map(|line| self.paint(&line).trim_end().to_owned() + "\n")
+            .collect();
+        self.write(&text);
     }
 
     pub fn json(&mut self, value: &serde_json::Value) {
@@ -310,7 +340,8 @@ impl Screen {
     }
 
     /// Not among the output, which can be JSON.
-    pub fn warn_aside(&self, text: &str) {
+    pub fn warn_aside(&mut self, text: &str) {
+        self.remove_picture();
         let sign = match self.is_fancy && io::stderr().is_terminal() {
             true => "\x1b[33m!\x1b[0m  ",
             false => "!  ",
@@ -370,7 +401,7 @@ impl Screen {
         self.is_real.then(Keys::open)?
     }
 
-    /// `None` if the user wants out. The picture is gone afterwards.
+    /// `None` if the user wants out. What comes next replaces the picture, unless it is kept.
     pub fn ask<S, T>(
         &mut self,
         state: &mut S,
@@ -378,7 +409,7 @@ impl Screen {
         press: &dyn Fn(&mut S, Key) -> Option<T>,
     ) -> Option<T> {
         let keys = self.keys();
-        let answer = loop {
+        loop {
             self.measure();
             self.draw(&picture(state, self));
             let key = match (self.pressed.pop_front(), &keys) {
@@ -386,19 +417,17 @@ impl Screen {
                 (key, _) => key.or(Some(Key::Interrupt)),
             };
             match key {
-                Some(Key::Escape | Key::Char('q' | 'n')) => break None,
+                Some(Key::Escape | Key::Char('q' | 'n')) => return None,
                 Some(Key::Interrupt) => {
                     self.is_stopped = true;
-                    break None;
+                    return None;
                 }
                 _ => {}
             }
             if let Some(answer) = key.and_then(|key| press(state, key)) {
-                break Some(answer);
+                return Some(answer);
             }
-        };
-        self.draw(&[]);
-        answer
+        }
     }
 
     pub fn choose(
@@ -496,67 +525,92 @@ impl Screen {
         shorten(&self.tidy(path), most)
     }
 
-    pub fn working<T: Send>(
+    pub fn working<T: Send, E: Send>(
         &mut self,
         stop: &AtomicBool,
         name: &str,
-        work: impl FnOnce() -> T + Send,
-    ) -> T {
-        let picture =
-            |spinner: &str, _: &Self| vec![vec![green(spinner), plain(format!("  {name}"))]];
+        work: impl FnOnce() -> Result<T, E> + Send,
+    ) -> Result<T, E> {
+        let picture = |sign: Span, _: &Self| vec![vec![sign, plain(format!("  {name}"))]];
         self.during(stop, &picture, work)
     }
 
-    /// Ctrl+C sets `stop`.
-    pub fn during<T: Send>(
+    /// Ctrl+C sets `stop`. What comes next replaces the picture, unless it is kept. Its last sign
+    /// says how the work ended.
+    pub fn during<T: Send, E: Send>(
         &mut self,
         stop: &AtomicBool,
-        picture: &dyn Fn(&str, &Self) -> Vec<Line>,
-        work: impl FnOnce() -> T + Send,
-    ) -> T {
+        picture: &dyn Fn(Span, &Self) -> Vec<Line>,
+        work: impl FnOnce() -> Result<T, E> + Send,
+    ) -> Result<T, E> {
         if !self.is_fancy {
+            self.remove_picture();
             return work();
         }
         let keys = self.keys();
-        thread::scope(|scope| {
-            let worker = scope.spawn(work);
+        let (is_done, drawer) = (AtomicBool::new(false), thread::current());
+        let result = thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let result = work();
+                is_done.store(true, Ordering::Release);
+                keys::wake();
+                drawer.unpark();
+                result
+            });
             for spinner in SPINNER.iter().cycle() {
-                if worker.is_finished() {
+                // After a panic it is finished without being done.
+                if is_done.load(Ordering::Acquire) || worker.is_finished() {
                     break;
                 }
                 self.measure();
-                self.draw(&picture(spinner, self));
+                self.draw(&picture(green(*spinner), self));
                 match &keys {
                     Some(keys) if keys.next(Some(TICK)) == Some(Key::Interrupt) => {
                         self.is_stopped = true;
                         stop.store(true, Ordering::Relaxed);
                     }
                     Some(_) => {}
-                    None => thread::sleep(TICK),
+                    None => thread::park_timeout(TICK),
                 }
             }
-            self.draw(&[]);
-            // What is printed next has to fit too.
-            self.measure();
             worker.join().unwrap_or_else(|panic| resume_unwind(panic))
-        })
+        });
+        let sign = match result.is_ok() && !stop.load(Ordering::Relaxed) {
+            true => green("✓"),
+            false => red("✕"),
+        };
+        // What is printed next has to fit too.
+        self.measure();
+        self.draw(&picture(sign, self));
+        result
     }
 
-    /// In one go, so that it doesn't flicker.
-    pub fn draw(&mut self, lines: &[Line]) {
+    /// In one go and over the picture before it, so that the screen is never empty in between.
+    fn draw(&mut self, lines: &[Line]) {
         // What is above the window can't be replaced.
         let lines = &lines[lines.len().saturating_sub(self.height.saturating_sub(1))..];
         let texts = lines
             .iter()
-            .map(|line| self.paint(&clip(line, self.width.saturating_sub(1))) + "\n");
+            .map(|line| self.paint(&clip(line, self.width.saturating_sub(1))) + "\x1b[K\n");
         let text: String = texts.collect();
         let mut taken = keys::taken();
-        let live = match &mut *taken {
-            Some(taken) => &mut taken.lines,
-            None => &mut self.live,
+        let drawn = match &mut *taken {
+            Some(taken) => &mut taken.drawn,
+            None => &mut self.drawn,
         };
-        let up = "\x1b[A".repeat(mem::replace(live, lines.len()));
-        self.write(&format!("{up}\r\x1b[J{text}"));
+        if drawn.text == text {
+            return;
+        }
+        let codes = drawn.to_first_line() + &text + "\x1b[J";
+        let lines = lines.len();
+        *drawn = Drawn { text, lines };
+        self.send(&codes);
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        self.remove_picture();
     }
 }
 

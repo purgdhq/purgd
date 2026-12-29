@@ -3,7 +3,7 @@
 use std::io::{IsTerminal, PipeReader, PipeWriter, Read, Stdin, Write, pipe, stdin, stdout};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
-use std::{process, thread};
+use std::{mem, process, thread};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::retry_on_intr;
@@ -13,17 +13,46 @@ use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP, SI
 use signal_hook::iterator::Signals;
 use signal_hook::low_level::emulate_default_handler;
 
-/// The terminal, while keys are read. Whoever draws holds this, so that a signal can't come between.
+/// The terminal, from the first key that is read until normal output comes. Whoever draws holds
+/// this, so that a signal can't come between.
 pub struct Taken {
     before: Termios,
-    /// How many lines are drawn that the next picture replaces.
+    /// Between two pictures nobody reads keys, so Ctrl+C has to be a signal.
+    is_reading: bool,
+    pub drawn: Drawn,
+}
+
+/// The picture on the screen, which the next one replaces.
+#[derive(Default)]
+pub struct Drawn {
+    pub text: String,
     pub lines: usize,
+}
+
+impl Drawn {
+    pub fn to_first_line(&self) -> String {
+        "\x1b[A".repeat(self.lines) + "\r"
+    }
+
+    /// Returns the codes that remove it.
+    pub fn remove(&mut self) -> String {
+        match mem::take(self) {
+            drawn if drawn.lines > 0 => drawn.to_first_line() + "\x1b[J",
+            _ => String::new(),
+        }
+    }
 }
 
 static TAKEN: Mutex<Option<Taken>> = Mutex::new(None);
 
-/// For the signals after which the picture has to be drawn again.
-static WAKE: OnceLock<Option<PipeReader>> = OnceLock::new();
+/// Ends the waiting for a key, as the picture has to be drawn again.
+static WAKE: OnceLock<Option<(PipeReader, PipeWriter)>> = OnceLock::new();
+
+pub fn wake() {
+    if let Some((_, writer)) = WAKE.get().and_then(Option::as_ref) {
+        let _ = (&*writer).write(&[0]);
+    }
+}
 
 pub fn taken() -> MutexGuard<'static, Option<Taken>> {
     TAKEN.lock().unwrap_or_else(|error| error.into_inner())
@@ -58,16 +87,25 @@ impl Keys {
         if !stdin.is_terminal() || is_behind {
             return None;
         }
-        let before = tcgetattr(&stdin).ok()?;
+        let now = tcgetattr(&stdin).ok()?;
         WAKE.get_or_init(watch_signals);
         let mut taken = taken();
-        taken.insert(Taken { before, lines: 0 }).take();
+        let taken = taken.get_or_insert_with(|| Taken {
+            before: now,
+            is_reading: true,
+            drawn: Drawn::default(),
+        });
+        taken.is_reading = true;
+        taken.take();
         Some(Self { stdin })
     }
 
     /// Also `None` if the picture has to be drawn again.
     pub fn next(&self, wait: Option<Duration>) -> Option<Key> {
-        let mut wake = WAKE.get().and_then(Option::as_ref);
+        let mut wake = WAKE
+            .get()
+            .and_then(Option::as_ref)
+            .map(|(reader, _)| reader);
         let key = match self.byte(wait, &mut wake)? {
             3 => Key::Interrupt,
             b'\r' | b'\n' => Key::Enter,
@@ -110,8 +148,9 @@ impl Keys {
 
 impl Drop for Keys {
     fn drop(&mut self) {
-        if let Some(mut taken) = taken().take() {
-            taken.give_back();
+        if let Some(taken) = &mut *taken() {
+            taken.is_reading = false;
+            taken.take();
         }
     }
 }
@@ -120,35 +159,35 @@ impl Taken {
     /// Lines that are too long would make a picture taller than purgd thinks.
     fn take(&self) {
         let mut single = self.before.clone();
-        single.local_modes -= LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG;
+        single.local_modes -= LocalModes::ICANON | LocalModes::ECHO;
+        if self.is_reading {
+            single.local_modes -= LocalModes::ISIG;
+        }
         let _ = tcsetattr(stdin(), OptionalActions::Now, &single);
         write("\x1b[?25l\x1b[?7l");
     }
 
-    fn give_back(&mut self) {
+    /// Returns the codes that remove the picture and bring the cursor back.
+    pub fn give_back(&mut self) -> String {
         let _ = tcsetattr(stdin(), OptionalActions::Now, &self.before);
-        if self.lines > 0 {
-            write(&("\x1b[A".repeat(self.lines) + "\r\x1b[J"));
-        }
-        self.lines = 0;
-        write("\x1b[?7h\x1b[?25h");
+        self.drawn.remove() + "\x1b[?7h\x1b[?25h"
     }
 }
 
 /// Some of these end or stop purgd without dropping anything.
-fn watch_signals() -> Option<PipeReader> {
+fn watch_signals() -> Option<(PipeReader, PipeWriter)> {
     let all = [SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGTSTP, SIGCONT, SIGWINCH];
-    let (mut signals, (reader, writer)) = (Signals::new(all).ok()?, pipe().ok()?);
+    let (mut signals, pipe) = (Signals::new(all).ok()?, pipe().ok()?);
     let mut is_back = false;
     thread::spawn(move || {
         let signals = signals.forever();
-        signals.for_each(|signal| is_back = obey(signal, is_back, &writer));
+        signals.for_each(|signal| is_back = obey(signal, is_back));
     });
-    Some(reader)
+    Some(pipe)
 }
 
 /// `is_back`: the terminal was already taken again after Ctrl+Z. Returns the same for the next one.
-fn obey(signal: i32, mut is_back: bool, mut wake: &PipeWriter) -> bool {
+fn obey(signal: i32, mut is_back: bool) -> bool {
     match signal {
         SIGWINCH => {}
         // Comes after every Ctrl+Z, but a new picture may have been drawn before it.
@@ -156,7 +195,7 @@ fn obey(signal: i32, mut is_back: bool, mut wake: &PipeWriter) -> bool {
         SIGCONT => {
             if let Some(taken) = &mut *taken() {
                 // The shell wrote something in between.
-                taken.lines = 0;
+                taken.drawn = Drawn::default();
                 taken.take();
             }
         }
@@ -171,7 +210,7 @@ fn obey(signal: i32, mut is_back: bool, mut wake: &PipeWriter) -> bool {
             // Held until the end, so that nothing changes the terminal again.
             let mut taken = taken();
             if let Some(taken) = &mut *taken {
-                taken.give_back();
+                write(&taken.give_back());
             }
             end(signal);
             // Going on after Ctrl+Z.
@@ -181,7 +220,7 @@ fn obey(signal: i32, mut is_back: bool, mut wake: &PipeWriter) -> bool {
             is_back = true;
         }
     }
-    let _ = wake.write(&[0]);
+    wake();
     is_back
 }
 

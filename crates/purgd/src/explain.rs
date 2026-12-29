@@ -101,19 +101,19 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
 }
 
 /// Without `bytes` there is nothing to compare, and no progress.
-pub fn comparing<T: Send>(
+pub fn comparing<T: Send, E: Send>(
     engine: &Engine,
     screen: &mut Screen,
     bytes: Option<u64>,
-    work: impl FnOnce(&dyn Fn(u64)) -> T + Send,
-) -> T {
+    work: impl FnOnce(&dyn Fn(u64)) -> Result<T, E> + Send,
+) -> Result<T, E> {
     let Some(all) = bytes else {
         return work(&|_| {});
     };
     let done = AtomicU64::new(0);
-    let picture = |spinner: &str, _: &Screen| {
+    let picture = |sign: Span, _: &Screen| {
         let done = done.load(Ordering::Relaxed).min(all);
-        let mut line = vec![green(spinner), plain("  Comparing every byte  ")];
+        let mut line = vec![sign, plain("  Comparing every byte  ")];
         line.extend(bar(done, all, 20));
         line.push(dim(format!("  {} of {}", size(done), size(all))));
         vec![line, Vec::new(), vec![dim("   Ctrl+C stops it.")]]

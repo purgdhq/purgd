@@ -11,13 +11,14 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{env, thread};
 
 use clap::Parser;
+use purgd_core::engine::Failure;
 use purgd_fixtures::Fixture;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Termios, Winsize, tcgetattr, tcsetwinsize};
 
-use crate::screen::Screen;
+use crate::screen::{Screen, Style, plain};
 use crate::tests::Demo;
 use crate::{Cli, finish, obey};
 
@@ -31,21 +32,70 @@ const CTRL_C: &str = "\x03";
 fn inside() {
     let (root, words) = (env::var_os("ROOT").unwrap(), env::var("WORDS").unwrap());
     let mut screen = Screen::stdout();
-    screen.print([crate::screen::plain(START)]);
-    if words == "slow" {
-        let stop = AtomicBool::new(false);
-        let name = "A step with a text that is wider than the window is going to be soon";
-        screen.working(&stop, name, || {
-            while !stop.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_millis(10));
+    screen.print([plain(START)]);
+    let stop = AtomicBool::new(false);
+    let at_once = || Ok::<_, ()>(());
+    let until_stopped = || {
+        while !stop.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        at_once()
+    };
+    let is_done = match &*words {
+        "slow" => {
+            let name = "A step with a text that is wider than the window is going to be soon";
+            screen.working(&stop, name, until_stopped).is_ok()
+        }
+        "steps" => {
+            screen.working(&stop, "Kept", at_once).unwrap();
+            screen.keep_picture();
+            screen.working(&stop, "Replaced", at_once).unwrap();
+            screen
+                .working(&stop, "Failed", || Err::<(), _>(()))
+                .unwrap_err();
+            screen.working(&stop, "Slow", until_stopped).is_ok()
+        }
+        "failure" => {
+            screen.is_fancy = false;
+            screen.choose(&[plain("Go on?")], &[(Style::Button, "Yes")], 0);
+            leave(Err(Failure::new("It failed.", "")), screen)
+        }
+        "gap" => {
+            screen.working(&stop, "Shown", at_once).unwrap();
+            thread::sleep(Duration::from_secs(60));
+            false
+        }
+        "short steps" => {
+            let short = || {
+                thread::sleep(Duration::from_millis(1));
+                at_once()
+            };
+            let start = Instant::now();
+            for _ in 0..40 {
+                screen.working(&stop, "Short", short).unwrap();
             }
-        });
-        exit(finish(Ok(true), &mut screen).into());
-    }
-    let cli = Cli::try_parse_from(["purgd"].into_iter().chain(words.split(' '))).unwrap();
-    let engine = Demo::engine_in(root.into());
-    let result = obey(&cli.command.unwrap(), &engine, &mut screen);
-    exit(finish(result, &mut screen).into());
+            // Waiting for the next turn of the spinner would take more than 3 seconds.
+            start.elapsed() < Duration::from_millis(1500)
+        }
+        _ => {
+            let without = words.strip_prefix("without colours: ");
+            screen.is_fancy &= without.is_none();
+            let words = without.unwrap_or(&words).split(' ');
+            let words = ["purgd"].into_iter().chain(words);
+            let cli = Cli::try_parse_from(words).unwrap();
+            let engine = Demo::engine_in(root.into());
+            let result = obey(&cli.command.unwrap(), &engine, &mut screen);
+            leave(result, screen)
+        }
+    };
+    leave(Ok(is_done), screen);
+}
+
+/// `exit` drops nothing, unlike the end of `main`.
+fn leave(result: crate::Outcome, mut screen: Screen) -> ! {
+    let code = finish(result, &mut screen);
+    drop(screen);
+    exit(code.into())
 }
 
 /// Paths can have codes in them, and stderr is often a terminal when stdout isn't.
@@ -82,6 +132,8 @@ struct Terminal {
     has_cursor: bool,
     is_wrapping: bool,
     unread: Vec<u8>,
+    /// What was on the screen each time before a picture was replaced, and after lines went away.
+    pictures: Vec<String>,
 }
 
 impl Terminal {
@@ -134,6 +186,9 @@ impl Terminal {
     }
 
     fn obey(&mut self, code: &str, end: char) -> bool {
+        if (code, end) == ("", 'A') {
+            self.pictures.push(self.text());
+        }
         let top = self.rows.len().saturating_sub(self.size.1);
         let (y, x) = &mut self.at;
         match (code, end) {
@@ -141,6 +196,7 @@ impl Terminal {
             ("", 'J') => {
                 self.rows.truncate(*y + 1);
                 self.rows[*y].truncate(*x);
+                self.pictures.push(self.text());
             }
             ("?25", 'h' | 'l') => self.has_cursor = end == 'h',
             ("?7", 'h' | 'l') => self.is_wrapping = end == 'h',
@@ -191,6 +247,7 @@ impl Session {
                 has_cursor: true,
                 is_wrapping: true,
                 unread: Vec::new(),
+                pictures: Vec::new(),
             },
         }
     }
@@ -358,6 +415,141 @@ fn every_question_goes_away_and_leaves_the_terminal_as_it_was() {
             }
         }
     });
+}
+
+/// Nothing empty may come between the first picture and the last.
+#[track_caller]
+fn never_empty(terminal: &Terminal) {
+    let pictures = terminal.pictures.iter();
+    let after_start = pictures.filter_map(|text| Some(text.split_once(START)?.1.trim()));
+    let pictures: Vec<_> = after_start.collect();
+    assert!(pictures.len() > 2, "{pictures:#?}");
+    let empty = pictures.iter().position(|picture| picture.is_empty());
+    assert_eq!(empty, None, "{pictures:#?}");
+}
+
+#[test]
+fn a_picture_is_replaced_and_never_wiped() {
+    let demo = full_demo();
+    for (words, ready) in [("clean", "to the Trash?"), ("trash delete", "Keep them")] {
+        let mut session = Session::purgd(&demo, words, 80, 24);
+        session.wait_for(ready);
+        never_empty(&session.terminal);
+        session.press(ESCAPE);
+        session.end();
+    }
+    let mut session = Session::purgd(&demo, "trash", 80, 24);
+    session.wait_for("q leave");
+    session.press(" ");
+    session.wait_for("Restore 1");
+    session.press("d");
+    session.wait_for("Keep them");
+    session.press("\r");
+    session.wait_for("Restore 1");
+    never_empty(&session.terminal);
+    // A key that changes nothing draws nothing.
+    let drawn = session.terminal.pictures.len();
+    session.press("x");
+    while session.read(Duration::from_millis(200)) {}
+    assert_eq!(session.terminal.pictures.len(), drawn);
+    session.press(ESCAPE);
+    assert!(session.end().1.is_empty());
+}
+
+#[test]
+fn a_step_is_shown_finished_however_short_it_was() {
+    let demo = Demo::new();
+    let mut session = Session::purgd(&demo, "steps", 80, 24);
+    session.wait_for("Slow");
+    never_empty(&session.terminal);
+    for last in ["✓  Kept", "✓  Replaced", "✕  Failed"] {
+        let mut pictures = session.terminal.pictures.iter();
+        assert!(pictures.any(|text| text.contains(last)), "no {last}");
+    }
+    session.press(CTRL_C);
+    session.end();
+
+    let (status, left) = Session::purgd(&demo, "short steps", 80, 24).end();
+    assert!(status.success() && left.is_empty(), "{left:#?}");
+}
+
+#[test]
+fn a_kept_picture_stays() {
+    let demo = Demo::new();
+    let kept = "✓  Kept";
+    let start = || {
+        let mut session = Session::purgd(&demo, "steps", 80, 24);
+        session.wait_for("Slow");
+        for columns in [50, 90] {
+            session.resize(columns, 24);
+            // The spinner never rests, so a few turns have to do.
+            let drawn = session.terminal.pictures.len();
+            while session.terminal.pictures.len() < drawn + 6 {
+                assert!(session.read(Duration::from_secs(30)));
+            }
+            while session.read(Duration::from_millis(30)) {}
+            let text = session.terminal.text();
+            let (_, shown) = text.split_once(START).unwrap();
+            let lines: Vec<_> = shown.trim().lines().collect();
+            assert!(lines.len() == 2 && lines[0] == kept, "{text}");
+        }
+        session
+    };
+    let mut session = start();
+    session.press(CTRL_C);
+    assert_eq!(session.end().1, [kept]);
+    for signal in [Signal::TERM, Signal::HUP, Signal::INT, Signal::QUIT] {
+        let session = start();
+        session.send(signal);
+        let (status, left) = session.end();
+        assert_eq!(status.signal(), Some(signal.as_raw()));
+        assert_eq!(left, [kept], "{signal:?}");
+    }
+}
+
+/// Between two pictures nobody reads keys, but the first one is still there.
+#[test]
+fn a_signal_between_two_pictures_removes_the_first() {
+    let demo = Demo::new();
+    let mut session = Session::purgd(&demo, "gap", 80, 24);
+    session.wait_for("✓  Shown");
+    let modes = tcgetattr(&session.theirs).unwrap().local_modes;
+    assert!(modes.contains(LocalModes::ISIG) && !modes.contains(LocalModes::ECHO));
+    // Echoed, it would move the picture.
+    session.press("\r");
+    while session.read(Duration::from_millis(100)) {}
+    assert!(session.terminal.text().ends_with("✓  Shown\n"));
+    session.send(Signal::INT);
+    let (status, left) = session.end();
+    assert_eq!(status.signal(), Some(Signal::INT.as_raw()));
+    assert!(left.is_empty(), "{left:#?}");
+}
+
+/// What goes to stderr doesn't know about the picture.
+#[test]
+fn warnings_and_errors_take_the_place_of_a_picture() {
+    let now = SystemTime::now();
+    let fixture = Fixture::new().file("me/.npm/_cacache/a", 3_000_000, now);
+    let engine = Demo::engine_in(fixture.root());
+    let demo = Demo { fixture, engine };
+    // Nothing can be saved or moved.
+    fs::write(demo.path(".local"), "").unwrap();
+    let (_, left) = Session::purgd(&demo, "scan", 100, 30).end();
+    assert!(
+        left[0].starts_with("!  This scan wasn't saved."),
+        "{left:#?}"
+    );
+
+    let mut session = Session::purgd(&demo, "without colours: clean", 100, 30);
+    session.wait_for("to the Trash?");
+    session.press("\r");
+    let (_, left) = session.end();
+    assert!(left[0].starts_with("Can't create "), "{left:#?}");
+
+    let mut session = Session::purgd(&demo, "failure", 100, 30);
+    session.wait_for("Yes");
+    session.press("\r");
+    assert_eq!(session.end().1, ["It failed."]);
 }
 
 #[test]

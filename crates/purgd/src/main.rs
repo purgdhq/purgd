@@ -169,6 +169,7 @@ fn fail(failure: &Failure, screen: &mut Screen) {
         return screen.json(&json!(failure));
     }
     if !screen.is_fancy {
+        screen.remove_picture();
         complain("", &failure.error);
         if !failure.next.is_empty() {
             complain("", &failure.next);

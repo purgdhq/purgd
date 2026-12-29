@@ -28,10 +28,10 @@ pub fn look<'e>(engine: &'e Engine, screen: &mut Screen) -> Result<Found<'e>, Fa
     let (disk, used) = engine.used();
     let home = &engine.home.path;
     let state = Mutex::new(State::default());
-    let picture = |spinner: &str, screen: &Screen| {
+    let picture = |sign: Span, screen: &Screen| {
         let state = *state.lock().unwrap();
         let place = format!("{}, {disk}, {} used", home.display(), size(used));
-        steps(state, spinner, &place, used, screen.width)
+        steps(state, sign, &place, used, screen.width)
     };
     let progress = |progress| {
         let mut state = state.lock().unwrap();
@@ -58,7 +58,7 @@ pub fn go_on(engine: &Engine) -> Result<(), Failure> {
     }
 }
 
-fn steps(state: State, spinner: &str, place: &str, used: u64, width: usize) -> Vec<Line> {
+fn steps(state: State, current: Span, place: &str, used: u64, width: usize) -> Vec<Line> {
     let step = |sign: Span, name: &str, rest: Line| {
         let start = [sign.left(3), plain(name).left(28)];
         start.into_iter().chain(rest).collect::<Line>()
@@ -68,7 +68,7 @@ fn steps(state: State, spinner: &str, place: &str, used: u64, width: usize) -> V
     let mut lines = vec![Vec::new(), found];
     let stop = [Vec::new(), vec![dim("   Ctrl+C stops it.")]];
     let Some(programs) = state.programs else {
-        lines.push(step(green(spinner), "Checking running programs", vec![]));
+        lines.push(step(current, "Checking running programs", vec![]));
         lines.extend([later("Scanning"), later("Explaining what was found")]);
         lines.extend(stop);
         return lines;
@@ -78,7 +78,7 @@ fn steps(state: State, spinner: &str, place: &str, used: u64, width: usize) -> V
     if state.is_explaining {
         let scanned = vec![dim(size(state.bytes))];
         lines.push(step(green("✓"), "Scanned", scanned));
-        lines.push(step(green(spinner), "Explaining what was found", vec![]));
+        lines.push(step(current, "Explaining what was found", vec![]));
         lines.extend(stop);
         return lines;
     }
@@ -94,7 +94,7 @@ fn steps(state: State, spinner: &str, place: &str, used: u64, width: usize) -> V
     if width >= 80 {
         rest.push(dim(format!("  {done} of {}, {files} files", size(used))));
     }
-    lines.push(step(green(spinner), "Scanning", rest));
+    lines.push(step(current, "Scanning", rest));
     lines.push(later("Explaining what was found"));
     lines.extend(stop);
     lines

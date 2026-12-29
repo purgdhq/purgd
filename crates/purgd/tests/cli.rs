@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::SystemTime;
 
 use purgd_fixtures::Fixture;
@@ -64,6 +64,19 @@ fn failures_have_an_exit_code() {
         "{text}"
     );
     assert!(purgd(&home, &["--help"], None).status.success());
+}
+
+#[test]
+fn output_that_cannot_be_written_is_a_failure() {
+    let home = Fixture::new();
+    // A pipe that nobody reads, and a full disk.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    for out in [Stdio::from(writer), Stdio::from(full)] {
+        let status = command(&home, &["rules", "check"]).stdout(out).status();
+        assert_eq!(status.unwrap().code(), Some(1));
+    }
 }
 
 #[test]

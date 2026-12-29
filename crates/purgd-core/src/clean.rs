@@ -177,7 +177,7 @@ fn shared<'p>(paths: impl IntoIterator<Item = &'p PathBuf>, others: &HashSet<Pat
         };
         let meta = fs::symlink_metadata(path);
         if meta
-            .and_then(|meta| each(path, &meta, others, &mut look))
+            .and_then(|meta| look_at_all(path, &meta, others, &mut look))
             .is_err()
         {
             return u64::MAX;
@@ -325,7 +325,7 @@ pub(crate) fn check_unused(path: &Path, open: &OpenFiles) -> Result<(), Reason> 
     let mut look = |_: &Path, meta: &Metadata| {
         programs.extend(open.in_use.get(&id_of(meta)).into_iter().flatten())
     };
-    each(path, &meta, &HashSet::new(), &mut look)
+    look_at_all(path, &meta, &HashSet::new(), &mut look)
         .map_err(|error| Failure::new(format!("It can't be checked: {error}."), ""))?;
     if programs.is_empty() {
         return Ok(());
@@ -334,7 +334,7 @@ pub(crate) fn check_unused(path: &Path, open: &OpenFiles) -> Result<(), Reason> 
 }
 
 /// Never follows symlinks, and leaves out what is in `others`.
-fn each(
+fn look_at_all(
     path: &Path,
     meta: &Metadata,
     others: &HashSet<PathBuf>,
@@ -350,7 +350,7 @@ fn each(
             }
             let path = entry.path();
             if !others.contains(&path) {
-                each(&path, &inner, others, look)?;
+                look_at_all(&path, &inner, others, look)?;
             }
         }
     }

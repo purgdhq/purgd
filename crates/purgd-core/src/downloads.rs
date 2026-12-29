@@ -179,8 +179,8 @@ fn downloads_in(
 ) -> Option<(Vec<Download>, BTreeMap<PathBuf, InUse>)> {
     let folder = &outer.path;
     let meta = fs::symlink_metadata(folder).ok()?;
-    let is_same = meta.is_dir() && id_of(&meta) == outer.id;
-    if !is_same || is_synced(folder, &search.places.home.path) {
+    let is_scanned = meta.is_dir() && id_of(&meta) == outer.id;
+    if !is_scanned || is_synced(folder, &search.places.home.path) {
         return None;
     }
     let owner = meta.uid();

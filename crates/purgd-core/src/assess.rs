@@ -280,7 +280,7 @@ impl<'a> Assessor<'a, '_> {
             } else {
                 Source::BuiltIn
             };
-            let entry = found.entry.at(&path);
+            let entry = found.entry.named_for(&path);
             return Some((path, source, entry));
         }
         if is_sensitive {

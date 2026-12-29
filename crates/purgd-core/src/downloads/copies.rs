@@ -109,8 +109,8 @@ fn same_size_in(
         if stop.load(Ordering::Relaxed) {
             return None;
         }
-        let is_same = |meta: Metadata| meta.is_dir() && id_of(&meta) == folder.id;
-        if !fs::symlink_metadata(&folder.path).is_ok_and(is_same) {
+        let is_scanned = |meta: Metadata| meta.is_dir() && id_of(&meta) == folder.id;
+        if !fs::symlink_metadata(&folder.path).is_ok_and(is_scanned) {
             continue;
         }
         let entries = fs::read_dir(&folder.path).into_iter().flatten().flatten();
@@ -118,7 +118,7 @@ fn same_size_in(
         let files = files.filter_map(|entry| Some((entry.path(), entry.metadata().ok()?)));
         let files = files.filter(|(path, meta)| {
             let is_fine = meta.is_file() && meta.dev() == folder.id.0 && is_wanted(meta);
-            is_fine && !is_hidden(path) && !is_unfinished(path) && stays(path, catalog)
+            is_fine && !is_hidden(path) && !is_unfinished(path) && never_offers(path, catalog)
         });
         let files: Vec<_> = files.collect();
         if files.is_empty() || is_synced(&folder.path, &catalog.home) {
@@ -281,7 +281,7 @@ fn is_hidden(path: &Path) -> bool {
 
 /// Whether purgd never offers this file itself. A rule of the user can only be stricter, and then
 /// it isn't opened.
-fn stays(path: &Path, catalog: &Catalog) -> bool {
+fn never_offers(path: &Path, catalog: &Catalog) -> bool {
     let found = catalog.find(path);
     found.is_some_and(|found| !found.is_user_rule && found.entry.is_own_files())
 }
@@ -338,7 +338,7 @@ pub(crate) fn compare(
         let is_known = found.is_some_and(|found| found.entry.is_downloads());
         is_known && is_numbered_copy(copy, other)
     };
-    if !stays(other, catalog) && !is_download() {
+    if !never_offers(other, catalog) && !is_download() {
         let text = format!("purgd no longer knows that the other one stays: {shown}");
         return Err(fail(text));
     }

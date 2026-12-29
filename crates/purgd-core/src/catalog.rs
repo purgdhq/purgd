@@ -208,7 +208,7 @@ impl Entry {
     }
 
     /// `App web cache` becomes `Slack web cache`, if only the path says which app it is.
-    pub(crate) fn at(&self, path: &Path) -> Cow<'_, Self> {
+    pub(crate) fn named_for(&self, path: &Path) -> Cow<'_, Self> {
         let place = self.path.parts.iter().position(|part| *part == Part::One);
         // The first part of a path is `/`.
         let app = place.and_then(|place| path.iter().nth(place + 1));

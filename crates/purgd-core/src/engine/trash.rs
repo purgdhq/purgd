@@ -89,7 +89,7 @@ impl Engine {
         items: &[&Trashed],
         on_item: &mut dyn FnMut(&Action),
     ) -> Result<Vec<Action>> {
-        self.each(What::Restore, items, on_item)
+        self.restore_or_delete(What::Restore, items, on_item)
     }
 
     /// Deletes these for good. The caller must have shown exactly these to the user, who said yes.
@@ -98,10 +98,10 @@ impl Engine {
         items: &[&Trashed],
         on_item: &mut dyn FnMut(&Action),
     ) -> Result<Vec<Action>> {
-        self.each(What::Delete, items, on_item)
+        self.restore_or_delete(What::Delete, items, on_item)
     }
 
-    fn each(
+    fn restore_or_delete(
         &self,
         what: What,
         items: &[&Trashed],

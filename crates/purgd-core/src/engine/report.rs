@@ -233,7 +233,7 @@ impl Found<'_> {
         let rules = self.engine.catalog.rules().iter().map(|rule| {
             let places = findings.iter().enumerate();
             let places = places.filter(|(_, finding)| {
-                finding.source == Source::UserRule && finding.entry == rule.at(&finding.path)
+                finding.source == Source::UserRule && finding.entry == rule.named_for(&finding.path)
             });
             Rule {
                 what: match rule.verdict() {

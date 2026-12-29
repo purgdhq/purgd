@@ -91,7 +91,7 @@ impl OpenFiles {
         let maps = fs::read(dir.join("maps"))?;
         let lines = maps.split(|&b| b == b'\n').filter_map(parse_map_line);
         // A file is usually mapped in several pieces, one line each.
-        let mapped: BTreeSet<_> = lines.filter(|(_, _, path)| is_file(path)).collect();
+        let mapped: BTreeSet<_> = lines.filter(|(_, _, path)| is_on_disk(path)).collect();
 
         let mut results = vec![self.read_working_folder(&program)];
         for file in &mapped {
@@ -119,7 +119,7 @@ impl OpenFiles {
     fn read_fd(&mut self, fd: &OsStr, program: &Program) -> io::Result<()> {
         let link = program.dir.join("fd").join(fd);
         let target = fs::read_link(&link)?;
-        if !is_file(&target) {
+        if !is_on_disk(&target) {
             return Ok(());
         }
         let info = fs::read_to_string(program.dir.join("fdinfo").join(fd))?;
@@ -213,7 +213,7 @@ fn parse_map_line(line: &[u8]) -> Option<MappedFile> {
 }
 
 /// The kernel names shared memory like a deleted file, but it was never on a disk.
-fn is_file(target: &Path) -> bool {
+fn is_on_disk(target: &Path) -> bool {
     const MEMORY: &str = "/memfd:|/dmabuf:|/SYSV|/dev/zero (|/[aio] (|/i915 (|/drm mm object (";
     let name = target.as_os_str().as_bytes();
     let mut memory = MEMORY.split('|').map(str::as_bytes);

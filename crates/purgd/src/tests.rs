@@ -43,6 +43,16 @@ pub struct Demo {
     pub engine: Engine,
 }
 
+/// Rules for the folders of `Demo::fill`: "Item 10" and so on. The name of the last one can have
+/// more at its `end`.
+pub fn rules_for_filled(end: &str) -> String {
+    let rule = |i| {
+        let end = if i == 29 { end } else { "" };
+        format!("[[entry]]\npath = '~/f{i}'\nverdict = 'safe'\nname = 'Item {i}{end}'\n")
+    };
+    (10..30).map(rule).collect()
+}
+
 /// If it failed, the reason comes last.
 pub struct Shown {
     pub text: String,
@@ -82,6 +92,15 @@ impl Demo {
         let mut engine = Engine::new(home, Vec::new()).unwrap();
         engine.root = root;
         engine
+    }
+
+    /// Adds the folders `f10` to `f29`, with a file of so many `bytes` in each.
+    pub fn fill(&self, bytes: impl Fn(usize) -> usize) {
+        for i in 10..30 {
+            let folder = self.path(&format!("f{i}"));
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("a"), vec![1; bytes(i)]).unwrap();
+        }
     }
 
     pub fn path(&self, inside: &str) -> PathBuf {
@@ -1075,17 +1094,8 @@ fn tiny_windows_are_no_problem() {
 
 #[test]
 fn a_plan_that_is_too_long_scrolls_in_the_same_columns() {
-    // Only the last one has a long name.
-    let rule = |i| {
-        let end = if i == 29 { " with a longer name" } else { "" };
-        format!("[[entry]]\npath = '~/f{i}'\nverdict = 'safe'\nname = 'Item {i}{end}'\n")
-    };
-    let demo = Demo::with_rules(&(10..30).map(rule).collect::<String>());
-    for i in 10..30 {
-        let folder = demo.path(&format!("f{i}"));
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join("a"), vec![1; 6_000_000 - i * 100_000]).unwrap();
-    }
+    let demo = Demo::with_rules(&rules_for_filled(" with a longer name"));
+    demo.fill(|i| 6_000_000 - i * 100_000);
     // Paths that stay are where the names are.
     for (columns, places) in [(100, vec![18, 47]), (80, vec![18])] {
         for downs in [0, 12, 23] {

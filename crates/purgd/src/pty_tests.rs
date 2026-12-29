@@ -6,7 +6,7 @@ use std::io::{Read, Write, stdin};
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, exit};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +29,7 @@ use rustix::termios::{
 
 use crate::screen::picture::SPINNER;
 use crate::screen::{Screen, Style, plain};
-use crate::tests::Demo;
+use crate::tests::{Demo, rules_for_filled};
 use crate::{Cli, finish, obey};
 
 const START: &str = "$ purgd";
@@ -133,11 +133,7 @@ fn codes_in_a_path_never_reach_stderr() {
         ("history", "Can't create "),
         ("scan -q", "!  This scan wasn't saved. "),
     ] {
-        let mut command = Command::new(env::current_exe().unwrap());
-        command.args(["--exact", "pty_tests::inside", "--ignored", "--nocapture"]);
-        command
-            .env("ROOT", fixture.root().join(root))
-            .env("WORDS", words);
+        let mut command = inside_command(this_program(), &fixture.root().join(root), words);
         let output = command.output().unwrap();
         let shown = String::from_utf8(output.stderr).unwrap();
         let line = shown.lines().find(|line| line.starts_with(text));
@@ -251,11 +247,15 @@ impl Terminal {
     }
 }
 
-fn inside_command(demo: &Demo, words: &str) -> Command {
-    let mut command = Command::new(env::current_exe().unwrap());
+/// `command` is this program, or one that starts it.
+fn inside_command(mut command: Command, root: &Path, words: &str) -> Command {
     command.args(["--exact", "pty_tests::inside", "--ignored", "--nocapture"]);
-    command.env("ROOT", demo.fixture.root()).env("WORDS", words);
+    command.env("ROOT", root).env("WORDS", words);
     command
+}
+
+fn this_program() -> Command {
+    Command::new(env::current_exe().unwrap())
 }
 
 struct Session {
@@ -298,7 +298,8 @@ impl Session {
     }
 
     fn purgd(demo: &Demo, words: &str, columns: u16, rows: u16) -> Self {
-        Self::new(inside_command(demo, words), columns, rows)
+        let root = demo.fixture.root();
+        Self::new(inside_command(this_program(), &root, words), columns, rows)
     }
 
     /// Returns whether anything came.
@@ -481,19 +482,14 @@ fn size(columns: u16, rows: u16) -> Winsize {
 
 /// With more in the plan than most windows have lines.
 fn long_demo() -> Demo {
-    let demo = Demo::with_rules(&long_rules());
-    fill(&demo);
+    let demo = Demo::with_rules(&rules_for_filled(""));
+    demo.fill(|_| 1);
     demo
 }
 
 /// How far the moves of `long_demo` are. The heading has "24 of 24 ticked" in it.
 fn progress(done: usize) -> String {
     format!("  {done} of 24")
-}
-
-fn long_rules() -> String {
-    let rule = |i| format!("[[entry]]\npath = '~/f{i}'\nverdict = 'safe'\nname = 'Item {i}'\n");
-    (10..30).map(rule).collect()
 }
 
 /// purgd reads the rules again right before each move. From a pipe it only gets them when the test
@@ -518,16 +514,8 @@ impl Gate {
 fn full_demo() -> Demo {
     let demo = long_demo();
     assert!(demo.plain("clean --yes").is_done);
-    fill(&demo);
+    demo.fill(|_| 1);
     demo
-}
-
-fn fill(demo: &Demo) {
-    for i in 10..30 {
-        let folder = demo.path(&format!("f{i}"));
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join("a"), "a").unwrap();
-    }
 }
 
 #[test]
@@ -938,7 +926,7 @@ fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
     let check = |words: &str| {
         let demo = long_demo();
         let is_asked = words == "clean";
-        let new_gate = || Gate::new(&demo, long_rules());
+        let new_gate = || Gate::new(&demo, rules_for_filled(""));
         // Without a question, purgd has to wait from the start, where it reads the rules too.
         let mut gate = (!is_asked).then(new_gate);
         let changed = ["f10", "f13", "f16", "f19", "f22", "f25", "f28"];
@@ -1047,7 +1035,7 @@ fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
         let demo = long_demo();
         let mut session = Session::purgd(&demo, "clean", 100, 50);
         session.wait_for("to the Trash?");
-        let gate = Gate::new(&demo, long_rules());
+        let gate = Gate::new(&demo, rules_for_filled(""));
         session.press("\r");
         session.wait_for(&progress(0));
         session.let_go(&gate);
@@ -1099,7 +1087,7 @@ fn ctrl_c_halfway_shows_what_moved_and_what_did_not() {
     let demo = long_demo();
     let mut session = Session::purgd(&demo, "clean", 100, 50);
     session.wait_for("to the Trash?");
-    let gate = Gate::new(&demo, long_rules());
+    let gate = Gate::new(&demo, rules_for_filled(""));
     session.press("\r");
     let mut done = 0;
     session.wait_for(&progress(0));
@@ -1144,7 +1132,7 @@ fn moved(demo: &Demo) -> usize {
 
 /// Ctrl+C while the third item moves. Nobody reads keys, so it is a signal.
 fn stop_at_third(demo: &Demo, words: &str) -> (ExitStatus, Vec<String>) {
-    let gate = Gate::new(demo, long_rules());
+    let gate = Gate::new(demo, rules_for_filled(""));
     let mut session = Session::purgd(demo, words, 100, 50);
     // The first time is before the scan.
     let rules = session.waiting(&gate).unwrap();
@@ -1210,7 +1198,7 @@ fn json_has_every_item_after_ctrl_c() {
 #[test]
 fn a_second_ctrl_c_without_keys_ends_it_at_once() {
     let demo = long_demo();
-    let gate = Gate::new(&demo, long_rules());
+    let gate = Gate::new(&demo, rules_for_filled(""));
     let mut session = Session::purgd(&demo, "without colours: clean --yes", 100, 50);
     let rules = session.waiting(&gate).unwrap();
     session.give(rules, &gate);
@@ -1314,8 +1302,8 @@ fn rows_of(session: &Session) -> Vec<String> {
 
 #[test]
 fn the_trash_changes_in_its_place_and_keeps_the_cursor() {
-    let demo = Demo::with_rules(&long_rules());
-    fill(&demo);
+    let demo = Demo::with_rules(&rules_for_filled(""));
+    demo.fill(|_| 1);
     assert!(demo.plain("clean --yes f10 f11 f12 f13 f14").is_done);
     let mut session = Session::purgd(&demo, "trash", 100, 40);
     session.wait_for("q leave");
@@ -1395,8 +1383,8 @@ fn the_trash_changes_in_its_place_and_keeps_the_cursor() {
 /// Nothing moves before the log knows, so holding the log holds the first item.
 #[test]
 fn ctrl_c_while_restoring_says_what_came_back() {
-    let demo = Demo::with_rules(&long_rules());
-    fill(&demo);
+    let demo = Demo::with_rules(&rules_for_filled(""));
+    demo.fill(|_| 1);
     assert!(demo.plain("clean --yes f10 f11 f12").is_done);
     let mut session = Session::purgd(&demo, "trash", 100, 40);
     session.wait_for("q leave");
@@ -1434,8 +1422,8 @@ fn ctrl_c_while_restoring_says_what_came_back() {
 
 #[test]
 fn deleting_in_the_list_asks_and_comes_back_to_it() {
-    let demo = Demo::with_rules(&long_rules());
-    fill(&demo);
+    let demo = Demo::with_rules(&rules_for_filled(""));
+    demo.fill(|_| 1);
     assert!(demo.plain("clean --yes f10 f11").is_done);
     let mut session = Session::purgd(&demo, "trash", 100, 40);
     session.wait_for("q leave");
@@ -1464,8 +1452,8 @@ fn deleting_in_the_list_asks_and_comes_back_to_it() {
 
 #[test]
 fn what_was_restored_is_told_before_a_later_error() {
-    let demo = Demo::with_rules(&long_rules());
-    fill(&demo);
+    let demo = Demo::with_rules(&rules_for_filled(""));
+    demo.fill(|_| 1);
     assert!(demo.plain("clean --yes f10 f11").is_done);
     let mut session = Session::purgd(&demo, "trash", 100, 40);
     session.wait_for("q leave");
@@ -1553,7 +1541,7 @@ fn a_window_that_gets_narrower_leaves_nothing_behind() {
 fn stopping_and_going_on_draws_it_again() {
     let demo = full_demo();
     for is_key in [false, true] {
-        let mut command = inside_command(&demo, "trash");
+        let mut command = inside_command(this_program(), &demo.fixture.root(), "trash");
         // Ctrl+Z is for the whole group, and the tests are in ours.
         command.process_group(0);
         let mut session = Session::new(command, 80, 24);
@@ -1605,8 +1593,7 @@ fn as_process_1_signals_end_it_with_their_code() {
     for signal in [Signal::TERM, Signal::HUP, Signal::INT, Signal::QUIT] {
         let mut command = command(way);
         command.arg(env::current_exe().unwrap());
-        command.args(["--exact", "pty_tests::inside", "--ignored", "--nocapture"]);
-        command.env("ROOT", "/").env("WORDS", "slow");
+        let command = inside_command(command, Path::new("/"), "slow");
         let mut session = Session::new(command, 80, 24);
         session.wait_for("step");
         let outside = session.child.id();

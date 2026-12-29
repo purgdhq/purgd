@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rustix::fs::{FsWord, OFlags};
 
 use crate::assess::{Assessment, Finding};
-use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, Verdict};
+use crate::catalog::{Catalog, Clean, Entry, Verdict};
 use crate::downloads::copies::{self, State};
 use crate::failure::{Failure, Reason};
 use crate::platform::{FileId, OpenFiles, id_of};
@@ -37,6 +37,8 @@ pub struct PlanItem {
     pub id: FileId,
     pub bytes: u64,
     pub entry: Entry,
+    /// What it is called once it was checked.
+    name: String,
     /// It only moves if this one is still the same.
     pub copy_of: Option<PathBuf>,
     pub step: Step,
@@ -135,6 +137,7 @@ pub(crate) fn plan_item(finding: &Finding, step: Step) -> PlanItem {
         id: finding.id,
         bytes: finding.freed,
         entry: finding.entry.clone().into_owned(),
+        name: finding.exact_name().to_owned(),
         copy_of: finding.may_be_copy_of.clone(),
         step,
     }
@@ -258,11 +261,7 @@ pub fn apply(
             return None;
         }
         let result = result.map_err(refuse).and_then(|()| {
-            let name = match item.copy_of {
-                Some(_) => &BUILT_IN.downloads.exact_copy,
-                None => &item.entry.name,
-            };
-            let moved = trash.trash(store, &item.path, item.id, name);
+            let moved = trash.trash(store, &item.path, item.id, &item.name);
             moved.map_err(Failure::from)
         });
         if result.is_err() {

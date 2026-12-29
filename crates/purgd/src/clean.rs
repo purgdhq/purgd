@@ -1,4 +1,3 @@
-use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -148,13 +147,10 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
             false => vec![progress],
         }
     };
-    let places = cleaning.ready.iter().enumerate();
-    let places = places.map(|(i, (item, _))| (&*report.items[*item].finding.path, i));
-    let places: HashMap<_, _> = places.collect();
     let results = screen.during(&engine.stop, &picture, || {
         engine.clean(&plan, &mut |action| {
-            if let Some(i) = places.get(&*action.path) {
-                moves.set(*i, action);
+            if let Some(row) = cleaning.row(&action.path) {
+                moves.set(row, action);
             }
         })
     })?;
@@ -174,6 +170,12 @@ fn press(pick: &mut Pick, key: Key) -> Option<bool> {
 impl Cleaning<'_> {
     fn path(&self, item: usize, screen: &Screen) -> String {
         screen.tidy(&self.report.items[item].finding.path)
+    }
+
+    /// Where it is among the `ready` ones.
+    fn row(&self, path: &Path) -> Option<usize> {
+        let mut ready = self.ready.iter();
+        ready.position(|(item, _)| self.report.items[*item].finding.path == path)
     }
 
     fn look_first(&self, item: usize, screen: &Screen) -> Reason {
@@ -348,11 +350,7 @@ impl Cleaning<'_> {
                 Err(why) => State::Failed(why),
             },
         });
-        let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
-        let order = ready.filter_map(|planned| {
-            let mut ready = self.ready.iter();
-            ready.position(|(item, _)| self.report.items[*item].finding.path == planned.path)
-        });
+        let order = plan.ready().filter_map(|planned| self.row(&planned.path));
         Moves::new(states.collect(), order.collect())
     }
 
@@ -437,6 +435,19 @@ impl Cleaning<'_> {
         screen.json(&json!({ "moved_bytes": bytes, "moved": moved, "left": left }));
     }
 
+    /// What was ticked and didn't move, and why.
+    fn failed(&self, plan: &Plan, results: &[Action], screen: &Screen) -> Vec<(usize, Reason)> {
+        let item = |path: &Path| Some(self.ready[self.row(path)?].0);
+        // A choice can make others impossible, such as a folder with something in it that stays.
+        let planned = plan.items.iter().filter_map(|planned| item(&planned.path));
+        let refused = planned.filter_map(|i| Some((i, self.reason(plan, i, screen).err()?)));
+        let failed = results.iter().filter_map(|action| match &action.result {
+            Status::Failed(why) => Some((item(&action.path)?, why.clone().into())),
+            _ => None,
+        });
+        refused.chain(failed).collect()
+    }
+
     /// With a `list`, it stays above the result, and says itself what happened to each item.
     fn finish(
         &self,
@@ -445,21 +456,14 @@ impl Cleaning<'_> {
         list: Option<(&Pick, &Moves)>,
         screen: &mut Screen,
     ) -> Outcome {
-        let items = self.report.items.iter();
-        let at = |path: &Path| items.clone().position(|item| item.finding.path == path);
-        let (done, failed): (Vec<_>, Vec<_>) =
-            results.iter().partition(|a| a.result == Status::Done);
-        let moved: HashSet<_> = done.iter().filter_map(|action| at(&action.path)).collect();
-        // A choice can make others impossible, such as a folder with something in it that stays.
-        let planned = plan.items.iter().filter_map(|item| at(&item.path));
-        let refused = planned.filter_map(|i| Some((i, self.reason(plan, i, screen).err()?)));
-        let failed = failed
-            .into_iter()
-            .filter_map(|action| match &action.result {
-                Status::Failed(why) => Some((at(&action.path)?, why.clone().into())),
-                _ => None,
-            });
-        let failed: Vec<_> = refused.chain(failed).collect();
+        let done = results
+            .iter()
+            .filter(|action| action.result == Status::Done);
+        let done: Vec<_> = done.collect();
+        let moved = done.iter().filter_map(|action| self.row(&action.path));
+        let moved: Vec<_> = moved.map(|row| self.ready[row]).collect();
+        let bytes = self.found.bytes(&moved);
+        let failed = self.failed(plan, results, screen);
         // What a clean without names leaves out is normal.
         let is_fine = failed.is_empty() && (self.is_all || self.left.is_empty());
         // The question already said what isn't included.
@@ -468,14 +472,11 @@ impl Cleaning<'_> {
             false => self.left.clone(),
         };
         left.extend(failed);
-        let ready = self.ready.iter().copied();
-        let ready: Vec<_> = ready.filter(|(item, _)| moved.contains(item)).collect();
-        let bytes = self.found.bytes(&ready);
-        let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
-        let not_tried = ready.skip(results.len());
+        let not_tried = plan.ready().skip(results.len());
         if screen.options.json {
+            let rows = not_tried.filter_map(|item| self.row(&item.path));
             let stopped = || Failure::new("Stopped.", "").into();
-            left.extend(not_tried.filter_map(|item| Some((at(&item.path)?, stopped()))));
+            left.extend(rows.map(|row| (self.ready[row].0, stopped())));
             self.json(bytes, &done, &left, screen);
             return Ok(is_fine);
         }
@@ -517,6 +518,8 @@ impl Cleaning<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
     use crate::tests::{Demo, Output, without_codes};
 

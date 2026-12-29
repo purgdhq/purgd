@@ -31,6 +31,13 @@ pub struct Plan {
     pub may_free_more: bool,
 }
 
+impl Plan {
+    /// What moves, in this order.
+    pub fn ready(&self) -> impl Iterator<Item = &PlanItem> {
+        self.items.iter().filter(|item| item.step == Step::Ready)
+    }
+}
+
 #[derive(Debug)]
 pub struct PlanItem {
     pub path: PathBuf,

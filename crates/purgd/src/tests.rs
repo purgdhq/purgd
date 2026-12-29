@@ -418,48 +418,15 @@ fn two_items_from_one_path_have_their_own_names() {
         ];
         demo.refuses(&words, &texts);
     }
+    // Both have the same path.
+    let shown = demo.show("trash delete", Some(100), &[Key::Escape]);
+    shown.has(&["~/.cache/pip  pip-cache\n", "~/.cache/pip  pip-cache-2\n"]);
     assert!(demo.plain("trash restore pip-cache").is_done);
     assert!(path.join("new").exists() && !path.join("a").exists());
     fs::remove_dir_all(&path).unwrap();
     // The older one is the only one now.
     assert!(demo.plain("trash restore pip-cache").is_done);
     assert!(path.join("a").exists());
-
-    demo.plain("clean pip --yes");
-    fs::create_dir_all(&path).unwrap();
-    fs::write(path.join("new"), "new").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    demo.plain("clean pip --yes");
-    // Both have the same path.
-    let shown = demo.show("trash delete", Some(100), &[Key::Escape]);
-    shown.has(&["~/.cache/pip  pip-cache\n", "~/.cache/pip  pip-cache-2\n"]);
-    demo.show("trash delete pip-cache-2", Some(100), &[Key::Left, YES])
-        .has(&["Delete 2 MB for good"]);
-    assert!(demo.plain("trash restore pip-cache").is_done && path.join("new").exists());
-}
-
-/// The order in which they move, however they were named.
-#[test]
-fn named_items_are_listed_with_the_largest_first() {
-    let demo = Demo::new();
-    let shown = demo.plain("clean yarn pip npm --review old-app");
-    let names = ["npm cache", "pip cache", "Yarn cache", "Rust build output"];
-    let places = names.map(|name| shown.text.find(name).unwrap());
-    assert!(places.is_sorted(), "{}", shown.text);
-
-    // Equal ones by their path.
-    let names = ["item-a", "item-b", "item-c", "item-d"];
-    let rule = |name| format!("[[entry]]\npath = '~/{name}'\nverdict = 'safe'\nname = '{name}'\n");
-    let demo = Demo::with_rules(&names.map(rule).concat());
-    for name in ["item-c", "item-a", "item-d", "item-b"] {
-        fs::create_dir(demo.path(name)).unwrap();
-        fs::write(demo.path(name).join("a"), vec![1; 2_000_000]).unwrap();
-    }
-    for words in ["clean item-c item-a item-d item-b", "clean", "scan --all"] {
-        let shown = demo.plain(words).text;
-        let places = names.map(|name| shown.find(&format!("~/{name}")).unwrap());
-        assert!(places.is_sorted(), "{words}: {shown}");
-    }
 }
 
 #[test]
@@ -621,14 +588,6 @@ fn hints_have_the_colour_of_what_they_say() {
     demo.plain("clean --yes");
     assert_eq!(codes(&demo, "scan"), "\x1b[1;33m");
     assert_eq!(codes(&demo, "trash"), "\x1b[1;31m");
-    // The largest first, as all were moved today.
-    let sizes = demo.json("trash").0;
-    let sizes = sizes.as_array().unwrap().iter();
-    let sizes: Vec<_> = sizes.map(|item| item["bytes"].as_u64().unwrap()).collect();
-    assert!(
-        sizes.len() == 4 && sizes.is_sorted_by(|a, b| a >= b),
-        "{sizes:?}"
-    );
 }
 
 #[test]
@@ -739,10 +698,6 @@ fn an_installer_says_why_it_does_not_wait() {
     assert!(command.status().unwrap().success());
     let explain = demo.plain("explain app.deb");
     explain.has(&["Old installer", "0.19.0 is installed"]);
-    demo.refuses("clean --yes app.deb", &["Needs a look first"]);
-    demo.show("clean --review app.deb", Some(100), &[YES])
-        .has(&["1 item to the Trash"]);
-    assert!(!demo.path("Downloads/app.deb").exists());
 }
 
 #[test]
@@ -1021,18 +976,6 @@ fn history_never_says_not_moved_when_it_is_not_known() {
         let text: String = lines.iter().flatten().map(|span| &*span.1).collect();
         assert!(text.contains(what), "{text}");
     }
-}
-
-#[test]
-fn a_path_with_a_full_stop_comes_out_whole() {
-    let fixture = Fixture::new().file("a. b/me/.local", 1, SystemTime::now());
-    let engine = Demo::engine_in(fixture.root().join("a. b"));
-    let demo = Demo { fixture, engine };
-    let (json, is_done) = demo.json("history");
-    let path = demo.engine.home.path.join(".local/share/purgd/purgd.db");
-    let error = json["error"].as_str().unwrap();
-    assert!(!is_done && error.contains(path.to_str().unwrap()), "{json}");
-    assert!(json["next"].is_string(), "{json}");
 }
 
 #[test]

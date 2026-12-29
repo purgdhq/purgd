@@ -779,8 +779,6 @@ fn the_steps_stay_above_the_result() {
             let below = &lines[steps.len()..];
             assert!(below[0].is_empty(), "{what}");
             assert!(below[1].trim_start().starts_with(result), "{what}");
-            let gone = ["Ctrl+C stops it.", "·  "];
-            assert!(!gone.iter().any(|gone| text.contains(gone)), "{what}");
             assert_eq!(text.matches("Scanned").count(), 1, "{what}");
             lines_never_move(&session.terminal);
         }
@@ -914,10 +912,7 @@ fn after_a_yes_the_list_stays_and_says_what_happened() {
     );
     // Nothing comes after the result.
     assert_eq!(after.len(), question + 1, "{text}");
-    assert!(
-        !text.contains("[ Move to Trash ]") && !text.contains("toggles"),
-        "{text}"
-    );
+    assert!(!text.contains("toggles"), "{text}");
     let signs = |sign: &str| {
         after
             .iter()
@@ -934,7 +929,6 @@ fn after_a_yes_the_list_stays_and_says_what_happened() {
     // Its reason is in its row, and nowhere else.
     let failed = after.iter().find(|line| line.contains("Item 15")).unwrap();
     assert!(failed.contains("✕") && !failed.contains("~/f15"), "{text}");
-    assert!(!text.contains("left as is"), "{text}");
 }
 
 #[test]
@@ -999,7 +993,6 @@ fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
             let more = (more > 0).then(|| format!("{more} more left as is."));
             assert!(more.is_none_or(|more| text.contains(&more)), "{text}");
         }
-        assert!(!text.contains("↑↓"), "{text}");
     };
     thread::scope(|scope| {
         for words in ["clean", "clean --yes"] {

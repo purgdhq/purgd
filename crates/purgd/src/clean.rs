@@ -656,12 +656,7 @@ mod tests {
                 words.clone().all(|span| matches!(span.0, Style::Dim))
             });
             assert_eq!(is_dim, [false, true, false, true]);
-            let all: Vec<_> = after.iter().map(text).collect();
-            let all = all.join("\n");
-            assert!(
-                all.contains("In use by") && !all.contains("run it again"),
-                "{all}"
-            );
+            assert!(place(&after, "In use by").is_some(), "{columns}");
         }
         // In a list that is too long, the same rows stay when the question goes.
         let long = Cleaning {

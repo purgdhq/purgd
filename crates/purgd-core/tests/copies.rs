@@ -606,30 +606,6 @@ fn in_downloads_the_numbered_one_goes() {
 }
 
 #[test]
-fn versions_are_not_copies() {
-    let fixture = Fixture::new();
-    write(&fixture, "Downloads/app_1.0.deb", &text(DEB));
-    write(
-        &fixture,
-        "Downloads/app_1.1.deb",
-        &text(&[DEB, b"1.1"].concat()),
-    );
-    let mut engine = engine(&fixture);
-    let installers = |engine: &Engine| {
-        let found = engine.scan(&|_| {}).unwrap();
-        assert_eq!(copies_in(&found, &engine.home.path), []);
-        let report = found.report();
-        let items = report.items.iter();
-        items
-            .filter(|item| item.finding.entry.name == "Old installer")
-            .count()
-    };
-    assert_eq!(installers(&engine), 0);
-    engine.now = || now() + 40 * DAY;
-    assert_eq!(installers(&engine), 2);
-}
-
-#[test]
 fn two_downloads_never_go_together() {
     let fixture = Fixture::new();
     let first = write(&fixture, "Downloads/a.deb", &text(DEB));

@@ -30,6 +30,13 @@ pub enum Verdict {
     Protected,
 }
 
+impl Verdict {
+    /// Then nothing cleans it.
+    pub fn stays(self) -> bool {
+        matches!(self, Self::Keep | Self::Protected)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Clean {

@@ -374,7 +374,7 @@ impl<'a> Assessor<'a, '_> {
         // Inner ones come first this way.
         for (i, finding) in self.findings.iter_mut().enumerate().rev() {
             let mut kept = std::mem::take(&mut inside[i]);
-            if matches!(finding.verdict, Verdict::Keep | Verdict::Protected) {
+            if finding.verdict.stays() {
                 kept = vec![finding.path.display().to_string()];
             } else {
                 if kept.is_empty() {

@@ -284,7 +284,7 @@ fn check(item: &PlanItem, catalog: &Catalog, stop: &AtomicBool) -> Result<(), Re
         return Err(Reason::Other(error.into()));
     }
     let entry = catalog.find(path).map(|found| found.entry);
-    let stays = entry.filter(|e| matches!(e.verdict(), Verdict::Keep | Verdict::Protected));
+    let stays = entry.filter(|entry| entry.verdict().stays());
     let inside = catalog.kept_inside(path, entry.unwrap_or(&item.entry));
     if let Some(entry) = stays.or(inside.first().copied()) {
         return Err(must_stay(entry));

@@ -165,9 +165,7 @@ impl Found<'_> {
     /// How many items were found that don't simply have to stay.
     pub fn explained(&self) -> usize {
         let findings = self.assessment.findings.iter();
-        let findings = findings.filter(|finding| {
-            finding.freed > 0 && !matches!(finding.verdict, Verdict::Keep | Verdict::Protected)
-        });
+        let findings = findings.filter(|finding| finding.freed > 0 && !finding.verdict.stays());
         findings.count()
     }
 

@@ -201,7 +201,13 @@ fn what_each_command_tells() {
     ] {
         assert!(demo.plain(words).has(texts).is_done, "{words}");
     }
-    demo.refuses("explain nothing-like-it", &["purgd scan --all"]);
+    // Also with --quiet. JSON has it in one text.
+    let next = "\n\n┃ See what it knows.  purgd scan --all\n";
+    demo.refuses("explain nothing-like-it", &[next]);
+    demo.refuses("explain nothing-like-it -q", &[next]);
+    let (error, _) = demo.json("explain nothing-like-it");
+    assert_eq!(error["next"], "See what it knows: purgd scan --all");
+    assert_eq!(error.as_object().unwrap().len(), 2);
     demo.refuses("trash delete", &["Run it in a terminal to confirm."]);
     demo.plain("trash").has(&["1 item"]);
 }
@@ -570,6 +576,12 @@ fn text_on_the_screen() {
 #[test]
 fn hints_have_the_colour_of_what_they_say() {
     let demo = Demo::with_rules("broken");
+    for words in ["clean", "rules"] {
+        demo.refuses(
+            words,
+            &["\n\nFix that line, or move the file away.  purgd rules check\n"],
+        );
+    }
     let codes = |demo: &Demo, words: &str| {
         let output = Output::default();
         let mut screen = Screen::new(Box::new(output.clone()), 100, true);

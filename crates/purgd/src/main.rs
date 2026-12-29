@@ -102,7 +102,11 @@ fn main() -> ExitCode {
             let text = error.to_string();
             let text = text.lines().next().unwrap_or_default();
             let text = text.trim_start_matches("error: ");
-            Err(Failure::new(text, "To see how it works: purgd --help"))
+            Err(Failure::with_command(
+                text,
+                "See how it works.",
+                "purgd --help",
+            ))
         }
         Err(error) => return explain_words(&error, &words),
         Ok(cli) => run(cli, &mut screen),
@@ -173,12 +177,18 @@ fn fail(failure: &Failure, screen: &mut Screen) {
         screen.remove_picture();
         complain("", &failure.error);
         if !failure.next.is_empty() {
-            complain("", &failure.next);
+            let command = Some(&failure.command).filter(|command| !command.is_empty());
+            let command = command.map_or(String::new(), |command| format!("  {command}"));
+            complain("", &(failure.next.clone() + &command));
         }
         return;
     }
     screen.print([red("✕  "), bold(&failure.error)]);
-    if !failure.next.is_empty() {
+    if !failure.command.is_empty() {
+        // An error says what to do with --quiet too.
+        screen.options.quiet = false;
+        screen.advise(alarm(&failure.next), &failure.command);
+    } else if !failure.next.is_empty() {
         screen.print([]);
         screen.print([alarm("┃ "), plain(&failure.next)]);
     }

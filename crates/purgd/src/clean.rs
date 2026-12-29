@@ -66,7 +66,7 @@ enum State {
 pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome {
     if let Some(error) = engine.rules_error() {
         let title = "Nothing was cleaned: your rules file has a mistake.";
-        return mistake(screen, error, title, "purgd clean");
+        return mistake(screen, error, title);
     }
     let (found, mut steps) = look(engine, screen)?;
     let report = found.report();

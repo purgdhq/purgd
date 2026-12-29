@@ -54,7 +54,9 @@ fn failures_have_an_exit_code() {
     let output = purgd(&home, &["scan", "/"], None);
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(
-        !output.status.success() && text.contains("purgd always scans"),
+        !output.status.success()
+            && text.contains("purgd always scans")
+            && text.ends_with("See what is known about it.  purgd explain /\n"),
         "{text}"
     );
     assert!(purgd(&home, &["--help"], None).status.success());

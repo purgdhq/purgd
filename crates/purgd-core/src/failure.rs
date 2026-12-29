@@ -1,14 +1,17 @@
 use std::fmt;
 use std::io;
 
+use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
 /// What went wrong, and what the user can do. Both are whole sentences.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub error: String,
     /// Can be empty.
     pub next: String,
+    /// Does what `next` says. Mostly empty.
+    pub command: String,
 }
 
 /// Why an item can't be cleaned.
@@ -41,8 +44,30 @@ const LOGGED_NEXT: [&str; 10] = [
 
 impl Failure {
     pub fn new(error: impl Into<String>, next: impl Into<String>) -> Self {
-        let (error, next) = (error.into(), next.into());
-        Self { error, next }
+        Self {
+            error: error.into(),
+            next: next.into(),
+            command: String::new(),
+        }
+    }
+
+    pub fn with_command(
+        error: impl Into<String>,
+        next: impl Into<String>,
+        command: impl Into<String>,
+    ) -> Self {
+        Self {
+            command: command.into(),
+            ..Self::new(error, next)
+        }
+    }
+
+    /// In one text, for where nothing can be bold.
+    fn whole_next(&self) -> String {
+        match (self.next.strip_suffix('.'), &*self.command) {
+            (Some(next), command) if !command.is_empty() => format!("{next}: {command}"),
+            _ => self.next.clone(),
+        }
     }
 
     pub(crate) fn from_log(text: &str) -> Self {
@@ -57,10 +82,19 @@ impl Failure {
     }
 }
 
+impl Serialize for Failure {
+    fn serialize<S: Serializer>(&self, json: S) -> Result<S::Ok, S::Error> {
+        let mut fields = json.serialize_struct("Failure", 2)?;
+        fields.serialize_field("error", &self.error)?;
+        fields.serialize_field("next", &self.whole_next())?;
+        fields.end()
+    }
+}
+
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let space = if self.next.is_empty() { "" } else { " " };
-        write!(f, "{}{space}{}", self.error, self.next)
+        write!(f, "{}{space}{}", self.error, self.whole_next())
     }
 }
 

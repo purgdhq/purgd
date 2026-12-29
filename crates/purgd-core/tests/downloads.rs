@@ -189,6 +189,9 @@ fn what_is_open_or_mounted_stays() {
         let why = Failure::new(error, "Close it, then run again.");
         assert_eq!(find(text), Err(why));
     }
+    let error = "mounted.iso is mounted as a disk, so purgd didn't look at it.";
+    let why = Failure::new(error, "Unmount it, then run again.");
+    assert_eq!(find("mounted.iso"), Err(why));
     assert_eq!(find("free.iso"), Ok(()));
     let unknown = find("other.iso").unwrap_err().error;
     assert!(

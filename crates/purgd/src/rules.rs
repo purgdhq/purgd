@@ -28,7 +28,7 @@ pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
     let shown = screen.tidy(&path);
     if let Some(error) = engine.rules_error() {
         let title = "Your rules file has a mistake, so nothing can be cleaned.";
-        return mistake(screen, error, title, "purgd rules check");
+        return mistake(screen, error, title);
     }
     if is_check {
         match screen.options.json {
@@ -107,8 +107,8 @@ fn row(rule: &Rule, screen: &Screen) -> Line {
     ]
 }
 
-pub fn mistake(screen: &mut Screen, error: &RulesError, title: &str, command: &str) -> Outcome {
-    let next = format!("Fix that line, or move the file away, then run {command} again.");
+pub fn mistake(screen: &mut Screen, error: &RulesError, title: &str) -> Outcome {
+    let next = "Fix that line, or move the file away, then run purgd rules check again.";
     if screen.options.json {
         return Err(Failure::new(error.to_string(), next));
     }
@@ -128,6 +128,6 @@ pub fn mistake(screen: &mut Screen, error: &RulesError, title: &str, command: &s
     lines.push(vec![plain(" ".repeat(8)), dim(&error.message)]);
     screen.print_all(lines);
     let title = alarm("Fix that line, or move the file away.");
-    screen.advise(title, command);
+    screen.advise(title, "purgd rules check");
     Ok(false)
 }

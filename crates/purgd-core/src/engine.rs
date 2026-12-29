@@ -262,9 +262,10 @@ impl Engine {
             Some(MountKind::External) => "a separate drive",
             Some(MountKind::Network) => "a network drive",
             _ => {
-                return Failure::new(
+                return Failure::with_command(
                     "purgd always scans everything, not one folder.",
-                    format!("To see what is known about it: purgd explain {shown}"),
+                    "See what is known about it.",
+                    format!("purgd explain {shown}"),
                 );
             }
         };
@@ -733,14 +734,19 @@ impl Report<'_> {
         let paths: Vec<_> = in_use.iter().map(|(path, _)| ("", &***path)).collect();
         if let Some(i) = find(text, home, &paths)? {
             let programs: Vec<_> = in_use[i].1.iter().cloned().collect();
+            if programs.is_empty() {
+                let error = format!("{text} is mounted as a disk, so purgd didn't look at it.");
+                return Err(Failure::new(error, "Unmount it, then run again."));
+            }
             let names = programs.join(", ");
             let error = format!("{text} is in use by {names}, so purgd didn't look at it.");
             let next = Failure::from(Reason::InUse(programs)).next;
             return Err(Failure::new(error, next));
         }
-        Err(Failure::new(
+        Err(Failure::with_command(
             format!("purgd knows nothing about {text}, so it never offers it for cleaning."),
-            "To see what it knows: purgd scan --all",
+            "See what it knows.",
+            "purgd scan --all",
         ))
     }
 

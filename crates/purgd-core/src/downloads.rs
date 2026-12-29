@@ -83,7 +83,7 @@ pub(crate) struct Search<'a> {
 #[derive(Default)]
 pub(crate) struct LeftOut {
     pub not_compared: BTreeSet<PathBuf>,
-    /// By these programs.
+    /// By these programs. By none if it is mounted as a disk.
     pub in_use: BTreeMap<PathBuf, BTreeSet<String>>,
 }
 
@@ -135,11 +135,12 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
         let is_known = catalog
             .find(&path)
             .is_some_and(|found| found.entry.is_downloads());
-        if !is_known || mounted.contains(&name) {
+        if !is_known {
             return None;
         }
-        if let Some(programs) = open.in_use.get(&id_of(&meta)) {
-            in_use.insert(path, programs.clone());
+        let programs = open.in_use.get(&id_of(&meta));
+        if programs.is_some() || mounted.contains(&name) {
+            in_use.insert(path, programs.cloned().unwrap_or_default());
             return None;
         }
         Some(Download { path, name, meta })

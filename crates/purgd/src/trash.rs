@@ -32,7 +32,11 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
         Some(i) => Ok(i),
         None => {
             let error = format!("{text} isn't in the Trash.");
-            Err(Failure::new(error, "To see what is: purgd trash"))
+            Err(Failure::with_command(
+                error,
+                "See what is in it.",
+                "purgd trash",
+            ))
         }
     };
     let named = |texts: &[String]| -> Result<Vec<&Trashed>, Failure> {
@@ -49,7 +53,11 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
             }
             if chosen.is_empty() {
                 let error = "Nothing that purgd moved is in the Trash.";
-                return Err(Failure::new(error, "To see all of it: purgd trash"));
+                return Err(Failure::with_command(
+                    error,
+                    "See all of it.",
+                    "purgd trash",
+                ));
             }
             if screen.options.json || !screen.can_ask {
                 let next = "Run it in a terminal to confirm.";

@@ -104,7 +104,7 @@ fn item(
     {
         return None;
     }
-    let inside = Inside::of(&HashSet::from(folders), scan)?;
+    let inside = Inside::of(&HashSet::from(folders.clone()), scan)?;
     let meta = fs::symlink_metadata(&files[0]).ok()?;
     let sizes = files
         .iter()
@@ -113,13 +113,11 @@ fn item(
     let texts = [("<version>", version), ("<running>", running)];
     let entry = filled(&BUILT_IN.leftover.kernel, &texts);
     let [path, ..] = files;
-    Some(finding(
-        entry,
-        path,
-        id_of(&meta),
-        size + inside.disk,
-        meta.mtime(),
-    ))
+    let (id, size) = (id_of(&meta), size + inside.disk);
+    Some(Finding {
+        elsewhere: folders.into(),
+        ..finding(entry, path, id, size, meta.mtime())
+    })
 }
 
 /// Compares like version numbers.

@@ -8,7 +8,7 @@ use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::platform::{
     Mount, OpenFiles, Space, id_of, is_local_disk, mount_holding, on_disk, unescape,
@@ -19,7 +19,7 @@ const WORTH_BYTES: u64 = 1_000_000_000;
 const WORTH_PERCENT: u64 = 1;
 const LITTLE_LEFT_PERCENT: u64 = 5;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Hidden {
     /// The one with the most used space first.
     pub disks: Vec<Disk>,
@@ -32,7 +32,7 @@ pub struct Hidden {
 
 /// A filesystem, or for zfs a pool. Subvolumes of one disk share their space, so they can't be
 /// told apart here.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Disk {
     /// Where it is mounted.
     pub places: Vec<String>,
@@ -56,7 +56,7 @@ pub struct Disk {
     pub kept_free_bytes: u64,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SwapFile {
     pub path: String,
     pub bytes: u64,
@@ -64,7 +64,7 @@ pub struct SwapFile {
     pub is_scanned: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OtherSwap {
     pub path: String,
     /// If not, it is a partition.
@@ -72,7 +72,7 @@ pub struct OtherSwap {
 }
 
 /// How large they are is not known: other files share most of their space.
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshots {
     pub about: String,
     pub command: String,

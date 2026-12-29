@@ -12,7 +12,7 @@ These protect users' data. A change that weakens any of them needs an explicit d
 
 1. **Scanning never changes anything.** No writes, moves, renames, permission changes or deletes during a scan. The only write is purgd's own database.
 2. **Cleaning moves to the Trash**, implemented by purgd itself per the freedesktop Trash spec (no `gio`). Permanent deletion exists only for items already in the Trash, and always asks first.
-3. **Keep and Protected items are never cleaned.** Review items need the user to open and confirm them; `--yes` applies to Safe items only.
+3. **Keep and Protected items are never cleaned.** Review items need the user to open and confirm them. Only build output that can be made again (`tick-in-list` in the catalog) can be ticked straight in the list; it never starts ticked. `--yes` applies to Safe items only.
 4. **Re-check at the moment of cleaning:** the path still matches the scan, is inside the allowed root, has no symlink anywhere in it, is on the same filesystem, is not a protected location, and no program that can be checked has files open in it (programs that can't be checked, such as `systemd --user`, are named in the plan). Any failed check aborts that item with a plain-language reason.
 5. **Never follow symlinks; count hardlinks once; walk each filesystem separately.** Internal system filesystems (`/`, a separate `/home`, btrfs subvolumes) are each scanned as their own root and never double-counted. External, network and container mounts, and virtual filesystems (`/proc`, `/sys`, `/dev`, `/run`), are skipped unless the user opts in per mount.
 6. **Never list the contents of sensitive locations** (`~/.ssh`, `~/.gnupg`, keyrings, browser profiles, password stores). Size only.

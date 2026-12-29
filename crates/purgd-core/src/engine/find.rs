@@ -1,26 +1,20 @@
 //! What the user means with a text.
 
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use super::{Failure, Result};
 
 /// Finds the only item a text can mean: by path, id, its first words, its own name, or a folder
 /// that it is in.
 pub fn find(text: &str, home: &Path, items: &[(&str, &Path)]) -> Result<Option<usize>> {
-    let full = match text.strip_prefix("~/") {
-        Some(inside) => home.join(inside),
-        None => std::path::absolute(text)?,
-    };
-    let starts = |id: &str| {
-        id.strip_prefix(text)
-            .is_some_and(|rest| rest.starts_with(['-', ':']))
-    };
+    let full = full_path(text, home)?;
     let is_in = |path: &Path| path.iter().any(|name| name == text);
     type Test<'t> = &'t dyn Fn(&str, &Path) -> bool;
     let tests: [Test; 5] = [
         &|_, path| path == full,
         &|id, _| id == text,
-        &|id, _| starts(id),
+        &|id, _| starts_with_words(id, text),
         &|_, path| path.file_name().is_some_and(|name| name == text),
         &|_, path| is_in(path.strip_prefix(home).unwrap_or(path)),
     ];
@@ -47,6 +41,19 @@ pub fn find(text: &str, home: &Path, items: &[(&str, &Path)]) -> Result<Option<u
         }
     }
     Ok(None)
+}
+
+pub(super) fn full_path(text: &str, home: &Path) -> io::Result<PathBuf> {
+    match text.strip_prefix('~') {
+        Some("") => Ok(home.to_owned()),
+        Some(inside) if inside.starts_with('/') => Ok(home.join(inside.trim_start_matches('/'))),
+        _ => std::path::absolute(text),
+    }
+}
+
+pub(super) fn starts_with_words(id: &str, words: &str) -> bool {
+    let rest = id.strip_prefix(words);
+    rest.is_some_and(|rest| rest.starts_with(['-', ':']))
 }
 
 pub(super) fn slug(name: &str) -> String {

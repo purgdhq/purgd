@@ -4,7 +4,7 @@
 
 mod info;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read, Write};
@@ -236,7 +236,9 @@ impl<'a> Trash<'a> {
         Walk {
             roots: &[folder],
             mounts: self.mounts,
+            only: None,
             homes: &[],
+            open: &BTreeMap::new(),
             stop: &AtomicBool::new(false),
             progress: &|_| {},
         }

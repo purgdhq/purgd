@@ -3,7 +3,7 @@
 
 use std::cmp::Reverse;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{fmt, iter};
 
 use serde::Deserialize;
@@ -80,6 +80,16 @@ impl Pattern {
     pub(crate) fn is_exact(&self) -> bool {
         let mut parts = self.parts.iter();
         parts.all(|part| matches!(part, Part::Names(names) if names.len() == 1))
+    }
+
+    /// If it can only be one path.
+    pub(super) fn as_path(&self) -> Option<PathBuf> {
+        let names = self.parts.iter().map(|part| match part {
+            Part::Names(names) if names.len() == 1 => Some(&names[0]),
+            _ => None,
+        });
+        let root = OsString::from("/");
+        iter::once(Some(&root)).chain(names).collect()
     }
 
     pub(super) fn join(&self, names: &[String]) -> Self {

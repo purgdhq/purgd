@@ -147,7 +147,8 @@ impl Installation {
         }
         let folders = unused.values().map(|part| part.folder.clone()).collect();
         let inside = Inside::of(&folders, scan)?;
-        let store = Inside::of(&HashSet::from([self.folder.join("repo/objects")]), scan)?;
+        let store = self.folder.join("repo/objects");
+        let shared = Inside::of(&HashSet::from([store.clone()]), scan)?;
         let names = unused.keys().map(|name| {
             let [_, id, _, branch] = split(name);
             format!("{id} {branch}")
@@ -162,8 +163,11 @@ impl Installation {
         let entry = filled(&BUILT_IN.leftover.flatpak, &texts);
         let path = self.folder.join("runtime");
         let id = id_of(&fs::symlink_metadata(&path).ok()?);
-        let freed = inside.alone_with(&store, scan);
-        Some(finding(entry, path, id, freed, inside.newest))
+        let freed = inside.alone_with(&shared, scan);
+        Some(Finding {
+            elsewhere: vec![store],
+            ..finding(entry, path, id, freed, inside.newest)
+        })
     }
 
     /// Patterns can leave out parts at the end, and have `*` in each.

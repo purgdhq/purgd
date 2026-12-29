@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use purgd_core::engine::{Engine, Failure};
+use purgd_core::engine::{Engine, Failure, quote};
 use purgd_core::platform::{Home, current_mounts};
 use serde_json::json;
 
@@ -164,7 +164,15 @@ fn obey(command: &Command, engine: &Engine, screen: &mut Screen) -> Outcome {
     screen.home.clone_from(&engine.home.path);
     match command {
         Command::Scan { all, path } => match path {
-            Some(path) => Err(engine.not_scanned(path)),
+            Some(path) => Err(engine.not_scanned(path).unwrap_or_else(|| {
+                let next = "See what is known about it.";
+                let command = format!("purgd explain {}", quote(&path.to_string_lossy()));
+                Failure::with_command(
+                    "purgd always scans everything, not one folder.",
+                    next,
+                    command,
+                )
+            })),
             None => scan::scan(engine, screen, *all),
         },
         // A folder with this name is `./hidden`.

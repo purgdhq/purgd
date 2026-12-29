@@ -17,13 +17,20 @@ pub struct Choice {
 }
 
 impl Report<'_> {
-    /// What takes space in this group, the largest first.
+    /// What takes space in this group and isn't in use, the largest first.
     pub fn in_group(&self, group: Group) -> Vec<usize> {
         let items = self.items.iter().enumerate();
-        let items = items.filter(|(_, item)| item.group == group && item.finding.freed > 0);
+        let items = items.filter(|(_, item)| item.group == group && item.counts());
         let mut items: Vec<_> = items.map(|(i, _)| i).collect();
         items.sort_by_key(|i| self.items[*i].finding.place());
         items
+    }
+
+    /// Of those that the user ticked in a list, the ones that need no look before that. They can
+    /// then be `confirmed` in a plan. Never call this for what nobody ticked.
+    pub fn confirmed_by_tick(&self, ticked: &HashSet<usize>) -> HashSet<usize> {
+        let is_enough = |i: &&usize| self.items[**i].finding.entry.tick_in_list;
+        ticked.iter().filter(is_enough).copied().collect()
     }
 
     /// The items that the user named, and those that they just `looked_at`. Without any, all Safe

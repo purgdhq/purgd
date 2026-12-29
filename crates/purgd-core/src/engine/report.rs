@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use serde::Serialize;
 
 use super::find::{find, slug};
-use super::scan::scanned_bytes;
 use super::{Engine, Failure, Found, Reason, Result};
 use crate::assess::{About, Finding, Source};
 use crate::catalog::{BUILT_IN, Entry, Size, Verdict};
@@ -17,7 +17,7 @@ use crate::clean;
 use crate::downloads::InUse;
 use crate::hidden::Hidden;
 use crate::platform::{id_of, on_disk};
-use crate::store::Store;
+use crate::store::{SavedScan, Store};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,6 +101,19 @@ pub struct Rule {
     pub sum: Sum,
 }
 
+impl Item<'_> {
+    /// Whether it takes space that can be free again now. What a program uses has to wait.
+    pub(super) fn counts(&self) -> bool {
+        let can_wait = matches!(self.group, Group::Safe | Group::Review);
+        self.finding.freed > 0 && !(can_wait && self.is_in_use())
+    }
+
+    /// A program had something in it open during the scan.
+    pub fn is_in_use(&self) -> bool {
+        !self.finding.in_use.is_empty()
+    }
+}
+
 impl Engine {
     fn item<'f>(&self, finding: &'f Finding, store: Option<&Store>) -> Item<'f> {
         let (entry, path) = (&finding.entry, &finding.path);
@@ -135,7 +148,7 @@ impl Found<'_> {
         let items: Vec<_> = items.collect();
         let sum = |group| {
             let places = items.iter().enumerate();
-            let places = places.filter(|(_, item)| item.group == group && item.finding.freed > 0);
+            let places = places.filter(|(_, item)| item.group == group && item.counts());
             self.sum(places.map(|(i, _)| i).collect())
         };
         let (safe, review) = (sum(Group::Safe), sum(Group::Review));
@@ -147,7 +160,7 @@ impl Found<'_> {
         let home = size(&self.engine.home.path).unwrap_or(0);
         let trash = size(&self.engine.home.data().join("Trash")).unwrap_or(0);
         Report {
-            scanned_bytes: scanned_bytes(&self.scan),
+            scanned_bytes: self.bytes,
             seconds: self.seconds,
             safe,
             review,
@@ -176,12 +189,28 @@ impl Found<'_> {
         findings.count()
     }
 
-    /// Keeps the totals, to compare with later.
+    /// Keeps where the items are, for the next clean, and of everything also the totals, to compare
+    /// with later. Not of a scan that was stopped or that looked at the places of another one.
     pub fn save(&self, report: &Report) -> Result<()> {
-        let (_, used) = self.engine.used();
-        let (safe, review) = (report.safe.bytes, report.review.bytes);
+        if self.saved.is_some() || self.engine.stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let store = self.engine.store()?;
-        Ok(store.add_scan(used, safe, review, report.kept_bytes)?)
+        let findings = self.assessment.findings.iter();
+        let items = findings.filter(|finding| !finding.verdict.stays());
+        store.save_scan(&SavedScan {
+            folder: self.folder.clone(),
+            time: (self.engine.now)(),
+            knowledge: self.engine.catalog.fingerprint(),
+            items: items.map(|finding| finding.path.clone()).collect(),
+            hidden: self.hidden.clone(),
+        })?;
+        if self.folder.as_os_str().is_empty() {
+            let (_, used) = self.engine.used();
+            let (safe, review) = (report.safe.bytes, report.review.bytes);
+            store.add_scan(used, safe, review, report.kept_bytes)?;
+        }
+        Ok(())
     }
 
     /// Fails if it seemed to be a copy and isn't. `progress` is the one of [`compare`](Self::compare).

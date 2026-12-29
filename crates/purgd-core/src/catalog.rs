@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::ffi::OsStr;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
@@ -66,6 +67,13 @@ pub struct Entry {
     #[serde(skip_serializing)]
     pub clean: Clean,
     pub tool_command: Option<String>,
+    /// What each thing right inside is, such as `files`. Only if the app does well without any one
+    /// of them.
+    #[serde(skip_serializing)]
+    pub parts: Option<String>,
+    /// Build output that can be made again. A tick in the list is enough, although it is Review.
+    #[serde(skip_serializing)]
+    pub tick_in_list: bool,
     #[serde(skip_serializing)]
     pub families: Option<Vec<Family>>,
     /// The name in `user-dirs.dirs` that says where it really is.
@@ -335,10 +343,13 @@ impl Catalog {
         let is_built_in = rule.user_dir.is_some()
             || !rule.known.is_empty()
             || rule.variable.is_some()
-            || rule.families.is_some();
+            || rule.families.is_some()
+            || rule.parts.is_some()
+            || rule.tick_in_list;
         if rule.clean == Clean::Tool || rule.tool_command.is_some() || is_built_in {
             return Err(
-                "a rule can't have clean, tool-command, user-dir, known, variable or families"
+                "a rule can't have clean, tool-command, user-dir, known, variable, families, \
+                 parts or tick-in-list"
                     .into(),
             );
         }
@@ -365,6 +376,14 @@ impl Catalog {
 
     pub(crate) fn rules(&self) -> &[Entry] {
         &self.rules
+    }
+
+    /// Another one if a rule, a place or purgd itself changed.
+    pub(crate) fn fingerprint(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        env!("CARGO_PKG_VERSION").hash(&mut hasher);
+        format!("{:?}", (&self.built_in, &self.rules)).hash(&mut hasher);
+        hasher.finish()
     }
 
     /// Also if only something in it stays.
@@ -428,6 +447,35 @@ impl Catalog {
         let kept = self.rules.iter().filter(is_kept);
         let all = kept.chain(protected(self.rules.iter().chain(&self.built_in)));
         all.filter(|entry| at.can_hold(&entry.path)).collect()
+    }
+
+    /// The places that are the same for everyone, apart from where the user moved them.
+    pub(crate) fn known(&self) -> impl Iterator<Item = (&Entry, PathBuf)> {
+        let entries = self.built_in.iter();
+        entries.filter_map(|entry| Some((entry, entry.path.as_path()?)))
+    }
+
+    /// What has to be looked at too, so that a look at only this path judges it like a whole scan.
+    pub(crate) fn around(&self, path: &Path) -> Vec<PathBuf> {
+        let has_condition =
+            |entry: &&Entry| entry.older_than_days.is_some() || entry.larger_than.is_some();
+        let rules: Vec<_> = self.rules.iter().filter(has_condition).collect();
+        // Such a rule for a folder around it needs the age and size of all of that folder.
+        let is_judged = |folder: &&Path| {
+            let at = Pattern::exactly(folder);
+            rules.iter().any(|rule| rule.path.covers(&at) == Some(0))
+        };
+        let outermost = path.ancestors().skip(1).filter(is_judged).last();
+        let mut around: Vec<_> = outermost.map(PathBuf::from).into_iter().collect();
+        // Downloads are compared with each other, and with these.
+        let is_near = |place: &Path| place.starts_with(path) || path.starts_with(place);
+        let mut known = self.known();
+        if known.any(|(entry, place)| entry.is_downloads() && is_near(&place)) {
+            let places = self.known();
+            let places = places.filter(|(entry, _)| entry.is_downloads() || entry.is_own_files());
+            around.extend(places.map(|(_, place)| place));
+        }
+        around
     }
 
     /// Much faster than `find`, which can then be left out for nearly everything on the disk.

@@ -15,6 +15,9 @@
 #             the name in `path` count, and in them what is `known`, or else all.
 # clean       trash (the default), tool with a tool-command for the user to run, or
 #             never-whole: only what is inside can be cleaned, not the folder itself.
+# parts       What the files and folders right inside are, such as files or apps. Then each can go
+#             alone. Only where the app does well without any one of them.
+# tick-in-list  For build output that can be made again: it needs no look, but a tick.
 # families    Only on these distros: apt, dnf, pacman. All, if left out.
 
 # Folders with keys, passwords and browser profiles: always protected, and only
@@ -55,6 +58,7 @@ verdict = "review"
 what = "What Cargo built for this project"
 if-removed = "The next build starts from nothing, which can take a while"
 comes-back = true
+tick-in-list = true
 condition = "Only you know whether you still work on this project"
 
 [[build]]
@@ -66,6 +70,7 @@ verdict = "review"
 what = "Packages that this project uses"
 if-removed = "The project does not run until you install them again"
 comes-back = true
+tick-in-list = true
 condition = "Only you know whether you still work on this project"
 
 [[build]]
@@ -77,6 +82,7 @@ verdict = "review"
 what = "What the build tools of this project made"
 if-removed = "The next build starts from nothing, which can take a while"
 comes-back = true
+tick-in-list = true
 condition = "Only you know whether you still work on this project"
 
 [[build]]
@@ -108,6 +114,7 @@ verdict = "review"
 what = "What Python and its tools remember about this project"
 if-removed = "The next run is a little slower"
 comes-back = true
+tick-in-list = true
 condition = "Only you know whether you still work on this project"
 
 [[build]]
@@ -119,6 +126,7 @@ verdict = "review"
 what = "What Maven built for this project"
 if-removed = "The next build starts from nothing, which can take a while"
 comes-back = true
+tick-in-list = true
 condition = "Only you know whether you still work on this project"
 
 [[build]]
@@ -130,6 +138,7 @@ verdict = "review"
 what = "What Gradle built for this project"
 if-removed = "The next build starts from nothing, which can take a while"
 comes-back = true
+tick-in-list = true
 condition = "Only you know whether you still work on this project"
 
 # ---- System: package managers ----
@@ -977,6 +986,7 @@ verdict = "safe-if"
 what = "Pictures, videos and files from your chats"
 if-removed = "Downloaded again when you open them"
 comes-back = true
+parts = "files"
 condition = "Only when Telegram isn't running"
 
 [[entry]]
@@ -1232,6 +1242,7 @@ verdict = "safe"
 what = "Extensions that VS Code downloaded and has already installed"
 if-removed = "Downloaded again when needed"
 comes-back = true
+parts = "extensions"
 
 [[entry]]
 name = "VS Code project data"
@@ -1257,6 +1268,7 @@ verdict = "safe-if"
 what = "Indexes and caches of IntelliJ, PyCharm and others"
 if-removed = "Projects are indexed again, which takes a while"
 comes-back = true
+parts = "apps"
 condition = "Only when no JetBrains program is running"
 
 # ---- AI models ----

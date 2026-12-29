@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
+use std::mem;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -73,8 +74,11 @@ pub struct Finding<'a> {
     pub size_incomplete: bool,
     #[serde(skip)]
     pub outer: Option<usize>,
-    /// Programs that work in this folder or have it open, not the files inside. So empty
-    /// doesn't mean unused: cleaning has to check every file again.
+    /// Folders somewhere else that its size is about too.
+    #[serde(skip)]
+    pub elsewhere: Vec<PathBuf>,
+    /// Programs that have something in it open, or work there. That was during the scan, so
+    /// cleaning has to check every file again.
     #[serde(skip)]
     pub in_use: BTreeSet<String>,
 }
@@ -121,6 +125,9 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Assess
         let found = assessor.look_at(About::File(i), totals, outer);
         assessor.add_use(found, open.in_use.get(&file.id), false);
     }
+    for (folder, id) in &scan.open {
+        assessor.add_use(around[*folder as usize], open.in_use.get(id), false);
+    }
     let shared = assessor.share(&around);
     assessor.keep_what_is_inside();
     let findings = assessor.findings;
@@ -152,6 +159,7 @@ impl<'a> Finding<'a> {
             shared: 0,
             size_incomplete: false,
             outer: None,
+            elsewhere: Vec::new(),
             in_use: BTreeSet::new(),
         }
     }
@@ -178,29 +186,31 @@ impl<'a> Finding<'a> {
 }
 
 impl Assessment<'_> {
-    /// By path. Several threads read the folders, so without this the order is another one each
-    /// time. Outer ones stay before those inside them.
-    pub fn sort(&mut self) {
-        let by_path = |one: &Finding, other: &Finding| one.path.cmp(&other.path);
-        let mut order: Vec<_> = (0..self.findings.len()).collect();
-        order.sort_by(|one, other| by_path(&self.findings[*one], &self.findings[*other]));
-        let mut places = vec![0; order.len()];
-        for (new, old) in order.into_iter().enumerate() {
-            places[old] = new;
+    /// Leaves out what is not `wanted`, and sorts the others by path. Several threads read the
+    /// folders, so without this the order is another one each time. Outer ones stay before those
+    /// inside them.
+    pub(crate) fn arrange(&mut self, wanted: impl Fn(&Finding) -> bool) {
+        let mut findings: Vec<_> = mem::take(&mut self.findings)
+            .into_iter()
+            .enumerate()
+            .collect();
+        let mut places = vec![None; findings.len()];
+        findings.retain(|(_, finding)| wanted(finding));
+        findings.sort_by(|(_, one), (_, other)| one.path.cmp(&other.path));
+        for (new, (old, _)) in findings.iter().enumerate() {
+            places[*old] = Some(new);
         }
-        self.findings.sort_by(by_path);
-        for outer in self.findings.iter_mut().filter_map(|f| f.outer.as_mut()) {
-            *outer = places[*outer];
+        self.findings = findings.into_iter().map(|(_, finding)| finding).collect();
+        for finding in &mut self.findings {
+            finding.outer = finding.outer.and_then(|outer| places[outer]);
         }
-        let shared = std::mem::take(&mut self.shared).into_iter();
-        let shared = shared.map(|(mut names, bytes)| {
-            for name in names.iter_mut().flatten() {
-                *name = places[*name];
-            }
+        for (names, bytes) in mem::take(&mut self.shared) {
+            let names = names.into_iter().map(|name| places[name?]);
+            let mut names: Vec<_> = names.collect();
             names.sort_unstable();
-            (names, bytes)
-        });
-        self.shared = shared.collect();
+            names.dedup();
+            *self.shared.entry(names).or_default() += bytes;
+        }
     }
 
     /// A file with several names only counts if all of them are in the selection.
@@ -404,7 +414,7 @@ impl<'a> Assessor<'a, '_> {
         let mut inside: Vec<Vec<String>> = vec![Vec::new(); self.findings.len()];
         // Inner ones come first this way.
         for (i, finding) in self.findings.iter_mut().enumerate().rev() {
-            let mut kept = std::mem::take(&mut inside[i]);
+            let mut kept = mem::take(&mut inside[i]);
             if finding.verdict.stays() {
                 kept = vec![finding.path.display().to_string()];
             } else {

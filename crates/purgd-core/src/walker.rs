@@ -2,14 +2,15 @@
 
 mod sensitive;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind};
 use std::num::NonZeroU32;
+use std::ops::Bound;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::SystemTime;
@@ -28,10 +29,14 @@ const OTHER_MARKERS: [&str; 2] = [".git", "go.mod"];
 /// A scan to run. Everything it finds is in [`Scan`].
 pub struct Walk<'a> {
     pub roots: &'a [PathBuf],
+    /// Only goes to these places in the roots, and reads all that is in them.
+    pub only: Option<&'a BTreeSet<PathBuf>>,
     /// A mount point is only entered if it is one of the roots.
     pub mounts: &'a [Mount],
     /// Sensitive folders inside them are only sized.
     pub homes: &'a [Home],
+    /// Programs by the file that they have open.
+    pub open: &'a BTreeMap<FileId, BTreeSet<String>>,
     pub stop: &'a AtomicBool,
     /// Called now and then, from any thread.
     pub progress: &'a (dyn Fn(Totals) + Sync),
@@ -88,6 +93,10 @@ pub struct Scan {
     pub unreadable_sensitive: usize,
     /// Something in these could not be read. For a sensitive folder, that is anywhere inside.
     pub incomplete: HashSet<u32>,
+    /// On the way to a place that was asked for, so most of what is in them was left out.
+    pub(crate) passed: HashSet<u32>,
+    /// Files that a program has open, with the folder they are in.
+    pub(crate) open: Vec<(u32, FileId)>,
     /// A folder is in here for each one that this user may not open: itself, or the sensitive one
     /// that it is in.
     pub refused: Vec<u32>,
@@ -106,6 +115,17 @@ struct Job {
     /// The folder that sizes are added to.
     folder: u32,
     sensitive: bool,
+    way: Way,
+}
+
+/// Where a path is, for a walk that only goes to some places.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// In a place that was asked for.
+    Inside,
+    /// On the way to one.
+    Towards,
+    Elsewhere,
 }
 
 #[derive(Default)]
@@ -150,6 +170,7 @@ struct Found {
     /// With the number of names.
     links: Vec<(FileId, Totals, u64)>,
     large_files: Vec<LargeFile>,
+    open: Vec<FileId>,
     markers: Vec<&'static str>,
     subvolumes: Vec<PathBuf>,
     unreadable: bool,
@@ -270,14 +291,36 @@ impl<'a> Walker<'a> {
             |path| fs::metadata(path).is_ok_and(|m| self.sensitive.folders.contains(&id_of(&m)));
         let mut state = self.state.lock().unwrap();
         for root in self.walk.roots {
+            let ways = root.ancestors().map(|path| self.way(path));
+            let way = match ways.clone().any(|way| way == Way::Inside) {
+                true => Way::Inside,
+                false => self.way(root),
+            };
+            if way == Way::Elsewhere {
+                continue;
+            }
             match fs::symlink_metadata(root) {
                 Ok(meta) if meta.is_dir() => {
                     let sensitive = root.ancestors().any(is_sensitive);
-                    let job = Job::new(root.clone(), &meta, sensitive);
+                    let job = Job::new(root.clone(), &meta, sensitive, way);
                     state.add_folder(job, None);
                 }
                 _ => state.scan.unreadable.push(root.clone()),
             }
+        }
+    }
+
+    /// For what is not already inside.
+    fn way(&self, path: &Path) -> Way {
+        let Some(only) = self.walk.only else {
+            return Way::Inside;
+        };
+        // What is in a folder comes right after the folder itself.
+        let next = only.range::<Path, _>((Bound::Included(path), Bound::Unbounded));
+        match next.map(PathBuf::as_path).next() {
+            Some(place) if place == path => Way::Inside,
+            Some(place) if place.starts_with(path) => Way::Towards,
+            _ => Way::Elsewhere,
         }
     }
 
@@ -342,6 +385,14 @@ impl<'a> Walker<'a> {
                 .markers
                 .extend(markers.find(|marker| name == **marker));
         }
+        // Of a private folder only the whole size is known.
+        let way = match job.way == Way::Inside || job.sensitive {
+            true => Way::Inside,
+            false => self.way(&job.path.join(name)),
+        };
+        if way == Way::Elsewhere {
+            return;
+        }
         if meta.is_dir() {
             let path = job.path.join(name);
             if self.boundaries.contains(&path) {
@@ -351,9 +402,12 @@ impl<'a> Walker<'a> {
                 found.subvolumes.push(path);
             } else {
                 let sensitive = job.sensitive || self.sensitive.matches(&path, id, job.id);
-                found.folders.push(Job::new(path, meta, sensitive));
+                found.folders.push(Job::new(path, meta, sensitive, way));
             }
             return;
+        }
+        if self.walk.open.contains_key(&id) {
+            found.open.push(id);
         }
         if totals.disk >= LARGE_FILE && !job.sensitive {
             found.large_files.push(LargeFile {
@@ -373,13 +427,14 @@ impl<'a> Walker<'a> {
 }
 
 impl Job {
-    fn new(path: PathBuf, meta: &Metadata, sensitive: bool) -> Self {
+    fn new(path: PathBuf, meta: &Metadata, sensitive: bool, way: Way) -> Self {
         Self {
             path,
             id: id_of(meta),
             totals: Totals::of(meta),
             folder: 0,
             sensitive,
+            way,
         }
     }
 }
@@ -400,6 +455,8 @@ impl State {
         for (id, totals, names) in found.links {
             self.add_link(id, job.folder, totals, names);
         }
+        let open = found.open.into_iter().map(|id| (job.folder, id));
+        self.scan.open.extend(open);
         if found.unreadable {
             self.scan.incomplete.insert(job.folder);
         }
@@ -433,6 +490,9 @@ impl State {
             totals: Totals::default(),
             sensitive: job.sensitive,
         });
+        if job.way == Way::Towards && !job.sensitive {
+            self.scan.passed.insert(job.folder);
+        }
         self.add_totals(job.folder, job.totals);
         self.queue.push(job);
     }
@@ -491,12 +551,14 @@ mod tests {
         let walk = Walk {
             roots: &[],
             mounts: &[],
+            only: None,
             homes: &[],
+            open: &BTreeMap::new(),
             stop: &AtomicBool::new(false),
             progress: &|_| {},
         };
         // Found as `folder`, but by the time it is read a symlink is there.
-        let job = Job::new(fixture.root().join("swapped"), &meta, false);
+        let job = Job::new(fixture.root().join("swapped"), &meta, false, Way::Inside);
         let mut found = Found::default();
         let result = Walker::new(&walk).read_folder(&job, &mut found);
         assert!(result.is_err());
@@ -518,7 +580,9 @@ mod tests {
         let walk = Walk {
             roots: std::slice::from_ref(&root),
             mounts: &[],
+            only: None,
             homes: &[home],
+            open: &BTreeMap::new(),
             stop: &AtomicBool::new(false),
             progress: &|_| {},
         };

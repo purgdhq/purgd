@@ -7,8 +7,9 @@ use common::walk;
 use purgd_core::assess::Finding;
 use purgd_core::catalog::{Catalog, Verdict};
 use purgd_core::dpkg::Status;
+use purgd_core::engine::Engine;
 use purgd_core::leftovers::{Places, old_kernels};
-use purgd_core::platform::{Family, Home};
+use purgd_core::platform::{Family, Home, parse_mounts};
 use purgd_fixtures::Fixture;
 
 const FOUR: &str = "7.0.0-9-generic 7.0.0-10-generic 7.0.0-44-generic 7.0.0-48-generic";
@@ -201,4 +202,23 @@ fn an_old_kernel_counts_with_its_modules_and_headers() {
     for version in ["7.0.0-1-a", "7.0.0-3-a"] {
         assert!(found.entry.what.contains(version), "{}", found.entry.what);
     }
+}
+
+/// Without a scan, only this path is looked at first. But modules and headers are elsewhere.
+#[test]
+fn alone_it_has_the_same_size_as_in_a_scan() {
+    let fixture = computer(FOUR, "7.0.0-48-generic", "");
+    let (root, whole) = (fixture.root(), find_with(&fixture, ""));
+    let mounts = format!(
+        "1 0 8:1 / / rw - ext4 /dev/a rw\n2 1 8:2 / {} rw - ext4 /dev/a rw\n",
+        root.display()
+    );
+    let mounts = parse_mounts(mounts.as_bytes()).unwrap();
+    let mut engine = Engine::new(Home::new(root.join("home/me")), mounts).unwrap();
+    engine.root = root;
+    let path = whole[0].path.to_str().unwrap();
+    let found = engine.known(path).unwrap().unwrap();
+    let report = found.report();
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].finding.freed, whole[0].freed);
 }

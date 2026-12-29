@@ -372,7 +372,9 @@ fn stop_flag_ends_the_walk() {
         let walk = Walk {
             roots: &roots,
             mounts: &[],
+            only: None,
             homes: &[],
+            open: &BTreeMap::new(),
             stop: &stop,
             // Called after 1000 folders.
             progress: &|_| stop.store(true, Ordering::Relaxed),

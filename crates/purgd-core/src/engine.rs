@@ -3,6 +3,7 @@
 mod choice;
 mod find;
 mod history;
+mod parts;
 mod report;
 mod scan;
 mod trash;
@@ -15,6 +16,7 @@ use std::sync::atomic::AtomicBool;
 pub use self::choice::Choice;
 pub use self::find::find;
 pub use self::history::{History, Run};
+pub use self::parts::Part;
 pub use self::report::{Details, Group, Inside, Item, Report, Rule, Sum};
 pub use self::scan::Progress;
 pub use self::trash::Trashed;
@@ -48,7 +50,12 @@ pub struct Engine {
 /// A scan with what it found. Items are indexes in [`Report::items`].
 pub struct Found<'a> {
     engine: &'a Engine,
+    /// The folder that this is about. Empty for everything.
+    pub folder: PathBuf,
+    /// When the scan was that found these places. They were all looked at again.
+    pub saved: Option<i64>,
     scan: Scan,
+    bytes: u64,
     assessment: Assessment<'a>,
     open: OpenFiles,
     hidden: Hidden,
@@ -151,6 +158,28 @@ impl Found<'_> {
     pub fn plan(&self, items: &HashSet<usize>, confirmed: &HashSet<usize>) -> Plan {
         let catalog = &self.engine.catalog;
         clean::plan(&self.assessment, catalog, &self.open, items, confirmed)
+    }
+
+    /// The same, and only some `parts` of other items, each with the number of its item.
+    pub fn plan_with_parts(
+        &self,
+        items: &HashSet<usize>,
+        confirmed: &HashSet<usize>,
+        parts: &[(usize, &Part)],
+    ) -> Plan {
+        let mut plan = self.plan(items, confirmed);
+        // Of an item that goes whole, a part can't go again.
+        let parts = parts.iter().filter(|(item, _)| !items.contains(item));
+        for (item, part) in parts {
+            let is_confirmed = confirmed.contains(item);
+            plan.add(
+                &part.finding,
+                &self.engine.catalog,
+                &self.open,
+                is_confirmed,
+            );
+        }
+        plan
     }
 
     /// The space that is free again if only these move, each with its bytes in the plan.

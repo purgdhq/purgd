@@ -34,6 +34,30 @@ impl Plan {
     pub fn ready(&self) -> impl Iterator<Item = &PlanItem> {
         self.items.iter().filter(|item| item.step == Step::Ready)
     }
+
+    /// Puts one more in its place in the order. It must not be in or around another one.
+    pub(crate) fn add(
+        &mut self,
+        finding: &Finding,
+        catalog: &Catalog,
+        open: &OpenFiles,
+        is_confirmed: bool,
+    ) {
+        let step = next_step(finding, catalog, open, is_confirmed);
+        let mut item = plan_item(finding, step);
+        if item.step == Step::Ready {
+            let shared = shared([&item.path], &HashSet::new());
+            self.may_free_more |= shared > 0;
+            item.bytes = item.bytes.saturating_sub(shared);
+        }
+        let place = |item: &PlanItem| {
+            let needs_look = item.entry.verdict() == Verdict::Review;
+            (needs_look, Reverse(item.bytes))
+        };
+        let mut items = self.items.iter();
+        let at = items.position(|other| place(other) > place(&item));
+        self.items.insert(at.unwrap_or(self.items.len()), item);
+    }
 }
 
 #[derive(Debug)]

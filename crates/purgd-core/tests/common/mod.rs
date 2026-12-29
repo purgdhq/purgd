@@ -1,6 +1,7 @@
 //! Each test file uses some of this.
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -15,8 +16,10 @@ use purgd_fixtures::Fixture;
 pub fn walk(roots: &[PathBuf], homes: &[Home], mounts: &[Mount]) -> Scan {
     Walk {
         roots,
+        only: None,
         mounts,
         homes,
+        open: &BTreeMap::new(),
         stop: &AtomicBool::new(false),
         progress: &|_| {},
     }

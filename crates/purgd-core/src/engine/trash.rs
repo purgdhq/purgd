@@ -129,6 +129,10 @@ impl Engine {
             let failed = |error: TrashError| {
                 Action::new(what, &item.path, item.bytes, Status::Failed(error.into()))
             };
+            if what == What::Restore && result.is_ok() {
+                // It only has to be scanned again if this fails.
+                let _ = store.add_place(&item.path);
+            }
             all.push(result.unwrap_or_else(failed));
             on_item(&all[all.len() - 1]);
             if is_real {

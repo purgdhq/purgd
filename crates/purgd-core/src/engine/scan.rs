@@ -1,15 +1,20 @@
-//! Looks at everything once.
+//! Looks at everything, or only at some places.
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use super::{Engine, Failure, Found, Result, quote};
+use super::find::{full_path, slug, starts_with_words};
+use super::{Engine, Failure, Found, Result};
 use crate::assess::{Assessment, assess};
 use crate::downloads::{self, LeftOut, Search};
+use crate::dpkg;
+use crate::hidden::{self, Hidden};
 use crate::leftovers::{self, Places};
 use crate::platform::{Home, MountKind, OpenFiles, mount_holding};
 use crate::walker::{Scan, Walk, user_homes};
-use crate::{dpkg, hidden};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Progress {
@@ -26,39 +31,183 @@ pub enum Progress {
     },
 }
 
+/// Some paths to look at, instead of everything.
+struct Area {
+    items: BTreeSet<PathBuf>,
+    /// What else they are judged by.
+    around: BTreeSet<PathBuf>,
+}
+
+impl Area {
+    fn covers(&self, path: &Path) -> bool {
+        path.ancestors().any(|path| self.items.contains(path))
+    }
+}
+
 impl Engine {
-    /// Why purgd doesn't scan just this path.
-    pub fn not_scanned(&self, path: &Path) -> Failure {
-        let shown = path.display();
-        let kind = match mount_holding(&self.mounts, path).map(|mount| mount.kind) {
-            Some(MountKind::External) => "a separate drive",
-            Some(MountKind::Network) => "a network drive",
-            _ => {
-                return Failure::with_command(
-                    "purgd always scans everything, not one folder.",
-                    "See what is known about it.",
-                    format!("purgd explain {}", quote(&path.to_string_lossy())),
-                );
-            }
-        };
-        Failure::new(
-            format!("{shown} is on {kind} that purgd doesn't scan."),
-            "It only scans the drives that your system and your home folder are on.",
-        )
+    /// Everything on the drives of the system and the home. If this was stopped early, sizes are
+    /// too low.
+    pub fn scan(&self, progress: &(dyn Fn(Progress) + Sync)) -> Result<Found<'_>> {
+        self.look(None, progress)
     }
 
-    /// If this was stopped early, sizes are too low.
-    pub fn scan(&self, progress: &(dyn Fn(Progress) + Sync)) -> Result<Found<'_>> {
+    pub fn scan_folder(
+        &self,
+        folder: &Path,
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<Found<'_>> {
+        let folder = self.real_path(folder)?;
+        if !folder.is_dir() {
+            let error = format!("{} is not a folder.", folder.display());
+            return Err(Failure::new(error, "Name the folder that it is in."));
+        }
+        let mut found = self.look_at([folder.clone()].into(), progress)?;
+        found.folder = folder;
+        Ok(found)
+    }
+
+    /// Looks again at every place where the newest scan of this folder, or of everything, found
+    /// something. `None` if there is none from the last day, made with the same rules and purgd.
+    pub fn saved(&self, folder: Option<&Path>) -> Result<Option<Found<'_>>> {
+        let folder = folder.map(|folder| self.real_path(folder)).transpose()?;
+        let folder = folder.unwrap_or_default();
+        let knowledge = self.catalog.fingerprint();
+        let Some(saved) = self.store()?.saved_scan(&folder, (self.now)(), knowledge)? else {
+            return Ok(None);
+        };
+        let items = saved.items.into_iter();
+        let items = items.filter(|item| item.starts_with(&folder)).collect();
+        let mut found = self.look_at(items, &|_| {})?;
+        (found.folder, found.saved) = (folder, Some(saved.time));
+        found.hidden = saved.hidden;
+        Ok(Some(found))
+    }
+
+    /// Looks at only what this text means, if that is clear without a scan: a path, or something
+    /// that is at the same place for everyone.
+    pub fn known(&self, text: &str) -> Result<Option<Found<'_>>> {
+        let is_path =
+            text.starts_with(['/', '~', '.']) || text.contains('/') && !text.contains(':');
+        let path = match is_path {
+            true => Some(self.real_path(&full_path(text, &self.home.path)?)?),
+            false => self.known_place(text),
+        };
+        path.map(|path| self.look_at([path].into(), &|_| {}))
+            .transpose()
+    }
+
+    fn known_place(&self, text: &str) -> Option<PathBuf> {
+        let known = self.catalog.known();
+        let known = known.filter(|(_, path)| fs::symlink_metadata(path).is_ok());
+        let known: Vec<_> = known
+            .map(|(entry, path)| (slug(&entry.name), path))
+            .collect();
+        let is_exact = |id: &str| id == text;
+        for test in [&is_exact as &dyn Fn(&str) -> bool, &|id| {
+            starts_with_words(id, text)
+        }] {
+            let mut found = known.iter().filter(|(id, _)| test(id));
+            if let Some((_, path)) = found.next() {
+                return found.next().is_none().then(|| path.clone());
+            }
+        }
+        None
+    }
+
+    /// Fails with a reason if purgd doesn't look there.
+    fn real_path(&self, path: &Path) -> Result<PathBuf> {
+        let mut full = PathBuf::new();
+        for part in std::path::absolute(path)?.components() {
+            match part {
+                Component::ParentDir => drop(full.pop()),
+                part => full.push(part),
+            }
+        }
+        // Before anything there is touched, as a dead server would hang.
+        if let Some(failure) = self.not_scanned(&full) {
+            return Err(failure);
+        }
+        let shown = full.display();
+        match fs::canonicalize(&full) {
+            Ok(real) if real == full => Ok(full),
+            Ok(real) => {
+                let error = format!("{shown} goes through a link.");
+                let next = format!("Use the real path instead: {}", real.display());
+                Err(Failure::new(error, next))
+            }
+            Err(error) => {
+                let next = "Check that it exists and that you are allowed to read it.";
+                Err(Failure::new(
+                    format!("Can't look at {shown}: {error}."),
+                    next,
+                ))
+            }
+        }
+    }
+
+    /// Why purgd doesn't scan this path, if that is because of its drive.
+    pub fn not_scanned(&self, path: &Path) -> Option<Failure> {
+        let mount = mount_holding(&self.mounts, path)?;
+        let home = mount_holding(&self.mounts, &self.home.path);
+        let is_home = home.is_some_and(|home| home.id == mount.id);
+        let shown = path.display();
+        let kind = match mount.kind {
+            MountKind::Network => "a network drive",
+            MountKind::External if !is_home => "a separate drive",
+            MountKind::Container if !is_home => "a drive of a container or an app",
+            MountKind::Virtual if !is_home => "something other than a disk",
+            _ => {
+                let other = mount.duplicate_of.as_ref().filter(|_| !is_home)?;
+                let error = format!("{shown} is also somewhere else, and purgd looks there.");
+                let next = format!("It is what is in {}.", other.display());
+                return Some(Failure::new(error, next));
+            }
+        };
+        Some(Failure::new(
+            format!("{shown} is on {kind} that purgd doesn't scan."),
+            "It only scans the drives that your system and your home folder are on.",
+        ))
+    }
+
+    fn look_at(
+        &self,
+        items: BTreeSet<PathBuf>,
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<Found<'_>> {
+        let around = items.iter().flat_map(|item| self.catalog.around(item));
+        let mut area = Area {
+            around: around.collect(),
+            items,
+        };
+        loop {
+            let found = self.look(Some(&area), progress)?;
+            let findings = found.assessment.findings.iter();
+            let elsewhere = findings.flat_map(|finding| &finding.elsewhere);
+            let missing =
+                elsewhere.filter(|path| !area.covers(path) && !area.around.contains(*path));
+            let missing: Vec<_> = missing.cloned().collect();
+            if missing.is_empty() || self.stop.load(Ordering::Relaxed) {
+                return Ok(found);
+            }
+            area.around.extend(missing);
+        }
+    }
+
+    fn look(&self, area: Option<&Area>, progress: &(dyn Fn(Progress) + Sync)) -> Result<Found<'_>> {
         let roots = self.paths_to_scan()?;
         let open = OpenFiles::current()?;
         progress(Progress::Programs(open.read + open.incomplete));
         let start = Instant::now();
         let mut homes = user_homes(&self.mounts);
         homes.push(self.home.clone());
+        let only: Option<BTreeSet<_>> =
+            area.map(|area| area.items.union(&area.around).cloned().collect());
         let scan = Walk {
             roots: &roots,
+            only: only.as_ref(),
             mounts: &self.mounts,
             homes: &homes,
+            open: &open.in_use,
             stop: &self.stop,
             progress: &|totals| {
                 let (bytes, files) = (totals.disk, totals.files);
@@ -66,22 +215,37 @@ impl Engine {
             },
         }
         .run();
-        let hidden = hidden::explain(&scan, &open, &self.mounts, &self.root, self.space);
+        // Only a scan of everything can tell what is missing.
+        let hidden = match area {
+            None => hidden::explain(&scan, &open, &self.mounts, &self.root, self.space),
+            Some(_) => Hidden::default(),
+        };
+        let bytes = match area {
+            None => tops(&scan).map(|(_, bytes)| bytes).sum(),
+            Some(area) => {
+                let tops = tops(&scan).filter(|(path, _)| area.covers(path));
+                tops.map(|(_, bytes)| bytes).sum()
+            }
+        };
         let seconds = start.elapsed().as_secs_f64();
-        progress(Progress::Explaining {
-            bytes: scanned_bytes(&scan),
-            seconds,
-        });
+        progress(Progress::Explaining { bytes, seconds });
 
         // In tests, never the real ones.
         homes.retain(|home| home.path.starts_with(&self.root));
-        let (assessment, left_out) = self.assess(&scan, &open, &homes);
+        let (mut assessment, mut left_out) = self.assess(&scan, &open, &homes);
+        let is_wanted = |path: &Path| area.is_none_or(|area| area.covers(path));
+        assessment.arrange(|finding| is_wanted(&finding.path));
+        left_out.not_compared.retain(|path| is_wanted(path));
+        left_out.in_use.retain(|path, _| is_wanted(path));
         let not_compared = left_out.not_compared.iter();
         let not_compared = not_compared.map(|path| path.to_string_lossy().into_owned());
         let not_compared = not_compared.collect();
         Ok(Found {
             engine: self,
+            folder: PathBuf::new(),
+            saved: None,
             scan,
+            bytes,
             assessment,
             open,
             hidden,
@@ -93,8 +257,10 @@ impl Engine {
 
     fn paths_to_scan(&self) -> Result<Vec<PathBuf>> {
         let home = mount_holding(&self.mounts, &self.home.path);
-        if home.is_some_and(|mount| mount.kind == MountKind::Network) {
-            return Err(self.not_scanned(&self.home.path));
+        if home.is_some_and(|mount| mount.kind == MountKind::Network)
+            && let Some(failure) = self.not_scanned(&self.home.path)
+        {
+            return Err(failure);
         }
         let mut paths: Vec<_> = self.roots().iter().map(|m| m.mount_point.clone()).collect();
         if home.is_none_or(|mount| mount.kind != MountKind::Root) {
@@ -129,13 +295,15 @@ impl Engine {
             stop: &self.stop,
         };
         let left_out = downloads::add(&search, &mut assessment.findings);
-        assessment.sort();
         (assessment, left_out)
     }
 }
 
-pub(super) fn scanned_bytes(scan: &Scan) -> u64 {
-    let tops = scan.folders.iter();
-    let tops = tops.filter(|folder| folder.parent.is_none());
-    tops.map(|folder| folder.totals.disk).sum()
+/// What was read whole, without counting what is inside twice.
+fn tops(scan: &Scan) -> impl Iterator<Item = (PathBuf, u64)> {
+    let is_whole = |i: u32| !scan.passed.contains(&i);
+    let folders = (0..).zip(&scan.folders);
+    let tops =
+        folders.filter(move |(i, folder)| is_whole(*i) && !folder.parent.is_some_and(is_whole));
+    tops.map(|(i, folder)| (scan.path(i), folder.totals.disk))
 }

@@ -49,12 +49,14 @@ pub fn old_snaps(
         if data.iter().any(|folder| catalog.user_keeps(folder)) {
             return None;
         }
-        let data = Inside::of(&data, scan)?;
         let app = capital(name);
         let texts = [("<App>", &*app), ("<name>", name), ("<revision>", revision)];
         let entry = filled(&BUILT_IN.leftover.snap, &texts);
+        let folders = data;
+        let data = Inside::of(&folders, scan)?;
         let (id, size) = (id_of(&meta), on_disk(&meta) + data.disk);
         let mut found = finding(entry, file.path(), id, size, data.newest.max(meta.mtime()));
+        found.elsewhere = folders.into_iter().collect();
         found.in_use = open.in_use.get(&id).cloned().unwrap_or_default();
         Some(found)
     });

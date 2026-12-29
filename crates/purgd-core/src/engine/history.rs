@@ -7,7 +7,6 @@ use serde::Serialize;
 use super::{Engine, Failure, Result};
 use crate::failure::joined;
 use crate::store::{Status, What};
-use crate::walker::now;
 
 #[derive(Serialize)]
 pub struct History {
@@ -87,7 +86,7 @@ impl Engine {
             }
         }
         runs.reverse();
-        let today = store.local_time(now())?;
+        let today = store.local_time((self.now)())?;
         let number = |text: &str| text.parse::<u32>().unwrap_or(0);
         let this = number(&today[..4]) * 12 + number(&today[5..7]) - 1;
         let last_six = (this - 5..=this).map(|month| {

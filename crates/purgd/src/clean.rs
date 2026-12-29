@@ -69,10 +69,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
     let mut seen = HashSet::new();
     chosen.retain(|item| seen.insert(*item));
     // They also move in this order.
-    chosen.sort_by_key(|i| {
-        let item = &report.items[*i];
-        (item.group != Group::Safe, item.finding.place())
-    });
+    chosen.sort_by_key(|i| report.items[*i].finding.place_in_plan());
 
     let is_checked = AtomicBool::new(false);
     let checking = || match is_checked.load(Ordering::Relaxed) {

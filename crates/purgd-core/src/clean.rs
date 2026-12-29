@@ -52,7 +52,7 @@ pub enum Step {
     Refused(Reason),
 }
 
-/// In the list: whether it is Review, and `Finding::place`.
+/// Of `Finding::place_in_plan`.
 type Place<'f> = (bool, (Reverse<u64>, &'f Path));
 
 /// `confirmed` are those that the user opened and agreed to, which Review needs.
@@ -116,9 +116,7 @@ fn order<'f>(
     findings: &'f [Finding],
     selection: &HashSet<usize>,
 ) -> Vec<(Reverse<usize>, Place<'f>)> {
-    let places = findings.iter();
-    let places = places.map(|finding| (finding.verdict == Verdict::Review, finding.place()));
-    let places: Vec<Place> = places.collect();
+    let places: Vec<Place> = findings.iter().map(Finding::place_in_plan).collect();
     // How many rounds come after the one of each.
     let mut rounds = vec![0; findings.len()];
     // Those around others come first in the findings. If one isn't selected, then the ones

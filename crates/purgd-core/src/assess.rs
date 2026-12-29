@@ -164,6 +164,12 @@ impl<'a> Finding<'a> {
         (Reverse(self.freed), &self.path)
     }
 
+    /// The place in a plan: what is safe comes before what needs a look.
+    pub fn place_in_plan(&self) -> (bool, (Reverse<u64>, &Path)) {
+        let is_safe = matches!(self.verdict, Verdict::Safe | Verdict::SafeIf);
+        (!is_safe, self.place())
+    }
+
     /// For a possible copy, only once every byte was compared.
     pub fn exact_name(&self) -> &str {
         match self.may_be_copy_of {

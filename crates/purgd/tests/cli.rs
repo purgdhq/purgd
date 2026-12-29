@@ -66,6 +66,13 @@ fn failures_have_an_exit_code() {
     assert!(purgd(&home, &["--help"], None).status.success());
 }
 
+#[test]
+fn errors_that_cannot_be_written_change_nothing() {
+    let mut command = command(&Fixture::new(), &["trash", "restore", "nothing"]);
+    let full = File::options().write(true).open("/dev/full").unwrap();
+    assert_eq!(command.stderr(full).status().unwrap().code(), Some(1));
+}
+
 /// A pair of ours and theirs.
 fn terminal() -> (File, File) {
     let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();

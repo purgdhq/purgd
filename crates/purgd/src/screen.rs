@@ -732,7 +732,8 @@ pub fn count(number: usize, what: &str) -> String {
 
 /// Every line for stderr goes through here. The `sign` can have a colour.
 pub fn complain(sign: &str, line: &str) {
-    eprintln!("{sign}{}", printable(line));
+    // If nobody can read it, the exit code still says it.
+    let _ = writeln!(io::stderr(), "{sign}{}", printable(line));
 }
 
 /// File names can have codes in them that change what the terminal does or shows.

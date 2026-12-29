@@ -40,6 +40,7 @@ Everything found in Downloads needs a look first.
 - `purgd clean -q` says what to do about a mistake in your rules.
 - Lists of names read "a, b, c and 2 more" everywhere.
 - Names with emoji like ⭐ or ✅ no longer push a line out of its column.
+- purgd no longer crashes if its errors can't be written.
 - Items of the same size are listed in the same order on every system.
 - Deleting a very deep folder from the Trash no longer fails with "Too many open files".
 - If the history is damaged, the message says where the file is and what you lose by starting a new one.

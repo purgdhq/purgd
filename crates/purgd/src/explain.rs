@@ -51,7 +51,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
 fn offer(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(), Failure> {
     let finding = item.finding;
     match (item.group, finding.clean, &finding.entry.tool_command) {
-        (Group::Safe | Group::Review | Group::System, Some(Clean::Tool), Some(command)) => {
+        (_, Some(Clean::Tool), Some(command)) => {
             // No Trash and no way back, unlike what purgd does.
             let title = "Want it gone? Run it yourself.";
             let title = match finding.verdict {
@@ -156,7 +156,7 @@ fn ask(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(
         (Style::Caution, "Yes, I've looked"),
         (Style::Button, "Keep it"),
     ];
-    let answer = screen.choose(&question, &buttons, 0);
+    let answer = screen.choose(&question, &buttons);
     screen.print([]);
     if answer != Some(0) {
         screen.print([dim("Kept. Nothing changes.")]);

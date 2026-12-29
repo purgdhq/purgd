@@ -13,16 +13,14 @@ use purgd_core::walker::{Scan, Walk};
 use purgd_fixtures::Fixture;
 
 pub fn walk(roots: &[PathBuf], homes: &[Home], mounts: &[Mount]) -> Scan {
-    let scan = Walk {
+    Walk {
         roots,
         mounts,
         homes,
         stop: &AtomicBool::new(false),
         progress: &|_| {},
     }
-    .run();
-    assert!(!scan.stopped);
-    scan
+    .run()
 }
 
 pub fn home(fixture: &Fixture) -> PathBuf {

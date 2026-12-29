@@ -11,7 +11,7 @@ use std::{fmt, fs, io};
 
 use crate::failure::Failure;
 
-pub use distro::{Distro, Family};
+pub use distro::Family;
 pub use files::FileId;
 pub(crate) use files::{BLOCK, FileState, device_number, id_of, on_disk};
 pub use home::Home;

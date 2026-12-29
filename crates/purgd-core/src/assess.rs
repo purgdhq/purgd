@@ -73,8 +73,6 @@ pub struct Finding<'a> {
     pub size_incomplete: bool,
     #[serde(skip)]
     pub outer: Option<usize>,
-    #[serde(skip)]
-    pub holds_protected: bool,
     /// Programs that work in this folder or have it open, not the files inside. So empty
     /// doesn't mean unused: cleaning has to check every file again.
     #[serde(skip)]
@@ -154,7 +152,6 @@ impl<'a> Finding<'a> {
             shared: 0,
             size_incomplete: false,
             outer: None,
-            holds_protected: false,
             in_use: BTreeSet::new(),
         }
     }
@@ -416,10 +413,9 @@ impl<'a> Assessor<'a, '_> {
                     let rules = self.catalog.kept_inside(&finding.path, &finding.entry);
                     kept.extend(rules.iter().map(|rule| rule.name.clone()));
                 }
-                finding.holds_protected = !kept.is_empty();
                 finding.clean = kept.is_empty().then_some(finding.entry.clean);
             }
-            if finding.holds_protected {
+            if !finding.verdict.stays() && !kept.is_empty() {
                 finding.verdict = Verdict::Review;
                 let more = match kept.len().saturating_sub(3) {
                     0 => String::new(),

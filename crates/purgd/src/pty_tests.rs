@@ -67,7 +67,7 @@ fn inside() {
         }
         "failure" => {
             screen.is_fancy = false;
-            screen.choose(&[plain("Go on?")], &[(Style::Button, "Yes")], 0);
+            screen.choose(&[plain("Go on?")], &[(Style::Button, "Yes")]);
             leave(Err(Failure::new("It failed.", "")), screen)
         }
         "gap" => {

@@ -120,7 +120,6 @@ fn only_what_may_go_is_ready() {
             panic!("{path}: {:?}", plan.items[0].step);
         };
         assert!(given.to_string().starts_with(reason), "{path}: {given}");
-        assert_eq!(plan.bytes, 0);
         assert!(setup.apply(&plan).is_empty());
         assert!(setup.path(path).exists());
     }
@@ -136,7 +135,8 @@ fn only_what_may_go_is_ready() {
         "me/env/pyvenv.cfg",
     ];
     let sizes = sizes.map(|path| disk(&setup.path(path)));
-    assert_eq!(plan.bytes, sizes.iter().sum::<u64>());
+    let bytes = plan.items.iter().map(|item| item.bytes);
+    assert_eq!(bytes.sum::<u64>(), sizes.iter().sum::<u64>());
 
     let broken = Setup::new(files, "[[entry]]\nnam = 1\n").plan("me/.cache/pip !me/env");
     for item in broken.items {
@@ -532,8 +532,8 @@ fn space_shared_with_copies_is_not_counted() {
         run("sync -f", &[&mount]);
         let after = setup.plan("me/.cache/pip");
         assert!(after.may_free_more, "{fs_type}");
-        assert_eq!(after.bytes, before.bytes - (2 << 20), "{fs_type}");
-        assert_eq!(after.items[0].bytes, after.bytes, "{fs_type}");
+        let bytes = [before, after].map(|plan| plan.items[0].bytes);
+        assert_eq!(bytes[1], bytes[0] - (2 << 20), "{fs_type}");
     }
 }
 

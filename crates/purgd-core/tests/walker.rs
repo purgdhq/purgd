@@ -64,7 +64,7 @@ fn totals_add_up_and_match_du() {
     let du = String::from_utf8(du.unwrap().stdout).unwrap();
     let du: u64 = du.split('\t').next().unwrap().parse().unwrap();
     assert_eq!(scan.folders[0].totals.disk, du);
-    assert!(scan.boundaries.is_empty() && scan.unreadable.is_empty());
+    assert!(scan.unreadable.is_empty());
 }
 
 #[test]
@@ -327,12 +327,9 @@ fn bind_mounts_and_nested_roots_are_not_entered() {
         bound.display()
     );
     let scan = walk(&roots, &[], &parse_mounts(mounts.as_bytes()).unwrap());
-    assert_eq!(scan.folders.len(), 2);
+    assert_eq!(paths(&scan), [root.clone(), home.clone()]);
     assert_eq!(folder(&scan, &home).totals.files, 1);
     assert_eq!(scan.folders[0].totals.disk, disk(&root));
-    let mut boundaries = scan.boundaries;
-    boundaries.sort();
-    assert_eq!(boundaries, [bound, home]);
 }
 
 /// As on ostree, where `/var` is a folder of the disk at `/sysroot`.
@@ -358,10 +355,7 @@ fn files_visible_at_two_roots_count_once() {
     // Another disk covers `/sysroot/covered`, so its `data` is not the one at `/data`.
     let roots = ["sysroot", "var", "data", "sysroot/covered"].map(path);
     let scan = walk(&roots[..], &[], &mounts);
-    let mut boundaries = scan.boundaries.clone();
-    boundaries.sort();
-    let expected = ["sysroot/covered", "sysroot/ostree/var"].map(path);
-    assert_eq!(boundaries, expected);
+    assert!(!paths(&scan).contains(&path("sysroot/ostree/var")));
     assert_eq!(folder(&scan, &path("sysroot")).totals.files, 0);
     assert_eq!(folder(&scan, &path("var")).totals.files, 1);
     assert_eq!(folder(&scan, &path("sysroot/covered/data")).totals.files, 1);
@@ -371,7 +365,7 @@ fn files_visible_at_two_roots_count_once() {
 fn stop_flag_ends_the_walk() {
     let mut fixture = Fixture::new();
     for i in 0..1500 {
-        fixture = fixture.dir(&format!("{}/{i}", i % 10));
+        fixture = fixture.file(&format!("{}/{i}/file", i % 10), 1, at(1));
     }
     let roots = [fixture.root()];
     let run = |stop: AtomicBool| {
@@ -385,7 +379,8 @@ fn stop_flag_ends_the_walk() {
         };
         walk.run()
     };
-    assert!(run(AtomicBool::new(false)).stopped);
+    let files = run(AtomicBool::new(false)).folders[0].totals.files;
+    assert!((1..1500).contains(&files), "{files}");
     let scan = run(AtomicBool::new(true));
     assert_eq!(scan.folders.len(), 1, "only the root is listed");
 }
@@ -397,7 +392,7 @@ fn mounts_in_dev_are_boundaries() {
     // A btrfs subvolume is also another device, but not a mount point.
     let unknown = walk(&["/dev".into()], &[], &[]);
     for mount in ["/dev/pts", "/dev/shm"].map(Path::new) {
-        assert!(scan.boundaries.iter().any(|b| b == mount), "{mount:?}");
+        assert!(scan.subvolumes.iter().all(|s| s != mount), "{mount:?}");
         assert!(unknown.subvolumes.iter().any(|s| s == mount), "{mount:?}");
         assert!(paths(&scan).iter().all(|path| !path.starts_with(mount)));
     }
@@ -429,8 +424,7 @@ fn nested_mounts_are_boundaries() {
         &[Home::new(root.join("home"))],
         &all,
     );
-    // The one inside a sensitive folder is not entered either, and not listed.
-    assert_eq!(scan.boundaries, [root.join("a/mount")]);
+    // Nor is the one inside a sensitive folder.
     let listed = ["", "a", "home", "home/.ssh"].map(|path| root.join(path));
     assert_eq!(paths(&scan), listed);
     assert_eq!(scan.folders[0].totals.files, 1);

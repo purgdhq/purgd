@@ -81,8 +81,6 @@ pub struct Scan {
     /// By folder. A file with several names is listed once, in the folder where it counts.
     pub large_files: Vec<LargeFile>,
     pub projects: Vec<Project>,
-    /// Mount points that were not entered, and other places with the same files as a root.
-    pub boundaries: Vec<PathBuf>,
     /// Btrfs subvolumes that are not mounted. Not entered, so their files are not in any size here.
     pub subvolumes: Vec<PathBuf>,
     pub unreadable: Vec<PathBuf>,
@@ -97,7 +95,6 @@ pub struct Scan {
     /// have millions, so little is kept.
     pub(crate) links: HashMap<u64, HashMap<u64, Link>>,
     pub(crate) names: Vec<Name>,
-    pub stopped: bool,
 }
 
 struct Job {
@@ -139,6 +136,7 @@ struct Walker<'a> {
     walk: &'a Walk<'a>,
     /// A folder with one of these is a project.
     markers: BTreeSet<&'static str>,
+    /// Mount points, and other places with the same files as a root. They are not entered.
     boundaries: HashSet<PathBuf>,
     sensitive: Sensitive,
     state: Mutex<State>,
@@ -153,7 +151,6 @@ struct Found {
     links: Vec<(FileId, Totals, u64)>,
     large_files: Vec<LargeFile>,
     markers: Vec<&'static str>,
-    boundaries: Vec<PathBuf>,
     subvolumes: Vec<PathBuf>,
     unreadable: bool,
     refused: bool,
@@ -225,7 +222,6 @@ impl Walk<'_> {
             }
         });
         let mut state = walker.state.into_inner().unwrap();
-        state.scan.stopped = self.stop.load(Ordering::Relaxed);
         let mut seen = HashSet::new();
         let place = |file: &LargeFile| (file.path.parent().map(PathBuf::from), file.path.clone());
         state.scan.large_files.sort_by_cached_key(place);
@@ -349,8 +345,9 @@ impl<'a> Walker<'a> {
         if meta.is_dir() {
             let path = job.path.join(name);
             if self.boundaries.contains(&path) {
-                found.boundaries.push(path);
-            } else if meta.dev() != job.id.0 {
+                return;
+            }
+            if meta.dev() != job.id.0 {
                 found.subvolumes.push(path);
             } else {
                 let sensitive = job.sensitive || self.sensitive.matches(&path, id, job.id);
@@ -414,7 +411,6 @@ impl State {
             return;
         }
         self.scan.large_files.extend(found.large_files);
-        self.scan.boundaries.extend(found.boundaries);
         self.scan.subvolumes.extend(found.subvolumes);
         if !found.markers.is_empty() {
             self.scan.projects.push(Project {

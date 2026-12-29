@@ -107,19 +107,13 @@ impl Screen {
         }
     }
 
-    pub fn choose(
-        &mut self,
-        question: &[Span],
-        buttons: &[(Style, &str)],
-        first: usize,
-    ) -> Option<usize> {
+    pub fn choose(&mut self, question: &[Span], buttons: &[(Style, &str)]) -> Option<usize> {
         let picture = |at: &usize, screen: &Self| {
             let lines = screen.with_buttons(question, buttons, *at);
             [vec![Vec::new()], lines].concat()
         };
         let press = |at: &mut usize, key| turn(at, buttons.len(), key).then_some(*at);
-        let mut at = first;
-        self.ask(&mut at, &picture, &press)
+        self.ask(&mut 0, &picture, &press)
     }
 
     /// Buttons are never shortened: people have to see what they can answer.

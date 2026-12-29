@@ -186,8 +186,6 @@ pub struct Match<'a> {
     /// The path itself or one around it.
     pub folder: PathBuf,
     pub is_user_rule: bool,
-    /// Something inside must or may have to stay, so it can't be cleaned as a whole.
-    pub holds_protected: bool,
 }
 
 impl Entry {
@@ -417,13 +415,13 @@ impl Catalog {
         Some(Match {
             entry,
             is_user_rule,
-            holds_protected: !self.kept_inside(&folder, entry).is_empty(),
             folder,
         })
     }
 
-    /// All that is protected, and what the user keeps with a more specific rule.
-    pub(crate) fn kept_inside(&self, folder: &Path, entry: &Entry) -> Vec<&Entry> {
+    /// All that is protected, and what the user keeps with a more specific rule. With any of it
+    /// inside, a folder can't be cleaned as a whole.
+    pub fn kept_inside(&self, folder: &Path, entry: &Entry) -> Vec<&Entry> {
         let (at, precision) = (Pattern::exactly(folder), entry.path.precision());
         let is_kept =
             |rule: &&Entry| rule.verdict() == Verdict::Keep && rule.path.precision() > precision;

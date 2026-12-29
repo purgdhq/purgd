@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::SystemTime;
 
-use purgd_core::platform::{Distro, Family, FileId, OpenFiles, parse_mounts};
+use purgd_core::platform::{Family, FileId, OpenFiles, parse_mounts};
 use purgd_fixtures::Fixture;
 
 #[test]
@@ -24,15 +24,15 @@ unknown: Unknown
 malformed: Apt";
     for line in expected.lines() {
         let name = line.split(':').next().unwrap();
-        let distro = Distro::parse(&fs::read_to_string(samples.join(name)).unwrap());
-        let found = format!("{name}: {:?}", distro.family);
+        let family = Family::parse(&fs::read_to_string(samples.join(name)).unwrap());
+        let found = format!("{name}: {:?}", family);
         assert_eq!(found, line);
     }
 }
 
 #[test]
 fn family_uses_id_before_id_like_and_id_like_in_order() {
-    let family = |text| Distro::parse(text).family;
+    let family = Family::parse;
     assert_eq!(family("ID=fedora\nID_LIKE=debian"), Family::Dnf);
     assert_eq!(
         family("#ID=debian\nID='x'\nID_LIKE=\"other arch debian\""),
@@ -45,11 +45,11 @@ fn family_uses_id_before_id_like_and_id_like_in_order() {
 fn os_release_falls_back_to_usr_lib() {
     let fixture = Fixture::new().dir("etc").dir("usr/lib");
     let root = fixture.root();
-    assert!(Distro::read(&root).is_err());
+    assert!(Family::read(&root).is_err());
     fs::write(root.join("usr/lib/os-release"), "ID=arch").unwrap();
-    assert_eq!(Distro::read(&root).unwrap().family, Family::Pacman);
+    assert_eq!(Family::read(&root).unwrap(), Family::Pacman);
     fs::write(root.join("etc/os-release"), "ID=debian").unwrap();
-    assert_eq!(Distro::read(&root).unwrap().family, Family::Apt);
+    assert_eq!(Family::read(&root).unwrap(), Family::Apt);
 }
 
 /// Checks lines of `device root mount_point type source super_options => kind`,

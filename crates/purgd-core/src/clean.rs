@@ -25,8 +25,6 @@ pub struct Plan {
     /// In the order of a list with Safe before Review and the largest first, but inner ones
     /// always before those around them.
     pub items: Vec<PlanItem>,
-    /// For certain, once everything ready was cleaned and then deleted from the Trash.
-    pub bytes: u64,
     /// Some of this shares space with other files, so more may be freed.
     pub may_free_more: bool,
 }
@@ -81,15 +79,13 @@ pub fn plan(
     let may_move: HashSet<_> = may_move.map(|i| &*findings[*i].path).collect();
     // For each finding, one inside it that doesn't move on its own.
     let mut stays: Vec<Option<&Path>> = vec![None; findings.len()];
-    let (mut items, mut ready) = (Vec::new(), Vec::new());
+    let mut items = Vec::new();
     for (i, finding) in findings.iter().enumerate().rev() {
         let step = steps.remove(&i).map(|step| match step {
             Step::Ready => alone(finding, stays[i], &may_move),
             step => step,
         });
-        if step == Some(Step::Ready) {
-            ready.push(i);
-        } else if let Some(outer) = finding.outer {
+        if let Some(outer) = finding.outer.filter(|_| step != Some(Step::Ready)) {
             stays[outer] = Some(&finding.path);
         }
         items.extend(step.map(|step| (i, plan_item(finding, step))));
@@ -106,11 +102,9 @@ pub fn plan(
     for item in items.iter_mut().filter(is_ready) {
         item.bytes = item.bytes.saturating_sub(shared([&item.path], &paths));
     }
-    let all = shared(&paths, &paths);
     Plan {
         items,
-        bytes: assessment.freed(ready).saturating_sub(all),
-        may_free_more: all > 0,
+        may_free_more: shared(&paths, &paths) > 0,
     }
 }
 
@@ -253,7 +247,7 @@ pub fn apply(
 ) -> Vec<Action> {
     let mut stayed: Vec<&Path> = Vec::new();
     let mut all = Vec::new();
-    for item in plan.items.iter().filter(|item| item.step == Step::Ready) {
+    for item in plan.ready() {
         if stop.load(Ordering::Relaxed) {
             break;
         }

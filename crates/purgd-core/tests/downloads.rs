@@ -422,7 +422,7 @@ fn it_moves_only_after_a_look_and_comes_back() {
 
     let plan = found.plan(&items, &items);
     assert_eq!(
-        (&plan.items[0].step, plan.bytes),
+        (&plan.items[0].step, plan.items[0].bytes),
         (&Step::Ready, disk(&path))
     );
     engine.clean(&plan, &mut |_| {}).unwrap();

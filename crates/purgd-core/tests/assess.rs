@@ -58,9 +58,9 @@ fn list<'f>(scan: &Scan, findings: &'f [Finding]) -> Vec<(&'f str, Verdict, Sour
     assert_eq!(each, whole.sum::<u64>());
     for finding in findings {
         let stays = matches!(finding.verdict, Verdict::Keep | Verdict::Protected);
-        let holds = finding.holds_protected;
-        let result = (finding.clean.is_none(), finding.reason.is_some());
-        assert_eq!(result, (stays || holds, holds), "{finding:?}");
+        let is_explained = finding.reason.is_some();
+        let result = (finding.clean.is_none(), stays && is_explained);
+        assert_eq!(result, (stays || is_explained, false), "{finding:?}");
     }
     let list = findings.iter().map(|f| {
         let path = f.path.strip_prefix(&home).unwrap().to_str().unwrap();

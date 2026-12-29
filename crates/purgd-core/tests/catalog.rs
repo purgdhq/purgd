@@ -65,6 +65,11 @@ fn find<'a>(catalog: &'a Catalog, path: &str) -> Match<'a> {
     found.unwrap_or_else(|| panic!("{path} is not known"))
 }
 
+fn holds_protected(catalog: &Catalog, path: &str) -> bool {
+    let found = find(catalog, path);
+    !catalog.kept_inside(&found.folder, found.entry).is_empty()
+}
+
 fn verdict(catalog: &Catalog, path: &str) -> Verdict {
     find(catalog, path).entry.verdict()
 }
@@ -103,7 +108,7 @@ fn every_built_in_entry_matches_its_own_path() {
                 assert_eq!(found.entry.name, text("name"), "{pattern}");
                 assert!(!found.is_user_rule);
                 let kept = matches!(found.entry.verdict(), Verdict::Keep | Verdict::Protected);
-                assert!(kept || !found.holds_protected, "{pattern}");
+                assert!(kept || !holds_protected(catalog, &path), "{pattern}");
             }
         }
     }
@@ -231,7 +236,7 @@ fn rules_cannot_reach_what_is_protected() {
     assert!(find(&catalog, "~/work/x/node_modules").is_user_rule);
     let inside = verdict(&catalog, "~/.mozilla/x/node_modules");
     assert_eq!(inside, Verdict::Protected);
-    assert!(find(&catalog, "~/snap/node_modules").holds_protected);
+    assert!(holds_protected(&catalog, "~/snap/node_modules"));
 }
 
 #[test]
@@ -337,7 +342,7 @@ fn protect_beats_the_user_and_the_user_beats_the_built_in() {
         assert!(found.is_user_rule, "{path}");
     }
     assert_eq!(verdict(&catalog, "~/go/pkg/mod"), Verdict::Safe);
-    assert!(find(&catalog, "~/go/pkg/mod").holds_protected);
+    assert!(holds_protected(&catalog, "~/go/pkg/mod"));
 }
 
 #[test]

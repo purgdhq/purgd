@@ -15,12 +15,7 @@ pub enum Family {
     Unknown,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Distro {
-    pub family: Family,
-}
-
-impl Distro {
+impl Family {
     pub fn current() -> Result<Self, PlatformError> {
         Self::read(Path::new("/"))
     }
@@ -43,9 +38,7 @@ impl Distro {
         let mut ids = get("ID")
             .into_iter()
             .chain(get("ID_LIKE").unwrap_or_default().split_whitespace());
-        Self {
-            family: ids.find_map(family_of).unwrap_or(Family::Unknown),
-        }
+        ids.find_map(family_of).unwrap_or(Self::Unknown)
     }
 }
 

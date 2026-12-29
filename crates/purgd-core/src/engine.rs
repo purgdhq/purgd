@@ -25,7 +25,7 @@ use crate::downloads::InUse;
 use crate::downloads::copies;
 pub use crate::failure::{Failure, Reason, quote};
 use crate::hidden::Hidden;
-use crate::platform::{Distro, Home, Mount, MountKind, OpenFiles, Space, mount_holding, space};
+use crate::platform::{Family, Home, Mount, MountKind, OpenFiles, Space, mount_holding, space};
 use crate::store::{Action, Store, StoreError};
 use crate::trash::Trash;
 use crate::walker::{Scan, now};
@@ -62,7 +62,7 @@ type Result<T, E = Failure> = std::result::Result<T, E>;
 impl Engine {
     /// `mounts` are all mounts. The home is always scanned, also without any.
     pub fn new(home: Home, mounts: Vec<Mount>) -> Result<Self> {
-        let mut catalog = Catalog::new(&home, Distro::current()?.family);
+        let mut catalog = Catalog::new(&home, Family::current()?);
         catalog.load_rules(&home.config().join("purgd/rules.toml"));
         let stop = Arc::default();
         Ok(Self {

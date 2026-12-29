@@ -4,6 +4,8 @@ mod clean;
 mod explain;
 mod hidden;
 mod history;
+#[cfg(test)]
+mod install_tests;
 mod keys;
 mod moves;
 #[cfg(test)]

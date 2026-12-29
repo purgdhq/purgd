@@ -4,7 +4,6 @@
 use std::fs::{self, File};
 use std::io::{Read, Write, stdin};
 use std::os::fd::AsFd;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, exit};
@@ -258,7 +257,7 @@ fn this_program() -> Command {
     Command::new(env::current_exe().unwrap())
 }
 
-struct Session {
+pub struct Session {
     ours: File,
     theirs: File,
     before: Termios,
@@ -267,7 +266,7 @@ struct Session {
 }
 
 impl Session {
-    fn new(mut command: Command, columns: u16, rows: u16) -> Self {
+    pub fn new(mut command: Command, columns: u16, rows: u16) -> Self {
         let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
         grantpt(&ours).unwrap();
         unlockpt(&ours).unwrap();
@@ -316,7 +315,7 @@ impl Session {
     }
 
     #[track_caller]
-    fn wait_for(&mut self, text: &str) {
+    pub fn wait_for(&mut self, text: &str) {
         self.wait_until(text, |terminal| terminal.text().contains(text));
     }
 
@@ -371,7 +370,7 @@ impl Session {
 
     /// Waits until purgd reads the pipe of the `gate`. Returns nothing if it ended.
     #[track_caller]
-    fn waiting(&mut self, gate: &Gate) -> Option<File> {
+    pub fn waiting(&mut self, gate: &Gate) -> Option<File> {
         let start = Instant::now();
         loop {
             match open(&gate.path, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()) {
@@ -408,7 +407,7 @@ impl Session {
         self.ours.write_all(keys.as_bytes()).unwrap();
     }
 
-    fn send(&self, signal: Signal) {
+    pub fn send(&self, signal: Signal) {
         kill_process(Pid::from_child(&self.child), signal).unwrap();
     }
 
@@ -454,7 +453,7 @@ impl Session {
 
     /// The lines after the command.
     #[track_caller]
-    fn end(mut self) -> (ExitStatus, Vec<String>) {
+    pub fn end(mut self) -> (ExitStatus, Vec<String>) {
         let status = self.finish();
         let text = self.terminal.text();
         let (_, left) = text.split_once(START).unwrap_or(("", &text));
@@ -494,7 +493,7 @@ fn progress(done: usize) -> String {
 
 /// purgd reads the rules again right before each move. From a pipe it only gets them when the test
 /// wants, so the test decides when the next one moves, however fast the computer is.
-struct Gate {
+pub struct Gate {
     path: PathBuf,
     rules: String,
 }
@@ -503,6 +502,10 @@ impl Gate {
     fn new(demo: &Demo, rules: String) -> Self {
         let path = demo.path(".config/purgd/rules.toml");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
+        Self::at(path, rules)
+    }
+
+    pub fn at(path: PathBuf, rules: String) -> Self {
         let pipe = path.with_extension("pipe");
         mkfifoat(CWD, &pipe, Mode::RUSR | Mode::WUSR).unwrap();
         fs::rename(pipe, &path).unwrap();
@@ -1604,65 +1607,6 @@ fn as_process_1_signals_end_it_with_their_code() {
         assert_eq!(status.code(), Some(128 + signal.as_raw()), "{left:#?}");
         assert!(left.is_empty(), "{left:#?}");
     }
-}
-
-#[test]
-fn a_stopped_installer_leaves_nothing_running() {
-    let script = include_str!("../../../install.sh");
-    // A signal can come before the script knows what it started.
-    let slow = script.replace("    pid=$!\n", "    sleep 0.3\n    pid=$!\n");
-    assert_ne!(script, slow);
-    let start = |fixture: &Fixture, script: &str, curl: &str| {
-        let path = fixture.root().join("install.sh");
-        fs::write(&path, script).unwrap();
-        let bin = fixture.root().join("bin");
-        fs::write(bin.join("curl"), format!("#!/bin/sh\n{curl}\n")).unwrap();
-        fs::set_permissions(bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
-        let mut command = Command::new("sh");
-        command.arg(path).env("HOME", fixture.root());
-        command.env("TMPDIR", fixture.root().join("tmp"));
-        let path = env::var("PATH").unwrap();
-        command.env("PATH", format!("{}:{path}", bin.display()));
-        command.env_remove("PURGD_INSTALL_DIR");
-        Session::new(command, 80, 24)
-    };
-    let is_clean = |fixture: &Fixture| {
-        let mut left = fs::read_dir(fixture.root().join("tmp")).unwrap();
-        left.next().is_none() && !fixture.root().join(".local").exists()
-    };
-    for (signal, code, script, shown) in [
-        (Signal::INT, 130, script, "Downloading"),
-        (Signal::TERM, 143, script, "Downloading"),
-        (Signal::HUP, 129, script, "Downloading"),
-        (Signal::TERM, 143, &slow, "Found"),
-    ] {
-        let fixture = Fixture::new().dir("bin").dir("tmp");
-        let pid = fixture.root().join("pid");
-        let curl = format!("echo $$ > '{}'\nexec sleep 60", pid.display());
-        let mut session = start(&fixture, script, &curl);
-        session.wait_for(shown);
-        while fs::read_to_string(&pid).is_ok_and(|text| text.is_empty()) || !pid.exists() {
-            thread::sleep(Duration::from_millis(10));
-        }
-        session.send(signal);
-        let (status, left) = session.end();
-        assert_eq!(status.code(), Some(code), "{left:#?}");
-        let last = match code {
-            130 => "✕  Stopped. Nothing was installed.",
-            _ => "✓  Found your system",
-        };
-        assert!(left.last().unwrap().starts_with(last), "{left:#?}");
-        let pid = fs::read_to_string(&pid).unwrap();
-        assert!(!fs::exists(format!("/proc/{}", pid.trim())).unwrap());
-        assert!(is_clean(&fixture));
-    }
-    let fixture = Fixture::new().dir("bin").dir("tmp");
-    let curl = "echo 'curl: (6) Could not resolve host: github.com' >&2; exit 6";
-    let (status, left) = start(&fixture, script, curl).end();
-    let text = left.join("\n");
-    let reason = "\n✕  The download failed. Could not resolve host: github.com\n";
-    assert!(status.code() == Some(1) && text.contains(reason), "{text}");
-    assert!(is_clean(&fixture));
 }
 
 /// The path is what somebody decides by, so it can't only be there with a gap in the middle.

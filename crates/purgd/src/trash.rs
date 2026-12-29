@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::Ordering;
 
 use clap::Subcommand;
@@ -343,7 +343,7 @@ fn what(item: &Trashed, path: String, state: Option<&State>, room: usize) -> [Sp
 fn whole_path(items: &[&Trashed], pick: &Pick, screen: &Screen) -> Vec<Line> {
     let paths = items.iter().map(|item| screen.tidy(&item.path));
     let paths: Vec<_> = paths.collect();
-    let room = path_room(screen);
+    let room = path_room(items, screen);
     if paths.iter().all(|path| width_of(path) <= room) {
         return Vec::new();
     }
@@ -357,8 +357,22 @@ fn whole_path(items: &[&Trashed], pick: &Pick, screen: &Screen) -> Vec<Line> {
     here
 }
 
-fn path_room(screen: &Screen) -> usize {
-    screen.inner().saturating_sub(12)
+fn path_room(items: &[&Trashed], screen: &Screen) -> usize {
+    let names = extra_names(items);
+    let widest = names.values().map(|name| width_of(name)).max();
+    screen.inner().saturating_sub(12 + widest.unwrap_or(0))
+}
+
+/// Items that were at the same path only differ in the name that `purgd trash delete` takes.
+fn extra_names(items: &[&Trashed]) -> HashMap<usize, String> {
+    let mut number = HashMap::new();
+    for item in items {
+        *number.entry(&item.path).or_insert(0) += 1;
+    }
+    let same = items.iter().enumerate();
+    let same = same.filter(|(_, item)| number[&item.path] > 1);
+    same.map(|(i, item)| (i, format!("  {}", item.id)))
+        .collect()
 }
 
 /// Shows exactly what would be deleted. After a no there is no `Pick`.
@@ -404,7 +418,7 @@ fn listed(
     view: &dyn Fn(usize) -> (usize, String),
     screen: &Screen,
 ) -> Vec<Line> {
-    let room = path_room(screen);
+    let (room, names) = (path_room(items, screen), extra_names(items));
     let rows = items.iter().enumerate().map(|(i, item)| {
         let state = states.map(|states| &states[i]);
         let start = match state {
@@ -417,7 +431,8 @@ fn listed(
         };
         let path = shorten(&screen.tidy(&item.path), room);
         let [size, text] = what(item, path, state, room);
-        vec![start, size.right(8), plain("  "), text]
+        let name = names.get(&i).map_or("", String::as_str);
+        vec![start, size.right(8), plain("  "), text, dim(name)]
     });
     let mut lines = screen.lay_out(&[rows.collect()]);
     lines.push(Vec::new());

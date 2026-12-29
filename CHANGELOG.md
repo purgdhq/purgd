@@ -43,6 +43,7 @@ Everything found in Downloads needs a look first.
 - purgd no longer crashes if its errors can't be written.
 - Ctrl+Z works while purgd waits for a key or shows its progress.
 - Before `purgd trash delete` deletes for good, it shows the whole path of the item with the cursor, also if it is too long for the list.
+- Items that were at the same path have their own names in the question before they are deleted.
 - Items of the same size are listed in the same order on every system.
 - Deleting a very deep folder from the Trash no longer fails with "Too many open files".
 - If the history is damaged, the message says where the file is and what you lose by starting a new one.

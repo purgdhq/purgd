@@ -452,6 +452,9 @@ fn two_items_from_one_path_have_their_own_names() {
     fs::write(path.join("new"), "new").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     demo.plain("clean pip --yes");
+    // Both have the same path.
+    let shown = demo.show("trash delete", Some(100), &[Key::Escape]);
+    shown.has(&["~/.cache/pip  pip-cache\n", "~/.cache/pip  pip-cache-2\n"]);
     demo.show("trash delete pip-cache-2", Some(100), &[Key::Left, YES])
         .has(&["Delete 2 MB for good"]);
     assert!(demo.plain("trash restore pip-cache").is_done && path.join("new").exists());

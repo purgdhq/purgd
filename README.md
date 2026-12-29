@@ -13,6 +13,8 @@ A disk cleaner for Linux that explains before it cleans.
 
 <img src="docs/images/scan.png" alt="purgd scan: what is safe to clean, what needs a look, and the biggest safe items" width="820">
 
+[Website](https://purgdhq.github.io/) &nbsp; [Docs](https://purgdhq.github.io/docs/) &nbsp; [What’s new](https://purgdhq.github.io/whats-new/)
+
 </div>
 
 ## Install

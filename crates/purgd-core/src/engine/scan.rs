@@ -1,13 +1,13 @@
 //! Looks at everything once.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use super::{Engine, Failure, Found, Result, quote};
-use crate::assess::assess;
-use crate::downloads::{self, Search};
+use crate::assess::{Assessment, assess};
+use crate::downloads::{self, LeftOut, Search};
 use crate::leftovers::{self, Places};
-use crate::platform::{MountKind, OpenFiles, mount_holding};
+use crate::platform::{Home, MountKind, OpenFiles, mount_holding};
 use crate::walker::{Scan, Walk, user_homes};
 use crate::{dpkg, hidden};
 
@@ -49,14 +49,7 @@ impl Engine {
 
     /// If this was stopped early, sizes are too low.
     pub fn scan(&self, progress: &(dyn Fn(Progress) + Sync)) -> Result<Found<'_>> {
-        let home = mount_holding(&self.mounts, &self.home.path);
-        if home.is_some_and(|mount| mount.kind == MountKind::Network) {
-            return Err(self.not_scanned(&self.home.path));
-        }
-        let mut roots: Vec<_> = self.roots().iter().map(|m| m.mount_point.clone()).collect();
-        if home.is_none_or(|mount| mount.kind != MountKind::Root) {
-            roots.push(self.home.path.clone());
-        }
+        let roots = self.paths_to_scan()?;
         let open = OpenFiles::current()?;
         progress(Progress::Programs(open.read + open.incomplete));
         let start = Instant::now();
@@ -80,35 +73,11 @@ impl Engine {
             seconds,
         });
 
-        let mut assessment = assess(&scan, &self.catalog, &open);
         // In tests, never the real ones.
         homes.retain(|home| home.path.starts_with(&self.root));
-        let places = Places {
-            root: &self.root,
-            home: &self.home,
-            homes: &homes,
-            mounts: &self.mounts,
-        };
-        let dpkg = dpkg::Status::read(&self.root);
-        let snaps = leftovers::old_snaps(&places, &scan, &self.catalog, &open);
-        let runtimes = leftovers::unused_runtimes(&places, &scan, &self.catalog);
-        let kernels = leftovers::old_kernels(&places, &scan, &self.catalog, &dpkg);
-        let all = [snaps, runtimes, kernels].into_iter().flatten();
-        assessment.findings.extend(all);
-        let search = Search {
-            places: &places,
-            scan: &scan,
-            catalog: &self.catalog,
-            open: &open,
-            dpkg: &dpkg,
-            now: (self.now)(),
-            stop: &self.stop,
-        };
-        let left_out = downloads::add(&search, &mut assessment.findings);
-        let not_compared = left_out
-            .not_compared
-            .iter()
-            .map(|path| path.to_string_lossy().into_owned());
+        let (assessment, left_out) = self.assess(&scan, &open, &homes);
+        let not_compared = left_out.not_compared.iter();
+        let not_compared = not_compared.map(|path| path.to_string_lossy().into_owned());
         let not_compared = not_compared.collect();
         Ok(Found {
             engine: self,
@@ -120,6 +89,47 @@ impl Engine {
             downloads_in_use: left_out.in_use,
             seconds,
         })
+    }
+
+    fn paths_to_scan(&self) -> Result<Vec<PathBuf>> {
+        let home = mount_holding(&self.mounts, &self.home.path);
+        if home.is_some_and(|mount| mount.kind == MountKind::Network) {
+            return Err(self.not_scanned(&self.home.path));
+        }
+        let mut paths: Vec<_> = self.roots().iter().map(|m| m.mount_point.clone()).collect();
+        if home.is_none_or(|mount| mount.kind != MountKind::Root) {
+            paths.push(self.home.path.clone());
+        }
+        Ok(paths)
+    }
+
+    /// What the catalog knows, then what needs a closer look.
+    fn assess(&self, scan: &Scan, open: &OpenFiles, homes: &[Home]) -> (Assessment<'_>, LeftOut) {
+        let catalog = &self.catalog;
+        let mut assessment = assess(scan, catalog, open);
+        let places = Places {
+            root: &self.root,
+            home: &self.home,
+            homes,
+            mounts: &self.mounts,
+        };
+        let dpkg = dpkg::Status::read(&self.root);
+        let snaps = leftovers::old_snaps(&places, scan, catalog, open);
+        let runtimes = leftovers::unused_runtimes(&places, scan, catalog);
+        let kernels = leftovers::old_kernels(&places, scan, catalog, &dpkg);
+        let all = [snaps, runtimes, kernels].into_iter().flatten();
+        assessment.findings.extend(all);
+        let search = Search {
+            places: &places,
+            scan,
+            catalog,
+            open,
+            dpkg: &dpkg,
+            now: (self.now)(),
+            stop: &self.stop,
+        };
+        let left_out = downloads::add(&search, &mut assessment.findings);
+        (assessment, left_out)
     }
 }
 

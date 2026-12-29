@@ -54,6 +54,7 @@ pub struct Finding<'a> {
     /// Can be stricter than the entry's. Then `reason` says why.
     #[serde(skip)]
     pub verdict: Verdict,
+    /// Why it can't be cleaned, or not without a look.
     pub reason: Option<String>,
     /// The file that stays. Only parts of the two were compared.
     #[serde(serialize_with = "crate::lossy_or_none")]

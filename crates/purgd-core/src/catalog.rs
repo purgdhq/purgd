@@ -19,6 +19,7 @@ use crate::platform::{Family, Home};
 pub use pattern::Pattern;
 pub(crate) use pattern::{Part, is_like};
 
+/// What may happen to something, from the most to the least.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
@@ -47,7 +48,8 @@ pub enum Clean {
     NeverWhole,
 }
 
-/// A user's rule only needs a path, and a verdict or `protect`.
+/// One known location: where it is, what it is and what may happen to it. A user's rule is one too.
+/// It only needs a path, and a verdict or `protect`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, default)]
 #[serde(rename_all(deserialize = "kebab-case"))]
@@ -143,6 +145,7 @@ pub(crate) static PRIVATE: LazyLock<Entry> = LazyLock::new(|| Entry {
     ..Entry::default()
 });
 
+/// All that is known about locations: what is built in, placed for this user, and their own rules.
 #[derive(Clone)]
 pub struct Catalog {
     pub(crate) home: PathBuf,

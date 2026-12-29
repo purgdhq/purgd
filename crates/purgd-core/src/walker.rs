@@ -25,6 +25,7 @@ pub const LARGE_FILE: u64 = 100_000_000;
 /// These make a folder a project too, but purgd knows no build output for them.
 const OTHER_MARKERS: [&str; 2] = [".git", "go.mod"];
 
+/// A scan to run. Everything it finds is in [`Scan`].
 pub struct Walk<'a> {
     pub roots: &'a [PathBuf],
     /// A mount point is only entered if it is one of the roots.

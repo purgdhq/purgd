@@ -27,6 +27,7 @@ use crate::store::{Action, Store, StoreError};
 use crate::trash::Trash;
 use crate::walker::{Scan, now};
 
+/// The home, the drives and the rules that all work is done with. Does the work of every command.
 pub struct Engine {
     pub home: Home,
     /// Where the system is: `/`, except in tests.

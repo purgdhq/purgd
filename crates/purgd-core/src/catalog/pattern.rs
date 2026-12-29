@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use crate::platform::Home;
 
+/// The path of an entry. It also covers everything inside what it matches.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Pattern {

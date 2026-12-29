@@ -30,6 +30,7 @@ const NO_SYMLINKS: ResolveFlags = ResolveFlags::NO_SYMLINKS;
 /// Nor into another filesystem.
 const INSIDE: ResolveFlags = NO_SYMLINKS.union(ResolveFlags::NO_XDEV);
 
+/// The Trash of this user on the drive of their home. Nothing else moves or deletes their files.
 pub struct Trash<'a> {
     home: PathBuf,
     path: PathBuf,

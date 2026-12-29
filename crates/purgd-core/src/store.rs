@@ -28,6 +28,7 @@ const MIGRATIONS: [&str; 5] = [
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
 
+/// The database: the log of what was done, what the user looked at, and the totals of scans.
 pub struct Store {
     db: Connection,
     path: PathBuf,

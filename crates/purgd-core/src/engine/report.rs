@@ -31,6 +31,7 @@ pub enum Group {
 
 #[derive(Serialize)]
 pub struct Item<'f> {
+    /// What the user types: its name, with the path if that alone could mean another one.
     pub id: String,
     pub group: Group,
     /// The user looked at it, and it is still the same.
@@ -45,16 +46,21 @@ pub struct Sum {
     pub items: usize,
 }
 
+/// A scan as people see it: every item with its group, and what the groups add up to.
 #[derive(Serialize)]
 pub struct Report<'f> {
+    /// Of everything that was scanned, also outside the home.
     pub scanned_bytes: u64,
     pub seconds: f64,
+    /// What is free again if all of the group go. Space that they share with others is left out.
     pub safe: Sum,
     pub review: Sum,
     pub trash_bytes: u64,
     /// Everything else in the home.
     pub kept_bytes: u64,
+    /// Programs of this user that may have files open, but purgd may not look.
     pub unchecked: &'f BTreeSet<String>,
+    /// How many places couldn't be read, also those in private folders.
     pub unreadable: usize,
     pub hidden: &'f Hidden,
     /// Downloads that may have a copy, but purgd couldn't look.

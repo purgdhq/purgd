@@ -4,7 +4,8 @@ use std::mem;
 
 use purgd_core::engine::{Engine, Failure};
 
-use crate::screen::{Line, Screen, Span, bar, dim, green, plain, size};
+use crate::screen::{Line, Screen, Span, bar, dim, green, plain};
+use crate::text::size;
 
 /// Wide enough for the longest name and a gap.
 const NAME: usize = 27;

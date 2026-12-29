@@ -27,7 +27,8 @@ use rustix::termios::{
     LocalModes, OptionalActions, Termios, Winsize, tcgetattr, tcsetattr, tcsetwinsize,
 };
 
-use crate::screen::{SPINNER, Screen, Style, plain};
+use crate::screen::picture::SPINNER;
+use crate::screen::{Screen, Style, plain};
 use crate::tests::Demo;
 use crate::{Cli, finish, obey};
 

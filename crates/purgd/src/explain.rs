@@ -7,10 +7,10 @@ use serde_json::json;
 use crate::Outcome;
 use crate::scan::{listed, look};
 use crate::screen::{
-    Line, Screen, Span, Style, ago, bold, count, dim, green, label, look_first, names, next, plain,
-    size, yellow,
+    Line, Screen, Span, Style, bold, dim, green, label, look_first, next, plain, yellow,
 };
 use crate::steps::{Step, Steps, keep, progress};
+use crate::text::{ago, count, names, size};
 
 pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
     let (found, mut steps) = look(engine, screen)?;

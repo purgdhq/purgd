@@ -14,6 +14,7 @@ mod screen;
 mod steps;
 #[cfg(test)]
 mod tests;
+mod text;
 mod trash;
 
 use std::env;
@@ -26,7 +27,8 @@ use purgd_core::engine::{Engine, Failure};
 use purgd_core::platform::{Home, current_mounts};
 use serde_json::json;
 
-use screen::{Line, Screen, alarm, bold, complain, dim, green, is_code, label, plain, red};
+use screen::{Line, Screen, alarm, bold, complain, dim, green, label, plain, red};
+use text::is_code;
 
 /// Whether it worked. If not, the user was told already.
 type Outcome = Result<bool, Failure>;

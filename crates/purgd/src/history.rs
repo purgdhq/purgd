@@ -3,7 +3,8 @@ use purgd_core::store::What;
 use serde_json::json;
 
 use crate::Outcome;
-use crate::screen::{Line, Screen, Span, bold, dim, green, label, plain, size, yellow};
+use crate::screen::{Line, Screen, Span, bold, dim, green, label, plain, yellow};
+use crate::text::size;
 
 const BARS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
 const MONTHS: &str = "JanFebMarAprMayJunJulAugSepOctNovDec";

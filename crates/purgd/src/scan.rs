@@ -9,10 +9,10 @@ use serde_json::json;
 use crate::Outcome;
 use crate::hidden;
 use crate::screen::{
-    Line, Screen, Span, alarm, bar, bold, count, dim, green, label, look_first, next, plain, size,
-    yellow,
+    Line, Screen, Span, alarm, bar, bold, dim, green, label, look_first, next, plain, yellow,
 };
 use crate::steps::{Step, Steps, keep, progress};
+use crate::text::{count, size};
 
 /// Items below this are only counted.
 pub const SMALL: u64 = 1_000_000;

@@ -10,10 +10,9 @@ use crate::Outcome;
 use crate::keys::Key;
 use crate::moves::{Moves, State};
 use crate::scan::go_on;
-use crate::screen::{
-    Line, Pick, Screen, Span, Style, ago, alarm, bold, count, cut, dim, green, label, picking,
-    plain, red, shorten, size, split, turn, width_of,
-};
+use crate::screen::picture::{Pick, picking, turn};
+use crate::screen::{Line, Screen, Span, Style, alarm, bold, dim, green, label, plain, red};
+use crate::text::{ago, count, cut, shorten, size, split, width_of};
 
 #[derive(Subcommand)]
 pub enum TrashCommand {

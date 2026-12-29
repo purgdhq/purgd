@@ -6,7 +6,8 @@ use serde_json::json;
 
 use crate::Outcome;
 use crate::scan::look;
-use crate::screen::{Line, NAME, Screen, bold, count, dim, green, label, next, plain, red, size};
+use crate::screen::{Line, NAME, Screen, bold, dim, green, label, next, plain, red};
+use crate::text::{count, size};
 
 const ABOUT: &str = "\
 What rules can and can't do

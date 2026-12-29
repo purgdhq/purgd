@@ -15,11 +15,12 @@ use crate::keys::Key;
 use crate::moves::{Moves, State};
 use crate::rules::mistake;
 use crate::scan::{advise_look, all_tidy, go_on, look, unchecked};
+use crate::screen::picture::{Pick, picking, turn};
 use crate::screen::{
-    FEW, Line, Pick, Screen, Span, Style, bold, column, count, cut, dim, green, label, picking,
-    plain, red, shorten, size, turn, yellow,
+    FEW, Line, Screen, Span, Style, bold, column, dim, green, label, plain, red, yellow,
 };
 use crate::steps;
+use crate::text::{count, cut, shorten, size};
 
 #[derive(Args)]
 pub struct CleanArgs {

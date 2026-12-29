@@ -7,7 +7,8 @@ use std::sync::Mutex;
 use purgd_core::engine::Reason;
 use purgd_core::store::{Action, Status};
 
-use crate::screen::{Line, Screen, Span, around, dim, green, plain, red};
+use crate::screen::picture::around;
+use crate::screen::{Line, Screen, Span, dim, green, plain, red};
 
 pub struct Moves {
     /// One for each row.

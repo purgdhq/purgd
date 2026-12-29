@@ -18,7 +18,8 @@ use purgd_fixtures::Fixture;
 use serde_json::{Value, json};
 
 use crate::keys::Key;
-use crate::screen::{Screen, label, names, plain, shorten, size, width_of};
+use crate::screen::{Screen, label, plain};
+use crate::text::{names, shorten, size, width_of};
 use crate::{Cli, fail, help, obey};
 
 const YES: Key = Key::Enter;

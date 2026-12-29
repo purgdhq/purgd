@@ -5,8 +5,9 @@ use serde_json::json;
 use crate::Outcome;
 use crate::explain::{fact, head};
 use crate::scan::{SMALL, look};
-use crate::screen::{Line, Screen, count, dim, label, names, next, plain, size};
+use crate::screen::{Line, Screen, dim, label, next, plain};
 use crate::steps::keep;
+use crate::text::{count, names, size};
 
 /// The part of `purgd scan`, if it is worth showing.
 pub fn part(report: &Report, screen: &Screen) -> Vec<Line> {

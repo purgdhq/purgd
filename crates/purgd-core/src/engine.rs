@@ -1,6 +1,6 @@
 //! One door in: everything that the CLI and the app can do.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -88,6 +88,7 @@ pub struct Found<'a> {
     open: OpenFiles,
     hidden: Hidden,
     not_compared: BTreeSet<String>,
+    downloads_in_use: BTreeMap<PathBuf, BTreeSet<String>>,
     seconds: f64,
 }
 
@@ -105,6 +106,8 @@ pub struct Report<'f> {
     pub hidden: &'f Hidden,
     /// Downloads that may have a copy, but purgd couldn't look.
     pub not_compared: &'f BTreeSet<String>,
+    #[serde(skip)]
+    downloads_in_use: &'f BTreeMap<PathBuf, BTreeSet<String>>,
     pub items: Vec<Item<'f>>,
 }
 
@@ -327,8 +330,9 @@ impl Engine {
             now: (self.now)(),
             stop: &self.stop,
         };
-        let not_compared = downloads::add(&search, &mut assessment.findings);
-        let not_compared = not_compared
+        let left_out = downloads::add(&search, &mut assessment.findings);
+        let not_compared = left_out
+            .not_compared
             .iter()
             .map(|path| path.to_string_lossy().into_owned());
         let not_compared = not_compared.collect();
@@ -339,6 +343,7 @@ impl Engine {
             open,
             hidden,
             not_compared,
+            downloads_in_use: left_out.in_use,
             seconds,
         })
     }
@@ -570,6 +575,7 @@ impl Found<'_> {
             unreadable: self.scan.unreadable.len() + self.scan.unreadable_sensitive,
             hidden: &self.hidden,
             not_compared: &self.not_compared,
+            downloads_in_use: &self.downloads_in_use,
             items,
         }
     }
@@ -715,12 +721,22 @@ impl Report<'_> {
     pub fn find(&self, text: &str, home: &Path) -> Result<usize> {
         let items = self.items.iter();
         let items = items.map(|item| (&*item.id, &*item.finding.path));
-        find(text, home, &items.collect::<Vec<_>>())?.ok_or_else(|| {
-            Failure::new(
-                format!("purgd knows nothing about {text}, so it never offers it for cleaning."),
-                "To see what it knows: purgd scan --all",
-            )
-        })
+        if let Some(item) = find(text, home, &items.collect::<Vec<_>>())? {
+            return Ok(item);
+        }
+        let in_use: Vec<_> = self.downloads_in_use.iter().collect();
+        let paths: Vec<_> = in_use.iter().map(|(path, _)| ("", &***path)).collect();
+        if let Some(i) = find(text, home, &paths)? {
+            let programs: Vec<_> = in_use[i].1.iter().cloned().collect();
+            let names = programs.join(", ");
+            let error = format!("{text} is in use by {names}, so purgd didn't look at it.");
+            let next = Failure::from(Reason::InUse(programs)).next;
+            return Err(Failure::new(error, next));
+        }
+        Err(Failure::new(
+            format!("purgd knows nothing about {text}, so it never offers it for cleaning."),
+            "To see what it knows: purgd scan --all",
+        ))
     }
 
     /// The shortest text that finds an item.

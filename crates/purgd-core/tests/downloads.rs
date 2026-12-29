@@ -174,10 +174,27 @@ fn what_is_open_or_mounted_stays() {
         .stdin(Stdio::from(fs::File::open(open).unwrap()))
         .spawn()
         .unwrap();
-    let found = offered(&engine(&fixture));
+    let engine = engine(&fixture);
+    let names = offered(&engine);
+    let found = engine.scan(&|_| {}).unwrap();
     program.kill().unwrap();
     program.wait().unwrap();
-    assert_eq!(found, ["free.iso"]);
+    assert_eq!(names, ["free.iso"]);
+
+    // It says why, for its path and for its name.
+    let report = found.report();
+    let find = |text: &str| report.find(text, &home(&fixture)).map(|_| ());
+    for text in ["~/Downloads/open.iso", "open.iso"] {
+        let error = format!("{text} is in use by sleep, so purgd didn't look at it.");
+        let why = Failure::new(error, "Close it, then run again.");
+        assert_eq!(find(text), Err(why));
+    }
+    assert_eq!(find("free.iso"), Ok(()));
+    let unknown = find("other.iso").unwrap_err().error;
+    assert!(
+        unknown.starts_with("purgd knows nothing about other.iso"),
+        "{unknown}"
+    );
 }
 
 #[test]

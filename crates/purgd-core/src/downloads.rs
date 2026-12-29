@@ -6,7 +6,7 @@ mod packages;
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
 use std::io::{self, ErrorKind};
@@ -79,9 +79,17 @@ pub(crate) struct Search<'a> {
     pub stop: &'a AtomicBool,
 }
 
+/// Downloads that may be an old installer or a copy, but purgd couldn't tell.
+#[derive(Default)]
+pub(crate) struct LeftOut {
+    pub not_compared: BTreeSet<PathBuf>,
+    /// By these programs.
+    pub in_use: BTreeMap<PathBuf, BTreeSet<String>>,
+}
+
 /// Adds old installers and possible copies to the findings, and takes their size off the Downloads
-/// folder. Returns the downloads that couldn't be compared.
-pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> BTreeSet<PathBuf> {
+/// folder.
+pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
     let Search {
         places,
         catalog,
@@ -95,19 +103,19 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> BTreeSet<Path
         found.entry.is_downloads() && found.path.starts_with(home)
     };
     let Some(outer) = findings.iter().position(is_downloads) else {
-        return BTreeSet::new();
+        return LeftOut::default();
     };
     let (folder, id) = (findings[outer].path.clone(), findings[outer].id);
     let is_same = |meta: &Metadata| meta.is_dir() && id_of(meta) == id;
     let owner = match fs::symlink_metadata(&folder) {
         Ok(meta) if is_same(&meta) => meta.uid(),
-        _ => return BTreeSet::new(),
+        _ => return LeftOut::default(),
     };
     let Ok(names) = names_in(&folder) else {
-        return BTreeSet::new();
+        return LeftOut::default();
     };
     if is_synced(&folder, home) {
-        return BTreeSet::new();
+        return LeftOut::default();
     }
     let mounted = mounted_images(places.root);
     let menus = LazyCell::new(|| menu_entries(places));
@@ -116,6 +124,7 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> BTreeSet<Path
         let menus = || menus.as_ref();
         can_start || menus().is_none_or(|menus| is_named(&download.name, menus))
     };
+    let mut in_use = BTreeMap::new();
     let downloads = names.into_iter().filter_map(|name| {
         let path = folder.join(&name);
         let meta = fs::symlink_metadata(&path).ok()?;
@@ -126,8 +135,14 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> BTreeSet<Path
         let is_known = catalog
             .find(&path)
             .is_some_and(|found| found.entry.is_downloads());
-        let is_in_use = open.in_use.contains_key(&id_of(&meta)) || mounted.contains(&name);
-        (is_known && !is_in_use).then_some(Download { path, name, meta })
+        if !is_known || mounted.contains(&name) {
+            return None;
+        }
+        if let Some(programs) = open.in_use.get(&id_of(&meta)) {
+            in_use.insert(path, programs.clone());
+            return None;
+        }
+        Some(Download { path, name, meta })
     });
     let downloads: Vec<_> = downloads.collect();
     let mut copies = copies::find(search, &downloads, &findings[outer], findings);
@@ -187,7 +202,10 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> BTreeSet<Path
             in_use: BTreeSet::new(),
         });
     }
-    copies.not_compared
+    LeftOut {
+        not_compared: copies.not_compared,
+        in_use,
+    }
 }
 
 fn is_unfinished(path: &Path) -> bool {

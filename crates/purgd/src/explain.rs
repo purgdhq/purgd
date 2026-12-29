@@ -27,17 +27,59 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
         screen.json(&json!(details));
         return Ok(true);
     }
-    let (finding, group) = (item.finding, item.group);
-    let entry = &finding.entry;
-
-    let state = match group {
+    let finding = item.finding;
+    let state = match item.group {
         Group::Safe => green("●  Safe"),
         Group::Review => yellow("●  Needs a look"),
         Group::Kept => dim("●  Kept"),
         Group::System => dim("●  System"),
     };
     let head = head(finding.exact_name(), state, finding.freed, screen);
+    let inside = match item.group == Group::Review || screen.options.verbose {
+        true => inside(&details, screen),
+        false => Vec::new(),
+    };
+    let about = about(&details, screen);
+    screen.show(&[vec![head], about, shared(&details, screen), inside]);
 
+    let short = quote(&report.short(at, &screen.home));
+    offer(&found, item, &short, screen)?;
+    Ok(true)
+}
+
+/// What can be done with it.
+fn offer(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(), Failure> {
+    let finding = item.finding;
+    match (item.group, finding.clean, &finding.entry.tool_command) {
+        (Group::Safe | Group::Review | Group::System, Some(Clean::Tool), Some(command)) => {
+            // No Trash and no way back, unlike what purgd does.
+            let title = "Want it gone? Run it yourself.";
+            let title = match finding.verdict {
+                Verdict::Review => look_first(title),
+                _ => next(title),
+            };
+            screen.advise(title, command);
+        }
+        (Group::Safe, Some(_), _) => {
+            screen.advise(next("Want it gone?"), &format!("purgd clean {short}"));
+        }
+        (Group::Review, Some(Clean::Trash), _) if item.reviewed => {
+            let text = "It's in your next clean already, unticked until you tick it.";
+            screen.end([plain(text)]);
+        }
+        (Group::Review, Some(Clean::Trash), _) => ask(found, item, short, screen)?,
+        (Group::Review, Some(Clean::NeverWhole), _) => {
+            let title = "Never cleaned whole. Want to offer old files?";
+            screen.advise(look_first(title), "purgd rules");
+        }
+        _ => screen.end([plain("purgd leaves this alone.")]),
+    }
+    Ok(())
+}
+
+fn about(details: &Details, screen: &Screen) -> Vec<Line> {
+    let Item { group, finding, .. } = details.item;
+    let entry = &finding.entry;
     let mut about = vec![fact("Where", screen.tidy(&finding.path))];
     // A user's rule doesn't have to say this.
     if !entry.what.is_empty() {
@@ -60,7 +102,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
         false => "No.",
     };
     about.push(fact("Comes back", back.to_owned()));
-    if let (Group::Safe, Some(condition)) = (group, &entry.condition) {
+    if let (Group::Safe, Some(condition)) = (*group, &entry.condition) {
         let condition = condition.strip_prefix("Only when ").unwrap_or(condition);
         about.push(fact("Only when", sentence(condition)));
         let state = match &details.in_use {
@@ -70,39 +112,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
         about.push(vec![dim("").left(17), state]);
     }
     about.push(fact("Last changed", ago(finding.newest)));
-
-    let inside = match group == Group::Review || screen.options.verbose {
-        true => inside(&details, screen),
-        false => Vec::new(),
-    };
-    screen.show(&[vec![head], about, shared(&details, screen), inside]);
-
-    let short = quote(&report.short(at, &screen.home));
-    match (group, finding.clean, &entry.tool_command) {
-        (Group::Safe | Group::Review | Group::System, Some(Clean::Tool), Some(command)) => {
-            // No Trash and no way back, unlike what purgd does.
-            let title = "Want it gone? Run it yourself.";
-            let title = match finding.verdict {
-                Verdict::Review => look_first(title),
-                _ => next(title),
-            };
-            screen.advise(title, command);
-        }
-        (Group::Safe, Some(_), _) => {
-            screen.advise(next("Want it gone?"), &format!("purgd clean {short}"));
-        }
-        (Group::Review, Some(Clean::Trash), _) if item.reviewed => {
-            let text = "It's in your next clean already, unticked until you tick it.";
-            screen.end([plain(text)]);
-        }
-        (Group::Review, Some(Clean::Trash), _) => ask(&found, item, &short, screen)?,
-        (Group::Review, Some(Clean::NeverWhole), _) => {
-            let title = "Never cleaned whole. Want to offer old files?";
-            screen.advise(look_first(title), "purgd rules");
-        }
-        _ => screen.end([plain("purgd leaves this alone.")]),
-    }
-    Ok(true)
+    about
 }
 
 /// Without `bytes` there is nothing to compare, and no step.

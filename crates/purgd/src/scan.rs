@@ -140,28 +140,43 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
         sums.into_iter().for_each(|line| screen.print(line));
         return Ok(true);
     }
-    let groups = [Group::Safe, Group::Review, Group::System];
-    let [safe, review, system] = groups.map(|group| report.in_group(group));
     if !has_steps {
         screen.print([]);
         let took = took(report.scanned_bytes, report.seconds);
         screen.done(format!("Scanned {took}"));
     }
-    let title = match all {
-        true => "Safe items",
-        false => "Biggest safe items",
-    };
     let mut parts = vec![vec![vec![label("Your home folder")]], sums];
     if !screen.is_fancy {
         // As one block it is easier to read without the bold heading.
         let sums = parts.pop().unwrap_or_default();
         parts[0].extend(sums);
     }
-    let list = |title, items| list(title, &report, items, all, screen);
-    parts.push(list(vec![dim(title)], &safe));
-    if all {
-        parts.push(list(vec![dim("Needs a look")], &review));
+    parts.extend(lists(&report, all, screen));
+    parts.extend(notes(&report, screen));
+    screen.show(&parts);
+
+    if engine.rules_error().is_some() {
+        let title = alarm("Your rules have a mistake, so purgd can't clean.");
+        screen.advise(title, "purgd rules check");
+    } else if report.safe.items > 0 {
+        let title = format!("Ready to free {}?", size(report.safe.bytes));
+        screen.advise(next(title), "purgd clean");
+    } else if report.review.items > 0 {
+        advise_look(&report, screen);
+    } else {
+        screen.end(all_tidy());
     }
+    Ok(true)
+}
+
+/// The items of each group, and what is hidden.
+fn lists(report: &Report, all: bool, screen: &Screen) -> Vec<Vec<Line>> {
+    let groups = [Group::Safe, Group::Review, Group::System];
+    let [safe, review, system] = groups.map(|group| report.in_group(group));
+    let title = match all {
+        true => "Safe items",
+        false => "Biggest safe items",
+    };
     let has_command = |i: &&usize| {
         let entry = &report.items[**i].finding.entry;
         entry.tool_command.is_some()
@@ -173,8 +188,19 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
         }
         _ => "  purgd can't clean these itself. Some have a command to run.",
     };
+    let list = |title, items| list(title, report, items, all, screen);
+    let mut parts = vec![list(vec![dim(title)], &safe)];
+    if all {
+        parts.push(list(vec![dim("Needs a look")], &review));
+    }
     parts.push(list(vec![label("System"), dim(about)], &system));
-    parts.push(hidden::part(&report, screen));
+    parts.push(hidden::part(report, screen));
+    parts
+}
+
+/// What purgd couldn't look at.
+fn notes(report: &Report, screen: &Screen) -> Vec<Vec<Line>> {
+    let mut parts = Vec::new();
     if !report.not_compared.is_empty() {
         let downloads = count(report.not_compared.len(), "download");
         let text = format!("  Couldn't check {downloads} for copies. To list them: --json");
@@ -184,22 +210,9 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
         let folders = count(report.unreadable, "folder");
         let text = format!("  Couldn't read {folders}, so some sizes are too low.");
         let unread = (report.unreadable > 0).then(|| vec![dim(text)]);
-        parts.push(unchecked(&report).into_iter().chain(unread).collect());
+        parts.push(unchecked(report).into_iter().chain(unread).collect());
     }
-    screen.show(&parts);
-
-    if engine.rules_error().is_some() {
-        let title = alarm("Your rules have a mistake, so purgd can't clean.");
-        screen.advise(title, "purgd rules check");
-    } else if !safe.is_empty() {
-        let title = format!("Ready to free {}?", size(report.safe.bytes));
-        screen.advise(next(title), "purgd clean");
-    } else if !review.is_empty() {
-        advise_look(&report, screen);
-    } else {
-        screen.end(all_tidy());
-    }
-    Ok(true)
+    parts
 }
 
 /// If only items that need a look are left.

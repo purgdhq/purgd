@@ -622,6 +622,7 @@ fn text_on_the_screen() {
     assert_eq!(shorten("/a/long-name", 8), "/a/…name");
     assert_eq!(shorten("日本語日本語", 6), "日…語");
     assert_eq!((width_of("日本e\u{301}"), &*shorten("abc", 0)), (5, ""));
+    assert_eq!((width_of("⭐⚡✅❌➕🟢⬛"), width_of("☆☀✓✕➔▪■")), (14, 7));
     assert_eq!((&*quote("~/a-b"), &*quote("it's")), ("~/a-b", r"'it'\''s'"));
 }
 

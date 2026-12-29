@@ -39,6 +39,7 @@ Everything found in Downloads needs a look first.
 - With `--json`, the error for a missing word says which one is missing.
 - `purgd clean -q` says what to do about a mistake in your rules.
 - Lists of names read "a, b, c and 2 more" everywhere.
+- Names with emoji like ⭐ or ✅ no longer push a line out of its column.
 - Items of the same size are listed in the same order on every system.
 - Deleting a very deep folder from the Trash no longer fails with "Too many open files".
 - If the history is damaged, the message says where the file is and what you lose by starting a new one.

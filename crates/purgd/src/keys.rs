@@ -78,8 +78,8 @@ pub struct Keys {
 }
 
 impl Keys {
-    /// `None` if nobody can press keys here.
-    pub fn open() -> Option<Self> {
+    /// `None` if nobody can press keys here. Takes over a picture that was `drawn` without keys.
+    pub fn open(drawn: &mut Drawn) -> Option<Self> {
         let stdin = stdin();
         // In the background, changing the terminal would stop purgd. In some containers
         // nobody knows which group is in front.
@@ -93,7 +93,7 @@ impl Keys {
         let taken = taken.get_or_insert_with(|| Taken {
             before: now,
             is_reading: true,
-            drawn: Drawn::default(),
+            drawn: mem::take(drawn),
         });
         taken.is_reading = true;
         taken.take();

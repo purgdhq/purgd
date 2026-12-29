@@ -1,4 +1,5 @@
 use std::cmp::Reverse;
+use std::iter;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
@@ -12,6 +13,7 @@ use crate::screen::{
     Line, Screen, Span, alarm, bar, bold, count, dim, green, label, look_first, next, plain, size,
     yellow,
 };
+use crate::steps::{Step, Steps, keep, progress};
 
 /// Items below this are only counted.
 pub const SMALL: u64 = 1_000_000;
@@ -21,18 +23,20 @@ struct State {
     programs: Option<usize>,
     bytes: u64,
     files: u64,
-    is_explaining: bool,
+    /// The bytes and the seconds it took.
+    scanned: Option<(u64, f64)>,
+    /// How many items were found.
+    explained: Option<usize>,
 }
 
-pub fn look<'e>(engine: &'e Engine, screen: &mut Screen) -> Result<Found<'e>, Failure> {
+pub fn look<'e>(engine: &'e Engine, screen: &mut Screen) -> Result<(Found<'e>, Steps), Failure> {
     let (disk, used) = engine.used();
-    let home = &engine.home.path;
+    let home = engine.home.path.display();
+    let place = [
+        format!("{home}, {disk}, {} used", size(used)),
+        format!("{} used", size(used)),
+    ];
     let state = Mutex::new(State::default());
-    let picture = |sign: Span, screen: &Screen| {
-        let state = *state.lock().unwrap();
-        let place = format!("{}, {disk}, {} used", home.display(), size(used));
-        steps(state, sign, &place, used, screen.width)
-    };
     let progress = |progress| {
         let mut state = state.lock().unwrap();
         match progress {
@@ -42,12 +46,22 @@ pub fn look<'e>(engine: &'e Engine, screen: &mut Screen) -> Result<Found<'e>, Fa
                 state.bytes = bytes.max(state.bytes);
                 state.files = files.max(state.files);
             }
-            Progress::Explaining => state.is_explaining = true,
+            Progress::Explaining { bytes, seconds } => state.scanned = Some((bytes, seconds)),
         }
     };
-    let found = screen.during(&engine.stop, &picture, || engine.scan(&progress))?;
+    let mut steps = Steps::default();
+    let now = || {
+        let found = Step::done("Found your home folder", details(place.clone()));
+        let others = scanning(*state.lock().unwrap(), used);
+        iter::once(found).chain(others).collect()
+    };
+    let found = steps.run(engine, screen, &now, || {
+        let found = engine.scan(&progress)?;
+        state.lock().unwrap().explained = Some(found.explained());
+        Ok(found)
+    })?;
     go_on(engine)?;
-    Ok(found)
+    Ok((found, steps))
 }
 
 /// Fails if the user pressed Ctrl+C.
@@ -58,50 +72,46 @@ pub fn go_on(engine: &Engine) -> Result<(), Failure> {
     }
 }
 
-fn steps(state: State, current: Span, place: &str, used: u64, width: usize) -> Vec<Line> {
-    let step = |sign: Span, name: &str, rest: Line| {
-        let start = [sign.left(3), plain(name).left(28)];
-        start.into_iter().chain(rest).collect::<Line>()
-    };
-    let later = |name: &str| vec![dim("·  "), dim(name)];
-    let found = step(green("✓"), "Found your home folder", vec![dim(place)]);
-    let mut lines = vec![Vec::new(), found];
-    let stop = [Vec::new(), vec![dim("   Ctrl+C stops it.")]];
-    let Some(programs) = state.programs else {
-        lines.push(step(current, "Checking running programs", vec![]));
-        lines.extend([later("Scanning"), later("Explaining what was found")]);
-        lines.extend(stop);
-        return lines;
-    };
-    let programs = vec![dim(count(programs, "program"))];
-    lines.push(step(green("✓"), "Checked running programs", programs));
-    if state.is_explaining {
-        let scanned = vec![dim(size(state.bytes))];
-        lines.push(step(green("✓"), "Scanned", scanned));
-        lines.push(step(current, "Explaining what was found", vec![]));
-        lines.extend(stop);
-        return lines;
-    }
-    // The rest can't be read, or isn't in files.
-    let percent = (state.bytes * 100 / used.max(1)).min(99);
-    let mut rest = bar(percent, 100, if width < 90 { 10 } else { 26 }).to_vec();
-    let files = match state.files {
-        files @ 1_000_000.. => format!("{:.1}M", files as f64 / 1e6),
-        files => files.to_string(),
-    };
-    rest.push(plain(format!("  {percent}%")));
-    let done = size(state.bytes);
-    if width >= 80 {
-        rest.push(dim(format!("  {done} of {}, {files} files", size(used))));
-    }
-    lines.push(step(current, "Scanning", rest));
-    lines.push(later("Explaining what was found"));
-    lines.extend(stop);
-    lines
+fn details<const N: usize>(texts: [String; N]) -> Vec<Line> {
+    texts.map(|text| vec![dim(text)]).into()
 }
 
-pub fn took(report: &Report) -> String {
-    format!("{} in {:.1} s", size(report.scanned_bytes), report.seconds)
+fn scanning(state: State, used: u64) -> Vec<Step> {
+    let programs = match state.programs {
+        Some(programs) => {
+            let programs = details([count(programs, "program")]);
+            Step::done("Checked running programs", programs)
+        }
+        None => Step::now("Checking running programs", Vec::new()),
+    };
+    let scan = match state.scanned {
+        Some((bytes, seconds)) => {
+            Step::done("Scanned", details([took(bytes, seconds), size(bytes)]))
+        }
+        None if state.programs.is_none() => Step::later("Scanning"),
+        None => {
+            // The rest can't be read, or isn't in files.
+            let percent = (state.bytes * 100 / used.max(1)).min(99);
+            let files = match state.files {
+                files @ 1_000_000.. => format!("{:.1}M", files as f64 / 1e6),
+                files => files.to_string(),
+            };
+            Step::now(
+                "Scanning",
+                progress(percent, state.bytes, used, Some(&files)),
+            )
+        }
+    };
+    let explain = match state.explained {
+        Some(items) => Step::done("Explained what was found", details([count(items, "item")])),
+        None if state.scanned.is_none() => Step::later("Explaining what was found"),
+        None => Step::now("Explaining what was found", Vec::new()),
+    };
+    vec![programs, scan, explain]
+}
+
+fn took(bytes: u64, seconds: f64) -> String {
+    format!("{} in {seconds:.1} s", size(bytes))
 }
 
 pub fn of(report: &Report, group: Group) -> Vec<usize> {
@@ -120,7 +130,8 @@ pub fn unchecked(report: &Report) -> Option<Line> {
 }
 
 pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
-    let found = look(engine, screen)?;
+    let (found, _) = look(engine, screen)?;
+    let has_steps = keep(screen);
     let report = found.report();
     if let Err(error) = found.save(&report) {
         let text = format!("This scan wasn't saved. {} {}", error.error, error.next);
@@ -137,8 +148,11 @@ pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
     }
     let groups = [Group::Safe, Group::Review, Group::System];
     let [safe, review, system] = groups.map(|group| of(&report, group));
-    screen.print([]);
-    screen.done(format!("Scanned {}", took(&report)));
+    if !has_steps {
+        screen.print([]);
+        let took = took(report.scanned_bytes, report.seconds);
+        screen.done(format!("Scanned {took}"));
+    }
     let title = match all {
         true => "Safe items",
         false => "Biggest safe items",
@@ -277,4 +291,50 @@ fn list(title: Line, report: &Report, items: &[usize], all: bool, screen: &Scree
         lines.push(vec![plain(" ".repeat(10)), dim(more)]);
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{Demo, Output, without_codes};
+
+    /// What stays beside a name is whole, and starts in the same place for every number.
+    #[test]
+    fn narrow_windows_leave_out_details() {
+        let demo = Demo::new();
+        let show = |state: State, columns| {
+            let output = Output::default();
+            let mut screen = Screen::new(Box::new(output.clone()), columns, true);
+            let steps = || scanning(state, 45_100_000_000);
+            let mut list = Steps::default();
+            list.run(&demo.engine, &mut screen, &steps, || Ok(()))
+                .unwrap();
+            let text = without_codes(&String::from_utf8(output.0.take()).unwrap());
+            let line = text.lines().rfind(|line| line.contains("Scann"));
+            line.unwrap()
+                .trim_end()
+                .chars()
+                .skip(30)
+                .collect::<String>()
+        };
+        let mut state = State {
+            programs: Some(212),
+            bytes: 19_200_000_000,
+            files: 1_234_567,
+            ..State::default()
+        };
+        let bar = |full, empty| "━".repeat(full) + &"─".repeat(empty);
+        let sizes = "42%  19.2 GB of 45.1 GB";
+        assert_eq!(show(state, 40), "42%");
+        assert_eq!(show(state, 60), sizes);
+        let all = format!("{sizes},   1.2M files");
+        assert_eq!(show(state, 80), format!("{}  {all}", bar(4, 6)));
+        assert_eq!(show(state, 120), format!("{}  {all}", bar(11, 15)));
+        (state.bytes, state.files) = (800_000_000, 999_999);
+        assert_eq!(show(state, 40), " 1%");
+        assert_eq!(show(state, 60), " 1%   800 MB of 45.1 GB");
+        state.scanned = Some((45_100_000_000, 12.34));
+        assert_eq!(show(state, 40), "45.1 GB");
+        assert_eq!(show(state, 60), "45.1 GB in 12.3 s");
+    }
 }

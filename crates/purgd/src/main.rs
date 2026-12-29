@@ -10,6 +10,7 @@ mod pty_tests;
 mod rules;
 mod scan;
 mod screen;
+mod steps;
 #[cfg(test)]
 mod tests;
 mod trash;

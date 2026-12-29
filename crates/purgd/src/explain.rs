@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use purgd_core::catalog::{Clean, Verdict};
 use purgd_core::engine::{Details, Engine, Failure, Found, Group, Item};
@@ -7,20 +7,22 @@ use serde_json::json;
 use crate::Outcome;
 use crate::scan::{listed, look};
 use crate::screen::{
-    Line, Screen, Span, Style, ago, bar, bold, count, dim, green, label, look_first, next, plain,
-    quote, size, yellow,
+    Line, Screen, Span, Style, ago, bold, count, dim, green, label, look_first, next, plain, quote,
+    size, yellow,
 };
+use crate::steps::{Step, Steps, keep, progress};
 
 pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
-    let found = look(engine, screen)?;
+    let (found, mut steps) = look(engine, screen)?;
     let report = found.report();
     let at = report.find(text, &screen.home)?;
     let item = &report.items[at];
     let bytes = item.finding.may_be_copy_of.as_ref();
     let bytes = bytes.map(|_| item.finding.freed);
-    let details = comparing(engine, screen, bytes, |progress| {
+    let details = comparing(engine, screen, &mut steps, bytes, |progress| {
         found.explain(item, progress)
     })?;
+    keep(screen);
     if screen.options.json {
         screen.json(&json!(details));
         return Ok(true);
@@ -100,26 +102,33 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
     Ok(true)
 }
 
-/// Without `bytes` there is nothing to compare, and no progress.
-pub fn comparing<T: Send, E: Send>(
+/// Without `bytes` there is nothing to compare, and no step.
+pub fn comparing<T: Send>(
     engine: &Engine,
     screen: &mut Screen,
+    steps: &mut Steps,
     bytes: Option<u64>,
-    work: impl FnOnce(&dyn Fn(u64)) -> Result<T, E> + Send,
-) -> Result<T, E> {
+    work: impl FnOnce(&dyn Fn(u64)) -> Result<T, Failure> + Send,
+) -> Result<T, Failure> {
     let Some(all) = bytes else {
         return work(&|_| {});
     };
-    let done = AtomicU64::new(0);
-    let picture = |sign: Span, _: &Screen| {
-        let done = done.load(Ordering::Relaxed).min(all);
-        let mut line = vec![sign, plain("  Comparing every byte  ")];
-        line.extend(bar(done, all, 20));
-        line.push(dim(format!("  {} of {}", size(done), size(all))));
-        vec![line, Vec::new(), vec![dim("   Ctrl+C stops it.")]]
+    let (compared, is_done) = (AtomicU64::new(0), AtomicBool::new(false));
+    let now = || match is_done.load(Ordering::Relaxed) {
+        true => vec![Step::done(
+            "Compared every byte",
+            vec![vec![dim(size(all))]],
+        )],
+        false => {
+            let bytes = compared.load(Ordering::Relaxed).min(all);
+            let progress = progress(bytes * 100 / all.max(1), bytes, all, None);
+            vec![Step::now("Comparing every byte", progress)]
+        }
     };
-    screen.during(&engine.stop, &picture, || {
-        work(&|bytes| done.store(bytes, Ordering::Relaxed))
+    steps.run(engine, screen, &now, || {
+        let result = work(&|bytes| compared.store(bytes, Ordering::Relaxed))?;
+        is_done.store(true, Ordering::Relaxed);
+        Ok(result)
     })
 }
 

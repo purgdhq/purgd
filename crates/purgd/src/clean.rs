@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use clap::Args;
 use purgd_core::catalog::Clean;
@@ -18,6 +18,7 @@ use crate::screen::{
     FEW, Line, Pick, Screen, Span, Style, bold, count, dim, green, label, next, plain, quote, size,
     turn, yellow,
 };
+use crate::steps;
 
 #[derive(Args)]
 pub struct CleanArgs {
@@ -45,7 +46,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         let title = "Nothing was cleaned: your rules file has a mistake.";
         return mistake(screen, error, title, "purgd clean");
     }
-    let found = look(engine, screen)?;
+    let (found, mut steps) = look(engine, screen)?;
     let report = found.report();
     let find = |texts: &[String]| -> Result<Vec<usize>, Failure> {
         let texts = texts.iter();
@@ -66,8 +67,15 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
     let mut seen = HashSet::new();
     chosen.retain(|item| seen.insert(*item));
 
-    let plan = screen.working(&engine.stop, "Checking programs", || {
-        Ok::<_, Failure>(found.plan(&seen, &confirmed))
+    let is_checked = AtomicBool::new(false);
+    let checking = || match is_checked.load(Ordering::Relaxed) {
+        true => vec![steps::Step::done("Checked what is in use", Vec::new())],
+        false => vec![steps::Step::now("Checking what is in use", Vec::new())],
+    };
+    let plan = steps.run(engine, screen, &checking, || {
+        let plan = found.plan(&seen, &confirmed);
+        is_checked.store(true, Ordering::Relaxed);
+        Ok(plan)
     })?;
     go_on(engine)?;
     let mut view = View {
@@ -77,17 +85,31 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         left: Vec::new(),
         is_all,
     };
-    for item in chosen {
-        let mut reason = view.reason(&plan, item, screen);
-        let item_report = &report.items[item];
-        if reason.is_ok() && item_report.finding.may_be_copy_of.is_some() {
-            let bytes = Some(item_report.finding.freed);
-            let compared = comparing(engine, screen, bytes, |progress| {
-                found.compare(item_report, progress)
-            });
-            go_on(engine)?;
-            reason = compared.map_err(Reason::from).and(reason);
+    let reasons = chosen.into_iter();
+    let mut reasons: Vec<_> = reasons
+        .map(|item| (item, view.reason(&plan, item, screen)))
+        .collect();
+    let copies = reasons.iter_mut().filter(|(item, reason)| {
+        reason.is_ok() && report.items[*item].finding.may_be_copy_of.is_some()
+    });
+    let copies: Vec<_> = copies.collect();
+    let sizes = copies
+        .iter()
+        .map(|(item, _)| report.items[*item].finding.freed);
+    let bytes = (!copies.is_empty()).then(|| sizes.sum());
+    comparing(engine, screen, &mut steps, bytes, |progress| {
+        let mut before = 0;
+        for (item, reason) in copies {
+            let item = &report.items[*item];
+            if let Err(why) = found.compare(item, &|bytes| progress(before + bytes)) {
+                *reason = Err(why.into());
+            }
+            before += item.finding.freed;
         }
+        Ok(())
+    })?;
+    go_on(engine)?;
+    for (item, reason) in reasons {
         match reason {
             Ok(bytes) => view.ready.push((item, bytes)),
             Err(reason) => view.left.push((item, reason)),
@@ -403,7 +425,7 @@ mod tests {
         let demo = Demo::new();
         let output = Output::default();
         let mut screen = Screen::new(Box::new(output.clone()), 100, false);
-        let found = look(&demo.engine, &mut screen).unwrap();
+        let (found, _) = look(&demo.engine, &mut screen).unwrap();
         let report = found.report();
         let items = ["npm", "pip"].map(|name| report.find(name, &screen.home).unwrap());
         let [npm, pip] = items.map(|item| (item, report.items[item].finding.freed));

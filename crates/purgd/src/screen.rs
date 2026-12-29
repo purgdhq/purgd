@@ -207,7 +207,6 @@ impl Screen {
     }
 
     /// The picture becomes normal output, and the next one starts below it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no command keeps one yet"))]
     pub fn keep_picture(&mut self) {
         match &mut *keys::taken() {
             Some(taken) => taken.drawn = Drawn::default(),
@@ -397,8 +396,8 @@ impl Screen {
         lines.collect()
     }
 
-    fn keys(&self) -> Option<Keys> {
-        self.is_real.then(Keys::open)?
+    fn keys(&mut self) -> Option<Keys> {
+        self.is_real.then(|| Keys::open(&mut self.drawn))?
     }
 
     /// `None` if the user wants out. What comes next replaces the picture, unless it is kept.

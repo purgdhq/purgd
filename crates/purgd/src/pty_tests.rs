@@ -2,7 +2,8 @@
 //! purgd itself would read the whole computer.
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Write, stdin};
+use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitStatus, exit};
@@ -16,6 +17,7 @@ use purgd_fixtures::Fixture;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::stdio::dup2_stdin;
 use rustix::termios::{LocalModes, Termios, Winsize, tcgetattr, tcsetwinsize};
 
 use crate::screen::{Screen, Style, plain};
@@ -65,6 +67,13 @@ fn inside() {
             thread::sleep(Duration::from_secs(60));
             false
         }
+        "keys come later" => {
+            let terminal = stdin().as_fd().try_clone_to_owned().unwrap();
+            dup2_stdin(File::open("/dev/null").unwrap()).unwrap();
+            screen.working(&stop, "Without keys", at_once).unwrap();
+            dup2_stdin(terminal).unwrap();
+            screen.working(&stop, "With keys", until_stopped).is_ok()
+        }
         "short steps" => {
             let short = || {
                 thread::sleep(Duration::from_millis(1));
@@ -83,6 +92,7 @@ fn inside() {
             let words = without.unwrap_or(&words).split(' ');
             let words = ["purgd"].into_iter().chain(words);
             let cli = Cli::try_parse_from(words).unwrap();
+            screen.options = cli.options;
             let engine = Demo::engine_in(root.into());
             let result = obey(&cli.command.unwrap(), &engine, &mut screen);
             leave(result, screen)
@@ -317,9 +327,8 @@ impl Session {
         assert!(self.terminal.has_cursor && self.terminal.is_wrapping);
     }
 
-    /// The lines after the command.
     #[track_caller]
-    fn end(mut self) -> (ExitStatus, Vec<String>) {
+    fn finish(&mut self) -> ExitStatus {
         let start = Instant::now();
         let status = loop {
             // A full terminal would keep it waiting.
@@ -333,6 +342,13 @@ impl Session {
             }
         };
         self.is_as_before();
+        status
+    }
+
+    /// The lines after the command.
+    #[track_caller]
+    fn end(mut self) -> (ExitStatus, Vec<String>) {
+        let status = self.finish();
         let text = self.terminal.text();
         let (_, left) = text.split_once(START).unwrap_or(("", &text));
         let lines = left.trim_start_matches('\n').trim_end().lines();
@@ -525,6 +541,132 @@ fn a_signal_between_two_pictures_removes_the_first() {
     assert!(left.is_empty(), "{left:#?}");
 }
 
+#[test]
+fn a_picture_without_keys_is_replaced_by_one_with_keys() {
+    let demo = Demo::new();
+    let mut session = Session::purgd(&demo, "keys come later", 80, 24);
+    session.wait_for("With keys");
+    never_empty(&session.terminal);
+    let text = session.terminal.text();
+    assert!(!text.contains("Without keys"), "{text}");
+    session.press(CTRL_C);
+    assert!(session.end().1.is_empty());
+}
+
+/// The first words of the steps, in their places.
+const STEPS: [&str; 5] = [
+    "",
+    "✓  Found your home folder",
+    "✓  Checked running programs",
+    "✓  Scanned",
+    "✓  Explained what was found",
+];
+
+#[test]
+fn the_steps_stay_above_the_result() {
+    let mut demo = full_demo();
+    let now = SystemTime::now();
+    // Large enough to be compared.
+    demo.fixture = demo
+        .fixture
+        .file("me/Documents/v.mp4", 2_000_000, now)
+        .file("me/Downloads/v.mp4", 2_000_000, now);
+    let compared = "✓  Compared every byte";
+    let commands = [
+        ("scan", None, "Your home folder"),
+        ("explain hidden", None, "Hidden space"),
+        ("explain documents", None, "Documents"),
+        ("explain ~/Downloads/v.mp4", Some(compared), "Exact copy"),
+    ];
+    let check = |demo: &Demo, columns| {
+        for (words, more, result) in commands {
+            let mut session = Session::purgd(demo, words, columns, 24);
+            if more.is_some() {
+                session.wait_for("Keep it");
+                session.press(ESCAPE);
+            }
+            let status = session.finish();
+            let text = session.terminal.text();
+            let what = format!("{words} at {columns}: {text}");
+            assert!(status.success(), "{what}");
+            let (_, left) = text.split_once(START).unwrap();
+            let lines: Vec<_> = left.lines().skip(1).collect();
+            let steps: Vec<_> = STEPS.into_iter().chain(more).collect();
+            let mut pairs = lines.iter().zip(&steps);
+            assert!(pairs.all(|(line, step)| line.starts_with(step)), "{what}");
+            // Too few files for a report on the way.
+            assert!(lines[3].contains(" MB"), "{what}");
+            let below = &lines[steps.len()..];
+            assert!(below[0].is_empty(), "{what}");
+            assert!(below[1].trim_start().starts_with(result), "{what}");
+            let gone = ["Ctrl+C stops it.", "·  "];
+            assert!(!gone.iter().any(|gone| text.contains(gone)), "{what}");
+            assert_eq!(text.matches("Scanned").count(), 1, "{what}");
+            lines_never_move(&session.terminal);
+        }
+    };
+    let demo = &demo;
+    // The plan replaces the whole list, with the steps of both.
+    let words = "clean --review ~/Downloads/v.mp4";
+    let mut session = Session::purgd(demo, words, 80, 24);
+    session.wait_for("to the Trash?");
+    let steps = STEPS
+        .into_iter()
+        .chain(["✓  Checked what is in use", compared]);
+    let steps: Vec<_> = steps.collect();
+    let is_whole = |picture: &String| {
+        let lines = picture.lines().skip_while(|line| *line != START).skip(1);
+        let lines: Vec<_> = lines.collect();
+        let mut pairs = lines.iter().zip(&steps);
+        lines.len() == steps.len() && pairs.all(|(line, step)| line.starts_with(step))
+    };
+    let pictures = &session.terminal.pictures;
+    assert!(pictures.iter().any(is_whole), "{pictures:#?}");
+    let text = session.terminal.text();
+    assert!(!text.contains(compared), "{text}");
+    session.press(ESCAPE);
+    assert_eq!(session.end().1, ["Nothing was moved."]);
+    thread::scope(|scope| {
+        for columns in [40, 60, 80, 120] {
+            scope.spawn(move || check(demo, columns));
+        }
+    });
+}
+
+/// Once there, a step keeps its line until the result.
+#[track_caller]
+fn lines_never_move(terminal: &Terminal) {
+    let mut places = [None; STEPS.len()];
+    for picture in &terminal.pictures {
+        let Some((_, shown)) = picture.split_once(START) else {
+            continue;
+        };
+        for (step, place) in STEPS.iter().zip(&mut places).skip(1) {
+            let now = shown.lines().position(|line| line.starts_with(step));
+            assert!(place.is_none() || *place == now, "{step}: {picture}");
+            *place = now;
+        }
+    }
+    assert!(places[1..].iter().all(Option::is_some), "{places:?}");
+}
+
+#[test]
+fn the_steps_go_if_only_the_result_is_wanted() {
+    let demo = full_demo();
+    let first = |words: &str, rows: u16| {
+        let (_, left) = Session::purgd(&demo, words, 80, rows).end();
+        left[0].clone()
+    };
+    let quiet = first("scan -q", 24);
+    assert!(quiet.trim_start().starts_with("Safe to clean"), "{quiet}");
+    assert_eq!(first("scan --json", 24), "{");
+    assert!(first("explain nothing-like-it", 24).starts_with("✕  "));
+    // A low window needs its lines for the result.
+    assert!(first("scan", 12).starts_with("✓  Scanned "));
+    assert!(first("scan", 23).starts_with("✓  Scanned "));
+    assert!(first("scan", 24).starts_with(STEPS[1]));
+}
+
 /// What goes to stderr doesn't know about the picture.
 #[test]
 fn warnings_and_errors_take_the_place_of_a_picture() {
@@ -535,8 +677,14 @@ fn warnings_and_errors_take_the_place_of_a_picture() {
     // Nothing can be saved or moved.
     fs::write(demo.path(".local"), "").unwrap();
     let (_, left) = Session::purgd(&demo, "scan", 100, 30).end();
+    let (steps, below) = left.split_at(STEPS.len() - 1);
+    let mut pairs = steps.iter().zip(&STEPS[1..]);
     assert!(
-        left[0].starts_with("!  This scan wasn't saved."),
+        pairs.all(|(line, step)| line.starts_with(step)),
+        "{left:#?}"
+    );
+    assert!(
+        below[0].starts_with("!  This scan wasn't saved."),
         "{left:#?}"
     );
 

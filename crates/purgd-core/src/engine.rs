@@ -47,7 +47,11 @@ pub enum Progress {
         bytes: u64,
         files: u64,
     },
-    Explaining,
+    /// With what was scanned.
+    Explaining {
+        bytes: u64,
+        seconds: f64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -294,7 +298,10 @@ impl Engine {
         .run();
         let hidden = hidden::explain(&scan, &open, &self.mounts, &self.root, self.space);
         let seconds = start.elapsed().as_secs_f64();
-        progress(Progress::Explaining);
+        progress(Progress::Explaining {
+            bytes: scanned_bytes(&scan),
+            seconds,
+        });
 
         let mut assessment = assess(&scan, &self.catalog, &open);
         // In tests, never the real ones.
@@ -527,6 +534,12 @@ impl Engine {
     }
 }
 
+fn scanned_bytes(scan: &Scan) -> u64 {
+    let tops = scan.folders.iter();
+    let tops = tops.filter(|folder| folder.parent.is_none());
+    tops.map(|folder| folder.totals.disk).sum()
+}
+
 impl Found<'_> {
     pub fn report(&self) -> Report<'_> {
         let store = self.engine.store().ok();
@@ -546,10 +559,8 @@ impl Found<'_> {
         };
         let home = size(&self.engine.home.path).unwrap_or(0);
         let trash = size(&self.engine.home.data().join("Trash")).unwrap_or(0);
-        let tops = self.scan.folders.iter();
-        let tops = tops.filter(|folder| folder.parent.is_none());
         Report {
-            scanned_bytes: tops.map(|folder| folder.totals.disk).sum(),
+            scanned_bytes: scanned_bytes(&self.scan),
             seconds: self.seconds,
             safe,
             review,
@@ -568,6 +579,15 @@ impl Found<'_> {
             items: places.len(),
             bytes: self.assessment.freed(places),
         }
+    }
+
+    /// How many items were found that don't simply have to stay.
+    pub fn explained(&self) -> usize {
+        let findings = self.assessment.findings.iter();
+        let findings = findings.filter(|finding| {
+            finding.freed > 0 && !matches!(finding.verdict, Verdict::Keep | Verdict::Protected)
+        });
+        findings.count()
     }
 
     /// Keeps the totals, to compare with later.

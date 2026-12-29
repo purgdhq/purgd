@@ -6,6 +6,7 @@ use crate::Outcome;
 use crate::explain::{fact, head};
 use crate::scan::{SMALL, look};
 use crate::screen::{Line, Screen, count, dim, label, look_first, next, plain, quote, size};
+use crate::steps::keep;
 
 /// The part of `purgd scan`, if it is worth showing.
 pub fn part(report: &Report, screen: &Screen) -> Vec<Line> {
@@ -71,7 +72,8 @@ pub fn part(report: &Report, screen: &Screen) -> Vec<Line> {
 }
 
 pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
-    let found = look(engine, screen)?;
+    let (found, _) = look(engine, screen)?;
+    keep(screen);
     let hidden = found.report().hidden;
     if screen.options.json {
         screen.json(&json!(hidden));

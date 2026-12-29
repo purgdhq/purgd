@@ -74,8 +74,23 @@ impl Screen {
         self.is_real.then(|| Keys::open(&mut self.drawn))?
     }
 
-    /// `None` if the user wants out. What comes next replaces the picture, unless it is kept.
+    /// `None` if the user wants out.
     pub fn ask<S, T>(
+        &mut self,
+        state: &mut S,
+        picture: &dyn Fn(&S, &Self) -> Vec<Line>,
+        press: &dyn Fn(&mut S, Key) -> Option<T>,
+    ) -> Option<T> {
+        let press = |state: &mut S, key| match key {
+            Key::Escape | Key::Char('q' | 'n') => Some(None),
+            key => press(state, key).map(Some),
+        };
+        self.pick(state, picture, &press).flatten()
+    }
+
+    /// Only Ctrl+C is `None`, and every other key is for `press`. What comes next replaces the
+    /// picture, unless it is kept.
+    pub fn pick<S, T>(
         &mut self,
         state: &mut S,
         picture: &dyn Fn(&S, &Self) -> Vec<Line>,
@@ -93,27 +108,14 @@ impl Screen {
                 (None, Some(keys)) => keys.next(None),
                 (key, _) => key.or(Some(Key::Interrupt)),
             };
-            match key {
-                Some(Key::Escape | Key::Char('q' | 'n')) => return None,
-                Some(Key::Interrupt) => {
-                    self.is_stopped = true;
-                    return None;
-                }
-                _ => {}
+            if key == Some(Key::Interrupt) {
+                self.is_stopped = true;
+                return None;
             }
             if let Some(answer) = key.and_then(|key| press(state, key)) {
                 return Some(answer);
             }
         }
-    }
-
-    pub fn choose(&mut self, question: &[Span], buttons: &[(Style, &str)]) -> Option<usize> {
-        let picture = |at: &usize, screen: &Self| {
-            let lines = screen.with_buttons(question, buttons, *at);
-            [vec![Vec::new()], lines].concat()
-        };
-        let press = |at: &mut usize, key| turn(at, buttons.len(), key).then_some(*at);
-        self.ask(&mut 0, &picture, &press)
     }
 
     /// Buttons are never shortened: people have to see what they can answer.
@@ -149,13 +151,14 @@ impl Screen {
     }
 
     /// Leaves out the entries of a list that don't fit. `view` gets how many do, and returns the
-    /// first of them and what to say below. They are left out after the layout, so that nothing
+    /// first of them and what to say below, at `indent`. They are left out after the layout, so that nothing
     /// jumps while scrolling.
     pub fn scroll(
         &self,
         mut lines: Vec<Line>,
         list: Range<usize>,
         length: usize,
+        indent: usize,
         view: &dyn Fn(usize) -> (usize, String),
     ) -> Vec<Line> {
         let tall = (list.len() / length.max(1)).max(1);
@@ -169,7 +172,7 @@ impl Screen {
         let rest = lines.split_off(list.end);
         lines.truncate(list.start + (start + room) * tall);
         lines.drain(list.start..list.start + start * tall);
-        lines.push(vec![plain(" ".repeat(18)), dim(text)]);
+        lines.push(vec![plain(" ".repeat(indent)), dim(text)]);
         lines.extend(rest);
         lines
     }
@@ -180,7 +183,8 @@ impl Screen {
         name: &str,
         work: impl FnOnce() -> Result<T, E> + Send,
     ) -> Result<T, E> {
-        let picture = |sign: Span, _: &Self| vec![vec![sign, plain(format!("  {name}"))]];
+        let picture =
+            |sign: Span, _: &Self| vec![Vec::new(), vec![sign, plain(format!("  {name}"))]];
         self.during(stop, &picture, work)
     }
 

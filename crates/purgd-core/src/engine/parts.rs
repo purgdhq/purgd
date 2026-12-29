@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use super::{Found, Item};
 use crate::assess::{About, Finding};
@@ -17,6 +18,10 @@ pub struct Part {
 }
 
 impl Part {
+    pub fn path(&self) -> &Path {
+        &self.finding.path
+    }
+
     pub fn bytes(&self) -> u64 {
         self.finding.freed
     }

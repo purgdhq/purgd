@@ -116,8 +116,11 @@ fn delete(engine: &Engine, screen: &mut Screen, items: Vec<&Trashed>) -> Outcome
         return done.tell(screen);
     }
     screen.record(&picture(done.line(), screen));
-    let hidden = work.moves.out_of_view().into_iter();
-    done.tell_rest(hidden.filter_map(|(i, _)| done.items[i].1.as_ref()), screen);
+    let hidden = done.items.iter().enumerate();
+    let hidden = hidden.filter(|(i, _)| !work.moves.is_in_view(*i));
+    let hidden = hidden.filter_map(|(_, (_, action))| action.as_ref());
+    let failed = hidden.filter(|action| action.result != Status::Done);
+    done.tell_rest(failed, screen);
     Ok(done.is_whole())
 }
 
@@ -259,27 +262,30 @@ fn table(
     let items = count(all.len(), "item");
     let text = format!("  {items}, {bytes}. They still take space until deleted.");
     let head = vec![vec![label("Trash"), dim(text)]];
-    // An empty line, and the titles.
-    let start = screen.lay_out(std::slice::from_ref(&head)).len() + 2;
-    let list = start..start + all.len();
     let rows = rows(all, pick, last.map(|(states, _)| &states[..]), screen);
     let Some(at) = pick.at else {
         let lines = screen.lay_out(&[head, rows]);
         return [lines, hint(all, screen)].concat();
     };
-    let keys = "↑↓ move, Space select, r restore, d delete for good, q leave";
-    let mut parts = vec![head, rows, vec![vec![dim(keys)]]];
+    let mut lines = screen.page(&[head]);
+    // An empty line, and the titles.
+    let start = lines.len() + 2;
+    let list = start..start + all.len();
+    // In the columns of the list of `purgd scan`.
+    lines.extend(screen.lay_out_at(" ", &[rows]));
+    let keys = "↑↓ move, Space ticks, r restores, d deletes for good, q leaves";
+    let mut below = vec![vec![vec![dim(keys)]]];
     let number = pick.ticked(all).count();
     if last.is_none() && number > 0 {
         let restore = plain(format!("Restore {number}    "));
         let delete = red(format!("Delete {number} for good…"));
-        parts.push(vec![vec![restore, delete]]);
+        below.push(vec![vec![restore, delete]]);
     }
-    let mut lines = screen.lay_out(&parts);
+    lines.extend(screen.page(&below));
     if let Some((_, line)) = last {
         lines.extend([Vec::new(), line.clone()]);
     }
-    screen.scroll(lines, list, all.len(), &picking(at, all.len()))
+    screen.scroll(lines, list, all.len(), 16, &picking(at, all.len()))
 }
 
 /// The titles, and a row for each item.
@@ -303,21 +309,22 @@ fn rows(all: &[Trashed], pick: &Pick, states: Option<&[State]>, screen: &Screen)
         let size = [size.right(8), plain("  ")];
         let rest = [
             path.tab(most),
-            dim(note).left(notes - 2),
+            // With a gap after a long one.
+            dim(shorten(note, notes.saturating_sub(4))).left(notes - 2),
             dim(if has_age { moved } else { "" }),
         ];
         [&start[..], &size, &rest].concat()
     };
-    let indent = plain(if pick.at.is_some() { "    " } else { "  " });
+    let indent = plain(if pick.at.is_some() { "   " } else { "  " });
     let titles = [dim("Size"), dim("Was at").left(widest)];
     let mut lines = vec![row([plain("  "), indent], titles, "", "Moved")];
     for (i, (item, path)) in all.iter().zip(paths).enumerate() {
         let state = states.map(|states| &states[i]);
         let mark = match (pick.at, state) {
             (None, _) => plain("  "),
-            (_, Some(state)) => state.sign().left(4),
-            _ if pick.is_on[i] => State::Waiting.sign().left(4),
-            _ => State::NotChosen.sign().left(4),
+            (_, Some(state)) => state.sign(),
+            _ if pick.is_on[i] => State::Waiting.sign(),
+            _ => State::NotChosen.sign(),
         };
         let start = [pick.here(i), mark];
         let [size, text] = what(item, path, state, screen.inner().saturating_sub(16));
@@ -442,7 +449,7 @@ fn listed(
     let mut lines = screen.lay_out(&[rows.collect()]);
     lines.push(Vec::new());
     lines.extend(below);
-    screen.scroll(lines, 1..1 + items.len(), items.len(), view)
+    screen.scroll(lines, 1..1 + items.len(), items.len(), 18, view)
 }
 
 /// What is on the screen meanwhile, with a line about how far it is.
@@ -471,7 +478,7 @@ impl<'w> Work<'w> {
         Self {
             is_delete,
             items,
-            moves: Moves::new(states.collect(), rows.collect()),
+            moves: Moves::new(states.collect(), rows.map(|row| vec![row]).collect()),
         }
     }
 
@@ -491,11 +498,10 @@ impl<'w> Work<'w> {
             let progress = self.moves.progress(sign, name, "", screen);
             picture(progress, screen)
         };
-        let mut rows = self.moves.rows();
+        let mut number = 0;
         let mut on_item = |action: &Action| {
-            if let Some(row) = rows.next() {
-                self.moves.set(row, action);
-            }
+            self.moves.set(number, &action.result);
+            number += 1;
         };
         screen.during(&engine.stop, &picture, || {
             let results = match self.is_delete {

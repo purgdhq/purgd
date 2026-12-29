@@ -269,7 +269,7 @@ fn what_is_restored_is_in_the_list_again() {
     let fixture = many_kinds();
     let (engine, home) = (engine(&fixture), home(&fixture));
     let clean = |found: &Found| {
-        let choice = found.report().choose(&[], &[], false);
+        let choice = found.report().choose(&[], false);
         let plan = found.plan(&choice.items.into_iter().collect(), &HashSet::new());
         engine.clean(&plan, &mut |_| {}).unwrap();
     };
@@ -365,7 +365,7 @@ fn what_is_in_use_is_in_no_sum() {
         (report.safe.items, report.safe.bytes),
         (before.items - 1, before.bytes - freed)
     );
-    assert!(!report.choose(&[], &[], true).items.contains(&pip));
+    assert!(!report.choose(&[], true).items.contains(&pip));
 }
 
 fn with_media() -> Fixture {
@@ -474,11 +474,19 @@ fn a_tick_is_only_enough_for_build_output() {
     );
     let review = HashSet::from([target, others[0], others[1]]);
     for is_asked in [true, false] {
-        let choice = report.choose(&[], &[], is_asked);
-        assert!(choice.ticked.is_disjoint(&review) && choice.confirmed.is_disjoint(&review));
+        let choice = report.choose(&[], is_asked);
+        assert!(choice.ticked.is_disjoint(&review));
     }
-    let confirmed = report.confirmed_by_tick(&review);
+    let confirmed = report.confirmed_by_tick(&review, &HashSet::new());
     assert_eq!(confirmed, [target].into());
+    // One that is open on the screen, but only if it is ticked too.
+    let opened = HashSet::from([others[0]]);
+    assert_eq!(
+        report.confirmed_by_tick(&review, &opened),
+        [target, others[0]].into()
+    );
+    let ticked = HashSet::from([target]);
+    assert_eq!(report.confirmed_by_tick(&ticked, &opened), ticked);
     let plan = found.plan(&review, &confirmed);
     let ready: Vec<_> = plan.ready().map(|item| &item.path).collect();
     assert_eq!(ready, [&home.join("dev/app/target")]);

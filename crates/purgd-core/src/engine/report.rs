@@ -288,10 +288,16 @@ impl Found<'_> {
 }
 
 impl Report<'_> {
-    pub fn find(&self, text: &str, home: &Path) -> Result<usize> {
+    /// The item that this text means. `None` if there is none here.
+    pub fn look_up(&self, text: &str, home: &Path) -> Result<Option<usize>> {
         let items = self.items.iter();
         let items = items.map(|item| (&*item.id, &*item.finding.path));
-        if let Some(item) = find(text, home, &items.collect::<Vec<_>>())? {
+        find(text, home, &items.collect::<Vec<_>>())
+    }
+
+    /// Fails with a reason if there is none.
+    pub fn find(&self, text: &str, home: &Path) -> Result<usize> {
+        if let Some(item) = self.look_up(text, home)? {
             return Ok(item);
         }
         let in_use: Vec<_> = self.downloads_in_use.iter().collect();
@@ -314,13 +320,20 @@ impl Report<'_> {
         Err(Failure::with_command(
             format!("purgd does not recognise {text}."),
             "See what it knows.",
-            "purgd scan --all",
+            "purgd scan",
         ))
     }
 
     /// The shortest text that finds an item.
     pub fn short(&self, item: usize, home: &Path) -> String {
         let Item { id, finding, .. } = &self.items[item];
+        if finding.source == Source::Download {
+            // All downloads of a kind have the same words, and they say nothing about this one.
+            return match finding.path.strip_prefix(home) {
+                Ok(inside) => format!("~/{}", inside.display()),
+                Err(_) => finding.path.display().to_string(),
+            };
+        }
         let project = finding.path.parent().and_then(Path::file_name);
         let project = project.unwrap_or_default().to_string_lossy();
         let word = id.split(['-', ':']).next().unwrap_or_default();

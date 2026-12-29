@@ -1,56 +1,97 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use purgd_core::catalog::{Clean, Verdict};
-use purgd_core::engine::{Details, Engine, Failure, Found, Group, Item, quote};
+use purgd_core::engine::{Details, Engine, Failure, Group, Item, Report, quote};
 use serde_json::json;
 
 use crate::Outcome;
-use crate::scan::{listed, scan_in_steps};
+use crate::clean::from_scan;
+use crate::hidden;
+use crate::scan::{One, SMALL, find_one, in_progress, last_scan, progress};
 use crate::screen::{
-    FEW, Line, Screen, Span, Style, bold, dim, green, label, look_first, next, plain, yellow,
+    FEW, Line, Screen, Span, bold, dim, green, label, look_first, next, plain, yellow,
 };
-use crate::steps::{Step, Steps, keep, progress};
 use crate::text::{ago, count, names, size};
 
-pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
-    let (found, mut steps) = scan_in_steps(engine, screen)?;
+pub fn explain(engine: &Engine, screen: &mut Screen, text: Option<&str>) -> Outcome {
+    // A folder with this name is `./hidden`.
+    let text = match text {
+        None => return stays(engine, screen),
+        Some("hidden") => return hidden::explain(engine, screen),
+        Some(text) => text,
+    };
+    let One { found, item, .. } = find_one(engine, screen, text)?;
     let report = found.report();
-    let at = report.find(text, &screen.home)?;
+    let at = match item {
+        Some(at) => at,
+        None => return Err(not_one(engine, &report, text, screen)?),
+    };
     let item = &report.items[at];
-    let bytes = item.finding.may_be_copy_of.as_ref();
-    let bytes = bytes.map(|_| item.finding.freed);
-    let details = comparing(engine, screen, &mut steps, bytes, |progress| {
+    let details = comparing(engine, screen, item, |progress| {
         found.explain(item, progress)
     })?;
-    keep(screen);
     if screen.options.json {
         screen.json(&json!(details));
         return Ok(true);
     }
-    let finding = item.finding;
-    let state = match item.group {
+    let card = screen.page(&card(&details, screen));
+    screen.print_all(card);
+    if item.group == Group::Review && screen.can_ask {
+        // Somebody saw it, so they can tick it. Without a database they look once more.
+        let _ = found.review(item);
+    }
+    let short = quote(&report.short(at, &screen.home));
+    offer(&details, &short, screen);
+    Ok(true)
+}
+
+/// Why this path isn't an item.
+fn not_one(
+    engine: &Engine,
+    report: &Report,
+    text: &str,
+    screen: &Screen,
+) -> Result<Failure, Failure> {
+    let folder = engine.path_of(text)?.filter(|path| path.is_dir());
+    let inside = report.choose(&[], true).items.len();
+    let Some(folder) = folder.filter(|_| inside > 0) else {
+        report.find(text, &screen.home)?;
+        return Ok(Failure::new(format!("{text} isn't an item."), ""));
+    };
+    let folder = screen.tidy(&folder);
+    let items = count(inside, "item");
+    let command = format!("purgd scan {}", quote(&folder));
+    Ok(Failure::with_command(
+        format!("{folder} is a folder with {items} in it."),
+        "See what is in there.",
+        command,
+    ))
+}
+
+/// All about one item, here and in a list.
+pub fn card(details: &Details, screen: &Screen) -> Vec<Vec<Line>> {
+    let Item { group, finding, .. } = details.item;
+    let state = match group {
         Group::Safe => green("●  Safe"),
         Group::Review => yellow("●  Needs a look"),
         Group::Kept => dim("●  Kept"),
         Group::System => dim("●  System"),
     };
+    // Every byte of a copy was compared.
     let head = head(finding.exact_name(), state, finding.freed, screen);
-    let inside = match item.group == Group::Review || screen.options.verbose {
-        true => inside(&details, screen),
+    let inside = match *group == Group::Review || screen.options.verbose {
+        true => inside(details, screen),
         false => Vec::new(),
     };
-    let about = about(&details, screen);
-    screen.show(&[vec![head], about, shared(&details, screen), inside]);
-
-    let short = quote(&report.short(at, &screen.home));
-    offer(&found, item, &short, screen)?;
-    Ok(true)
+    let about = about(details, screen);
+    vec![vec![head], about, shared(details, screen), inside]
 }
 
 /// What can be done with it.
-fn offer(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(), Failure> {
-    let finding = item.finding;
-    match (item.group, finding.clean, &finding.entry.tool_command) {
+fn offer(details: &Details, short: &str, screen: &mut Screen) {
+    let Item { group, finding, .. } = details.item;
+    let clean = format!("purgd clean {short}");
+    match (group, finding.clean, &finding.entry.tool_command) {
         (_, Some(Clean::Tool), Some(command)) => {
             // No Trash and no way back, unlike what purgd does.
             let title = "Want it gone? Run it yourself.";
@@ -60,27 +101,131 @@ fn offer(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result
             };
             screen.advise(title, command);
         }
-        (Group::Safe, Some(_), _) => {
-            screen.advise(next("Want it gone?"), &format!("purgd clean {short}"));
-        }
-        (Group::Review, Some(Clean::Trash), _) if item.reviewed => {
-            let text = "It's in your next clean already, unticked until you tick it.";
-            screen.end([plain(text)]);
-        }
-        (Group::Review, Some(Clean::Trash), _) => ask(found, item, short, screen)?,
         (Group::Review, Some(Clean::NeverWhole), _) => {
             let title = "Never cleaned whole. Want to offer old files?";
             screen.advise(look_first(title), "purgd rules");
         }
-        _ => screen.end([plain("purgd leaves this alone.")]),
+        // It says already what to do first.
+        (Group::Safe | Group::Review, Some(_), _) if details.in_use.is_some() => {}
+        (Group::Safe, Some(_), _) => screen.advise_free(next, finding.freed, &clean),
+        (Group::Review, Some(_), _) => screen.advise_free(look_first, finding.freed, &clean),
+        _ => screen.end([plain("   purgd leaves this alone.")]),
     }
-    Ok(())
+}
+
+/// What a clean leaves out, and why.
+fn stays(engine: &Engine, screen: &mut Screen) -> Outcome {
+    let found = last_scan(engine, screen, None, false)?;
+    let report = found.report();
+    let in_use = report.in_use();
+    let system_items = report.in_group(Group::System);
+    if screen.options.json {
+        let items = |all: &[usize]| all.iter().map(|i| &report.items[*i]).collect::<Vec<_>>();
+        screen.json(&json!({
+            "in_use": items(&in_use),
+            "system": items(&system_items),
+            "hidden": report.hidden,
+            "unchecked": report.unchecked,
+        }));
+        return Ok(true);
+    }
+    let mut head = vec![label("What stays, and why"), plain("  ")];
+    head.extend(from_scan(engine, &found));
+    let mut used = Vec::new();
+    for i in in_use {
+        let finding = report.items[i].finding;
+        let programs: Vec<_> = finding.in_use.iter().cloned().collect();
+        let programs = match programs.len() {
+            many if many > FEW => count(many, "program"),
+            _ => programs.join(", "),
+        };
+        used.extend(stays_row(
+            size(finding.freed),
+            &finding.entry.name,
+            programs,
+            screen,
+        ));
+    }
+    if !used.is_empty() {
+        used.insert(0, section("In use", "Close the program, then clean again."));
+    }
+    let hidden = hidden::part(&report, screen);
+    let is_nothing = used.is_empty() && system_items.is_empty() && hidden.is_empty();
+    let has_hidden = !hidden.is_empty();
+    let parts = [
+        vec![head],
+        used,
+        system(&report, screen),
+        hidden,
+        unchecked(&report, screen),
+    ];
+    let lines = screen.page(&parts);
+    screen.print_all(lines);
+    if is_nothing {
+        screen.end([plain("   Nothing stays that a clean could take.")]);
+    } else if has_hidden {
+        let title = plain("See more of the hidden space with");
+        screen.advise_with(next, &[title], "purgd explain hidden");
+    }
+    Ok(true)
+}
+
+pub fn section(name: &str, about: &str) -> Line {
+    vec![bold(name), dim(format!("  {about}"))]
+}
+
+pub fn stays_row(bytes: String, name: &str, note: String, screen: &Screen) -> Vec<Line> {
+    let line = vec![
+        plain(bytes).right(9),
+        plain("  "),
+        plain(name).tab(screen.name(11)),
+    ];
+    screen.beside(line, 11, dim(note))
+}
+
+/// What purgd can't clean itself, each with the command that can.
+pub fn system(report: &Report, screen: &Screen) -> Vec<Line> {
+    let items = report.in_group(Group::System);
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let rows = items.iter().flat_map(|i| {
+        let finding = report.items[*i].finding;
+        let (entry, mut name) = (&finding.entry, finding.entry.name.clone());
+        if entry.tool_command.is_some() && finding.verdict == Verdict::Review {
+            name += ", needs a look";
+        }
+        let command = entry.tool_command.clone();
+        let note = command.unwrap_or_else(|| screen.short(&finding.path));
+        stays_row(size(finding.freed), &name, note, screen)
+    });
+    let about = section("System", "purgd shows the command, you run it.");
+    [about].into_iter().chain(rows).collect()
+}
+
+/// Safety rule 4: programs that can have files open without purgd knowing.
+pub fn unchecked(report: &Report, screen: &Screen) -> Vec<Line> {
+    if report.unchecked.is_empty() {
+        return Vec::new();
+    }
+    let mut programs: Vec<_> = report.unchecked.iter().cloned().collect();
+    // Everyone has it, and knows its name.
+    programs.sort_by_key(|name| name != "systemd");
+    let most = if screen.options.verbose {
+        programs.len()
+    } else {
+        1
+    };
+    let them = if programs.len() == 1 { "it" } else { "them" };
+    let programs = names(&programs, most, " and ");
+    let text = format!("Linux keeps {programs} private, so purgd can't check {them}.");
+    vec![vec![dim(text)]]
 }
 
 fn about(details: &Details, screen: &Screen) -> Vec<Line> {
     let Item { group, finding, .. } = details.item;
     let entry = &finding.entry;
-    let mut about = vec![fact("Where", screen.tidy(&finding.path))];
+    let mut about = Vec::new();
     // A user's rule doesn't have to say this.
     if !entry.what.is_empty() {
         about.push(fact("What it is", sentence(&entry.what)));
@@ -95,76 +240,41 @@ fn about(details: &Details, screen: &Screen) -> Vec<Line> {
         about.push(fact("Why ask", sentence(why)));
     }
     if !entry.if_removed.is_empty() {
-        about.push(fact("If removed", sentence(&entry.if_removed)));
+        about.push(fact("If it goes", sentence(&entry.if_removed)));
     }
-    let back = match entry.comes_back {
-        true => "Yes, as you use it.",
-        false => "No.",
-    };
-    about.push(fact("Comes back", back.to_owned()));
-    if let (Group::Safe, Some(condition)) = (*group, &entry.condition) {
+    about.push(fact("Where", screen.tidy(&finding.path)));
+    about.push(fact("Last changed", ago(finding.newest)));
+    if let Some(programs) = &details.in_use {
+        about.push(vec![
+            dim("Right now").left(FACT),
+            yellow(format!("!  {programs}")),
+        ]);
+    } else if let (Group::Safe, Some(condition)) = (group, &entry.condition) {
         let condition = condition.strip_prefix("Only when ").unwrap_or(condition);
         about.push(fact("Only when", sentence(condition)));
-        let state = match &details.in_use {
-            Some(programs) => yellow(format!("!  {programs}")),
-            None => green("✓  Not in use now"),
-        };
-        about.push(vec![dim("").left(17), state]);
     }
-    about.push(fact("Last changed", ago(finding.newest)));
     about
 }
 
-/// Without `bytes` there is nothing to compare, and no step.
+/// Only takes time for a possible copy.
 pub fn comparing<T: Send>(
     engine: &Engine,
     screen: &mut Screen,
-    steps: &mut Steps,
-    bytes: Option<u64>,
+    item: &Item,
     work: impl FnOnce(&dyn Fn(u64)) -> Result<T, Failure> + Send,
 ) -> Result<T, Failure> {
-    let Some(all) = bytes else {
+    if item.finding.may_be_copy_of.is_none() {
         return work(&|_| {});
+    }
+    let (all, compared) = (item.finding.freed, AtomicU64::new(0));
+    let picture = |sign: Span, screen: &Screen| {
+        let bytes = compared.load(Ordering::Relaxed).min(all);
+        let progress = progress(bytes * 100 / all.max(1), bytes, all);
+        in_progress(sign, "Comparing every byte", &progress, screen)
     };
-    let (compared, is_done) = (AtomicU64::new(0), AtomicBool::new(false));
-    let now = || match is_done.load(Ordering::Relaxed) {
-        true => vec![Step::done(
-            "Compared every byte",
-            vec![vec![dim(size(all))]],
-        )],
-        false => {
-            let bytes = compared.load(Ordering::Relaxed).min(all);
-            let progress = progress(bytes * 100 / all.max(1), bytes, all, None);
-            vec![Step::now("Comparing every byte", progress)]
-        }
-    };
-    steps.run(engine, screen, &now, || {
-        let result = work(&|bytes| compared.store(bytes, Ordering::Relaxed))?;
-        is_done.store(true, Ordering::Relaxed);
-        Ok(result)
+    screen.during(&engine.stop, &picture, || {
+        work(&|bytes| compared.store(bytes, Ordering::Relaxed))
     })
-}
-
-fn ask(found: &Found, item: &Item, short: &str, screen: &mut Screen) -> Result<(), Failure> {
-    if !screen.can_ask {
-        let clean = format!("purgd clean --review {short}");
-        screen.advise(look_first("Want it gone?"), &clean);
-        return Ok(());
-    }
-    let question = [plain("Add it to your next clean?")];
-    let buttons = [
-        (Style::Caution, "Yes, I've looked"),
-        (Style::Button, "Keep it"),
-    ];
-    let answer = screen.choose(&question, &buttons);
-    screen.print([]);
-    if answer != Some(0) {
-        screen.print([dim("Kept. Nothing changes.")]);
-        return Ok(());
-    }
-    found.review(item)?;
-    screen.done("Added to your next clean.");
-    Ok(())
 }
 
 fn shared(details: &Details, screen: &Screen) -> Vec<Line> {
@@ -178,7 +288,7 @@ fn shared(details: &Details, screen: &Screen) -> Vec<Line> {
     let (all, freed) = (size(finding.shared), size(finding.freed));
     let text = format!("{all} here is also used by {others}.");
     let rest = format!("It stays when you clean this, so it isn't counted in {freed}.");
-    vec![fact("Shared", text), vec![dim("").left(17), dim(rest)]]
+    vec![fact("Shared", text), more(rest)]
 }
 
 fn inside(details: &Details, screen: &Screen) -> Vec<Line> {
@@ -195,7 +305,13 @@ fn inside(details: &Details, screen: &Screen) -> Vec<Line> {
     // Largest first, so what is left out is at the end.
     let all = screen.options.verbose;
     let more = if all { "" } else { ". To list them: -v" };
-    let shown = listed(inside.iter().map(|inner| inner.bytes), all);
+    let shown = match all {
+        true => inside
+            .iter()
+            .take_while(|inner| inner.bytes >= SMALL)
+            .count(),
+        false => inside.len().min(3),
+    };
     let (shown, left) = inside.split_at(shown);
     for inner in shown {
         let (bytes, name) = (plain(size(inner.bytes)), plain(&inner.name));
@@ -216,8 +332,16 @@ pub fn head(name: &str, state: Span, bytes: u64, screen: &Screen) -> Line {
     vec![name, plain("  "), state, bytes.right(space)]
 }
 
+/// How wide the names of facts are.
+const FACT: usize = 15;
+
 pub fn fact(name: &str, text: String) -> Line {
-    vec![plain("  "), dim(name).left(15), plain(text)]
+    vec![dim(name).left(FACT), plain(text)]
+}
+
+/// Below a fact.
+pub fn more(text: String) -> Line {
+    vec![dim("").left(FACT), dim(text)]
 }
 
 /// Texts in the catalog have no full stop at the end.

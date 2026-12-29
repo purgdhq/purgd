@@ -1,7 +1,7 @@
 //! What the user means with a text.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::{Failure, Result};
 
@@ -9,7 +9,13 @@ use super::{Failure, Result};
 /// that it is in.
 pub fn find(text: &str, home: &Path, items: &[(&str, &Path)]) -> Result<Option<usize>> {
     let full = full_path(text, home)?;
-    let is_in = |path: &Path| path.iter().any(|name| name == text);
+    // Not `/`, which every path starts with.
+    let is_in = |path: &Path| {
+        path.components().any(|part| match part {
+            Component::Normal(name) => name == text,
+            _ => false,
+        })
+    };
     type Test<'t> = &'t dyn Fn(&str, &Path) -> bool;
     let tests: [Test; 5] = [
         &|_, path| path == full,

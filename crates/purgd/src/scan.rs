@@ -1,48 +1,41 @@
-use std::iter;
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use purgd_core::catalog::Verdict;
-use purgd_core::engine::{Engine, Failure, Found, Group, Progress, Report, Sum};
+use purgd_core::engine::{Engine, Failure, Found, Progress, Report, quote};
 use serde_json::json;
 
 use crate::Outcome;
-use crate::hidden;
+use crate::explain::system;
+use crate::list::{End, List};
 use crate::screen::{
-    Line, Screen, Span, alarm, bar, bold, dim, green, label, look_first, next, plain, yellow,
+    Line, Screen, Span, alarm, bar, bold, dim, green, look_first, next, plain, yellow,
 };
-use crate::steps::{Step, Steps, keep, progress};
 use crate::text::{count, size};
 
-/// Items below this are only counted.
+/// Items below this are not worth a line of their own.
 pub const SMALL: u64 = 1_000_000;
 
 #[derive(Clone, Copy, Default)]
 struct State {
-    programs: Option<usize>,
     bytes: u64,
     files: u64,
     /// The bytes and the seconds it took.
     scanned: Option<(u64, f64)>,
-    /// How many items were found.
-    explained: Option<usize>,
+    is_done: bool,
 }
 
-pub fn scan_in_steps<'e>(
+/// Looks at everything, or at one folder, and keeps where the items are for the next time.
+pub fn scan_now<'e>(
     engine: &'e Engine,
     screen: &mut Screen,
-) -> Result<(Found<'e>, Steps), Failure> {
-    let (disk, used) = engine.used();
-    let home = engine.home.path.display();
-    let place = [
-        format!("{home}, {disk}, {} used", size(used)),
-        format!("{} used", size(used)),
-    ];
+    folder: Option<&Path>,
+) -> Result<Found<'e>, Failure> {
     let state = Mutex::new(State::default());
     let progress = |progress| {
         let mut state = state.lock().unwrap();
         match progress {
-            Progress::Programs(count) => state.programs = Some(count),
+            Progress::Programs(_) => {}
             Progress::Scanning { bytes, files } => {
                 // Reports can overtake each other.
                 state.bytes = bytes.max(state.bytes);
@@ -51,19 +44,93 @@ pub fn scan_in_steps<'e>(
             Progress::Explaining { bytes, seconds } => state.scanned = Some((bytes, seconds)),
         }
     };
-    let mut steps = Steps::default();
-    let now = || {
-        let found = Step::done("Found your home folder", details(place.clone()));
-        let others = scanning(*state.lock().unwrap(), used);
-        iter::once(found).chain(others).collect()
-    };
-    let found = steps.run(engine, screen, &now, || {
-        let found = engine.scan(&progress)?;
-        state.lock().unwrap().explained = Some(found.explained());
-        Ok(found)
+    let used = folder.is_none().then(|| engine.used().1);
+    let picture = |sign, screen: &Screen| scanning(*state.lock().unwrap(), used, sign, screen);
+    let found = screen.during(&engine.stop, &picture, || {
+        let found = match folder {
+            Some(folder) => engine.scan_folder(folder, &progress),
+            None => engine.scan(&progress),
+        }?;
+        state.lock().unwrap().is_done = true;
+        Ok::<_, Failure>(found)
     })?;
     end_if_stopped(engine)?;
-    Ok((found, steps))
+    if let Err(error) = found.save(&found.report()) {
+        let text = format!("This scan wasn't saved. {} {}", error.error, error.next);
+        screen.warn_aside(&text);
+    }
+    Ok(found)
+}
+
+/// Looks again at the places from the last scan. Scans if there is none that covers this, or if the
+/// user wants a new one.
+pub fn last_scan<'e>(
+    engine: &'e Engine,
+    screen: &mut Screen,
+    folder: Option<&Path>,
+    is_new: bool,
+) -> Result<Found<'e>, Failure> {
+    if !is_new {
+        // Without its own database purgd can still scan.
+        let saved = screen.working(&engine.stop, "Checking your last scan", || {
+            Ok::<_, Failure>(engine.saved(folder).ok().flatten())
+        })?;
+        end_if_stopped(engine)?;
+        if let Some(found) = saved {
+            return Ok(found);
+        }
+    }
+    scan_now(engine, screen, folder)
+}
+
+pub struct One<'e> {
+    pub found: Found<'e>,
+    /// `None` if there is no item at this path.
+    pub item: Option<usize>,
+    /// If not, its place was known.
+    pub is_scanned: bool,
+}
+
+/// The item that a text means, with as little work as possible: only its place if that is known,
+/// or the last scan, or a new one.
+pub fn find_one<'e>(
+    engine: &'e Engine,
+    screen: &mut Screen,
+    text: &str,
+) -> Result<One<'e>, Failure> {
+    let home = screen.home.clone();
+    let known = screen.working(&engine.stop, "Checking it", || engine.known(text))?;
+    end_if_stopped(engine)?;
+    if let Some(found) = known {
+        let item = found.report().look_up(text, &home)?;
+        let is_scanned = false;
+        return Ok(One {
+            found,
+            item,
+            is_scanned,
+        });
+    }
+    let found = last_scan(engine, screen, None, false)?;
+    let item = found.report().look_up(text, &home)?;
+    let is_scanned = true;
+    if item.is_some() {
+        return Ok(One {
+            found,
+            item,
+            is_scanned,
+        });
+    }
+    // It can be new since then, or something that has to stay, which isn't saved.
+    let found = match found.saved {
+        Some(_) => scan_now(engine, screen, None)?,
+        None => found,
+    };
+    let item = Some(found.report().find(text, &home)?);
+    Ok(One {
+        found,
+        item,
+        is_scanned,
+    })
 }
 
 /// Fails if the user pressed Ctrl+C.
@@ -74,236 +141,188 @@ pub fn end_if_stopped(engine: &Engine) -> Result<(), Failure> {
     }
 }
 
-fn details<const N: usize>(texts: [String; N]) -> Vec<Line> {
-    texts.map(|text| vec![dim(text)]).into()
-}
-
-fn scanning(state: State, used: u64) -> Vec<Step> {
-    let programs = match state.programs {
-        Some(programs) => {
-            let programs = details([count(programs, "program")]);
-            Step::done("Checked running programs", programs)
-        }
-        None => Step::now("Checking running programs", Vec::new()),
-    };
-    let scan = match state.scanned {
-        Some((bytes, seconds)) => {
-            Step::done("Scanned", details([took(bytes, seconds), size(bytes)]))
-        }
-        None if state.programs.is_none() => Step::later("Scanning"),
-        None => {
+/// One line. Without `used`, nobody knows how much is still to come.
+fn scanning(state: State, used: Option<u64>, sign: Span, screen: &Screen) -> Vec<Line> {
+    if let (Some((bytes, seconds)), true) = (state.scanned, state.is_done) {
+        return vec![Vec::new(), took(&size(bytes), seconds)];
+    }
+    if state.scanned.is_some() {
+        return in_progress(sign, "Explaining what was found", &[], screen);
+    }
+    let details = match used {
+        Some(used) => {
             // The rest can't be read, or isn't in files.
             let percent = (state.bytes * 100 / used.max(1)).min(99);
-            let files = match state.files {
-                files @ 1_000_000.. => format!("{:.1}M", files as f64 / 1e6),
-                files => files.to_string(),
-            };
-            Step::now(
-                "Scanning",
-                progress(percent, state.bytes, used, Some(&files)),
-            )
+            progress(percent, state.bytes, used)
+        }
+        None => {
+            let (bytes, files) = (size(state.bytes), count(state.files as usize, "file"));
+            vec![vec![dim(format!("{bytes:>7}, {files}"))], vec![dim(bytes)]]
         }
     };
-    let explain = match state.explained {
-        Some(items) => Step::done("Explained what was found", details([count(items, "item")])),
-        None if state.scanned.is_none() => Step::later("Explaining what was found"),
-        None => Step::now("Explaining what was found", Vec::new()),
+    in_progress(sign, "Scanning", &details, screen)
+}
+
+fn took(what: &str, seconds: f64) -> Line {
+    vec![
+        green("✓  "),
+        plain(format!("Scanned {what} in {seconds:.1} s")),
+    ]
+}
+
+/// With the first of the `details` that fits.
+pub fn in_progress(sign: Span, name: &str, details: &[Line], screen: &Screen) -> Vec<Line> {
+    let start = vec![sign, plain(format!("  {name}  "))];
+    let used = start.iter().map(Span::width).sum();
+    let line = [start, screen.first_that_fits(details, used)].concat();
+    let stop = vec![dim("   Ctrl+C stops it.")];
+    vec![Vec::new(), line, Vec::new(), stop]
+}
+
+/// The same with less and less in it. Numbers keep their width, so that what is beside them stays
+/// in its place.
+pub fn progress(percent: u64, bytes: u64, all: u64) -> Vec<Line> {
+    let percent_text = plain(format!("{percent:>2}%"));
+    let sizes = dim(format!("  {:>7} of {}", size(bytes), size(all)));
+    let with_bar = |cells| {
+        let rest = [plain("  "), percent_text.clone(), sizes.clone()];
+        [&bar(percent, 100, cells)[..], &rest].concat()
     };
-    vec![programs, scan, explain]
+    vec![
+        with_bar(28),
+        with_bar(10),
+        vec![percent_text.clone(), sizes.clone()],
+        vec![percent_text.clone()],
+    ]
 }
 
-fn took(bytes: u64, seconds: f64) -> String {
-    format!("{} in {seconds:.1} s", size(bytes))
+/// `folder` is the text that the user gave.
+pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outcome {
+    let folder = match folder {
+        // A name alone is a folder too.
+        Some(text) => Some(engine.path_of(text)?.unwrap_or_else(|| text.into())),
+        None => None,
+    };
+    loop {
+        let found = scan_now(engine, screen, folder.as_deref())?;
+        let report = found.report();
+        if screen.options.json {
+            screen.json(&json!(report));
+            return Ok(true);
+        }
+        if screen.options.quiet {
+            screen.print_all(sums(&report));
+            return Ok(true);
+        }
+        let bytes = size(report.scanned_bytes);
+        let what = match folder {
+            Some(_) => format!("{}, {bytes}", screen.tidy(&found.folder)),
+            None => bytes,
+        };
+        let mut head = vec![Vec::new(), took(&what, report.seconds)];
+        let sums = sums(&report);
+        if !sums.is_empty() {
+            head.extend([vec![Vec::new()], sums].concat());
+        }
+        let choice = report.choose(&[], true);
+        let (items, ticked) = (&choice.items, &choice.ticked);
+        let mut list = List::new(&found, &report, items, ticked, folder.is_some());
+        list = list.below(head.clone());
+        let can_pick = screen.can_ask && engine.rules_error().is_none() && !items.is_empty();
+        if !can_pick {
+            screen.print_all(head);
+            print_all(&list, &report, screen);
+            advise(engine, &found, &report, screen);
+            return Ok(true);
+        }
+        match list.open(false, engine, screen)? {
+            End::ScanAgain => {}
+            End::Cleaned(is_whole) => return Ok(is_whole),
+            End::Left if screen.is_stopped => {
+                head.truncate(2);
+                screen.print_all(head);
+                return Ok(true);
+            }
+            End::Left => {
+                screen.print_all(head);
+                advise(engine, &found, &report, screen);
+                return Ok(true);
+            }
+        }
+    }
 }
 
-pub fn unchecked(report: &Report) -> Option<Line> {
-    let names: Vec<_> = report.unchecked.iter().map(String::as_str).collect();
-    let names = names.join(", ");
-    let text = format!("Couldn't look inside {names}; Linux keeps them private.");
-    (!names.is_empty()).then(|| vec![dim(format!("  {text}"))])
+/// Every item, for scripts and where nobody can press keys.
+fn print_all(list: &List, report: &Report, screen: &mut Screen) {
+    let mut lines = Vec::new();
+    if report.safe.items + report.review.items > 0 {
+        lines.push(Vec::new());
+        lines.extend(list.lines(screen));
+    }
+    lines.extend(screen.page(&[system(report, screen)]));
+    if let Some(note) = in_use_note(report) {
+        lines.extend([Vec::new(), note]);
+    }
+    if !report.not_compared.is_empty() {
+        let downloads = count(report.not_compared.len(), "download");
+        let text = format!("   Couldn't check {downloads} for copies. To list them: --json");
+        lines.extend([Vec::new(), vec![dim(text)]]);
+    }
+    if screen.options.verbose && report.unreadable > 0 {
+        let folders = count(report.unreadable, "folder");
+        let text = format!("   Couldn't read {folders}, so some sizes are too low.");
+        lines.extend([Vec::new(), vec![dim(text)]]);
+    }
+    screen.print_all(lines);
 }
 
-pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
-    let (found, _) = scan_in_steps(engine, screen)?;
-    let has_steps = keep(screen);
-    let report = found.report();
-    if let Err(error) = found.save(&report) {
-        let text = format!("This scan wasn't saved. {} {}", error.error, error.next);
-        screen.warn_aside(&text);
-    }
-    if screen.options.json {
-        screen.json(&json!(report));
-        return Ok(true);
-    }
-    let sums = sums(&report, screen);
-    if screen.options.quiet {
-        sums.into_iter().for_each(|line| screen.print(line));
-        return Ok(true);
-    }
-    if !has_steps {
-        screen.print([]);
-        let took = took(report.scanned_bytes, report.seconds);
-        screen.done(format!("Scanned {took}"));
-    }
-    let mut parts = vec![vec![vec![label("Your home folder")]], sums];
-    if !screen.is_fancy {
-        // As one block it is easier to read without the bold heading.
-        let sums = parts.pop().unwrap_or_default();
-        parts[0].extend(sums);
-    }
-    parts.extend(lists(&report, all, screen));
-    parts.extend(notes(&report, screen));
-    screen.show(&parts);
+pub fn in_use_note(report: &Report) -> Option<Line> {
+    let text = match report.in_use().len() {
+        0 => return None,
+        1 => "1 more is in use and stays.".to_owned(),
+        more => format!("{more} more are in use and stay."),
+    };
+    Some(vec![dim(format!("   {text} Why: purgd explain"))])
+}
 
+/// The end of a scan.
+fn advise(engine: &Engine, found: &Found, report: &Report, screen: &mut Screen) {
+    let clean = match found.folder.as_os_str().is_empty() {
+        true => "purgd clean".to_owned(),
+        false => format!("purgd clean {}", quote(&screen.tidy(&found.folder))),
+    };
     if engine.rules_error().is_some() {
         let title = alarm("Your rules have a mistake, so purgd can't clean.");
         screen.advise(title, "purgd rules check");
     } else if report.safe.items > 0 {
-        let title = format!("Ready to free {}?", size(report.safe.bytes));
-        screen.advise(next(title), "purgd clean");
+        screen.advise_free(next, report.safe.bytes, &clean);
     } else if report.review.items > 0 {
-        advise_look(&report, screen);
+        screen.advise_free(look_first, report.review.bytes, &clean);
     } else {
         screen.end(all_tidy());
     }
-    Ok(true)
-}
-
-/// The items of each group, and what is hidden.
-fn lists(report: &Report, all: bool, screen: &Screen) -> Vec<Vec<Line>> {
-    let groups = [Group::Safe, Group::Review, Group::System];
-    let [safe, review, system] = groups.map(|group| report.in_group(group));
-    let title = match all {
-        true => "Safe items",
-        false => "Biggest safe items",
-    };
-    let has_command = |i: &&usize| {
-        let entry = &report.items[**i].finding.entry;
-        entry.tool_command.is_some()
-    };
-    let about = match system.iter().filter(has_command).count() {
-        0 => "  purgd can't clean these itself.",
-        commands if commands == system.len() => {
-            "  purgd can't clean these itself. Run the command shown."
-        }
-        _ => "  purgd can't clean these itself. Some have a command to run.",
-    };
-    let list = |title, items| list(title, report, items, all, screen);
-    let mut parts = vec![list(vec![dim(title)], &safe)];
-    if all {
-        parts.push(list(vec![dim("Needs a look")], &review));
-    }
-    parts.push(list(vec![label("System"), dim(about)], &system));
-    parts.push(hidden::part(report, screen));
-    parts
-}
-
-/// What purgd couldn't look at.
-fn notes(report: &Report, screen: &Screen) -> Vec<Vec<Line>> {
-    let mut parts = Vec::new();
-    if !report.not_compared.is_empty() {
-        let downloads = count(report.not_compared.len(), "download");
-        let text = format!("  Couldn't check {downloads} for copies. To list them: --json");
-        parts.push(vec![vec![dim(text)]]);
-    }
-    if screen.options.verbose {
-        let folders = count(report.unreadable, "folder");
-        let text = format!("  Couldn't read {folders}, so some sizes are too low.");
-        let unread = (report.unreadable > 0).then(|| vec![dim(text)]);
-        parts.push(unchecked(report).into_iter().chain(unread).collect());
-    }
-    parts
-}
-
-/// If only items that need a look are left.
-pub fn advise_look(report: &Report, screen: &mut Screen) {
-    let Sum { bytes, items } = report.review;
-    let need = if items == 1 { "needs" } else { "need" };
-    let title = format!(
-        "{}, {}, {need} a look first.",
-        count(items, "item"),
-        size(bytes)
-    );
-    screen.advise(look_first(title), "purgd explain <item>");
 }
 
 pub fn all_tidy() -> Line {
     vec![green("✓  "), bold("All tidy.")]
 }
 
-fn sums(report: &Report, screen: &Screen) -> Vec<Line> {
-    let has_bars = screen.is_wide() && screen.is_fancy;
-    let most = report.safe.bytes.max(report.review.bytes);
-    let row = |name: Span, sum: Sum| {
-        let (style, items) = (name.0, count(sum.items, "item"));
-        let start = [plain("  "), name.left(14), bold(size(sum.bytes)).right(10)];
-        let mut line: Line = start.into_iter().chain([dim(items).right(11)]).collect();
-        if has_bars {
-            let [full, _] = bar(sum.bytes, most, 8);
-            line.extend([plain("    "), Span(style, full.1)]);
-        }
-        line
-    };
-    let amount = |bytes| dim(size(bytes)).right(10);
-    let mut kept = vec![dim("  Kept").left(16), amount(report.kept_bytes)];
-    if has_bars {
-        kept.push(dim(" ".repeat(15) + "your files, apps, private folders"));
-    }
-    let mut lines = vec![
-        row(green("Safe to clean"), report.safe),
-        row(yellow("Needs a look"), report.review),
-        kept,
+/// Only the groups with something in them.
+fn sums(report: &Report) -> Vec<Line> {
+    let groups = [
+        (green("Safe to clean"), report.safe),
+        (yellow("Needs a look"), report.review),
     ];
+    let groups = groups.into_iter().filter(|(_, sum)| sum.items > 0);
+    let lines = groups.map(|(name, sum)| {
+        let (bytes, items) = (bold(size(sum.bytes)), dim(count(sum.items, "item")));
+        vec![plain("   "), name.left(16), bytes.right(8), items.right(11)]
+    });
+    let mut lines: Vec<_> = lines.collect();
     if report.trash_bytes >= SMALL {
         let trash = size(report.trash_bytes);
-        let text = format!("  {trash} is in the Trash. To free it: purgd trash");
+        let text = format!("   {trash} is in the Trash. To free it: purgd trash");
         lines.push(vec![dim(text)]);
-    }
-    lines
-}
-
-/// All but the small ones, or three.
-pub fn listed(sizes: impl Iterator<Item = u64>, all: bool) -> usize {
-    match all {
-        true => sizes.take_while(|size| *size >= SMALL).count(),
-        false => sizes.take(3).count(),
-    }
-}
-
-fn list(title: Line, report: &Report, items: &[usize], all: bool, screen: &Screen) -> Vec<Line> {
-    if items.is_empty() {
-        return Vec::new();
-    }
-    let findings: Vec<_> = items.iter().map(|i| report.items[*i].finding).collect();
-    let shown = listed(findings.iter().map(|finding| finding.freed), all);
-    let (shown, left) = findings.split_at(shown);
-    let mut lines = vec![title];
-    for finding in shown {
-        let entry = &finding.entry;
-        let place = entry.tool_command.clone();
-        let place = place.unwrap_or_else(|| screen.short(&finding.path));
-        let size = plain(size(finding.freed)).right(8);
-        let mut name = entry.name.clone();
-        // The others that need a look have their own list.
-        if entry.tool_command.is_some() && finding.verdict == Verdict::Review {
-            name += ", needs a look";
-        }
-        let line = vec![size, plain("  "), plain(name).tab(screen.name(10))];
-        lines.extend(screen.beside(line, 10, dim(place)));
-    }
-    let more = match all {
-        true => {
-            let bytes = left.iter().map(|finding| finding.freed).sum();
-            format!(
-                "{}, {} in total",
-                count(left.len(), "small item"),
-                size(bytes)
-            )
-        }
-        false => format!("{} more. To see them all: purgd scan --all", left.len()),
-    };
-    if !left.is_empty() {
-        lines.push(vec![plain(" ".repeat(10)), dim(more)]);
     }
     lines
 }
@@ -311,45 +330,40 @@ fn list(title: Line, report: &Report, items: &[usize], all: bool, screen: &Scree
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{Demo, Output, without_codes};
+    use crate::tests::Output;
 
     /// What stays beside a name is whole, and starts in the same place for every number.
     #[test]
     fn narrow_windows_leave_out_details() {
-        let demo = Demo::new();
         let show = |state: State, columns| {
-            let output = Output::default();
-            let mut screen = Screen::new(Box::new(output.clone()), columns, true);
-            let steps = || scanning(state, 45_100_000_000);
-            let mut list = Steps::default();
-            list.run(&demo.engine, &mut screen, &steps, || Ok(()))
-                .unwrap();
-            let text = without_codes(&String::from_utf8(output.0.take()).unwrap());
-            let line = text.lines().rfind(|line| line.contains("Scann"));
-            line.unwrap()
-                .trim_end()
-                .chars()
-                .skip(30)
+            let screen = Screen::new(Box::new(Output::default()), columns, true);
+            let lines = scanning(state, Some(45_100_000_000), green("⠋"), &screen);
+            let text: String = lines[1].iter().map(|span| &*span.1).collect();
+            text.chars()
+                .skip(3)
                 .collect::<String>()
+                .trim_end()
+                .to_owned()
         };
         let mut state = State {
-            programs: Some(212),
             bytes: 19_200_000_000,
             files: 1_234_567,
             ..State::default()
         };
         let bar = |full, empty| "━".repeat(full) + &"─".repeat(empty);
         let sizes = "42%  19.2 GB of 45.1 GB";
-        assert_eq!(show(state, 40), "42%");
-        assert_eq!(show(state, 60), sizes);
-        let all = format!("{sizes},   1.2M files");
-        assert_eq!(show(state, 80), format!("{}  {all}", bar(4, 6)));
-        assert_eq!(show(state, 120), format!("{}  {all}", bar(11, 15)));
-        (state.bytes, state.files) = (800_000_000, 999_999);
-        assert_eq!(show(state, 40), " 1%");
-        assert_eq!(show(state, 60), " 1%   800 MB of 45.1 GB");
+        assert_eq!(show(state, 30), "Scanning  42%");
+        assert_eq!(show(state, 40), format!("Scanning  {sizes}"));
+        assert_eq!(show(state, 60), format!("Scanning  {}  {sizes}", bar(4, 6)));
+        assert_eq!(
+            show(state, 80),
+            format!("Scanning  {}  {sizes}", bar(12, 16))
+        );
+        state.bytes = 800_000_000;
+        assert_eq!(show(state, 40), "Scanning   1%   800 MB of 45.1 GB");
         state.scanned = Some((45_100_000_000, 12.34));
-        assert_eq!(show(state, 40), "45.1 GB");
-        assert_eq!(show(state, 60), "45.1 GB in 12.3 s");
+        assert_eq!(show(state, 40), "Explaining what was found");
+        state.is_done = true;
+        assert_eq!(show(state, 40), "Scanned 45.1 GB in 12.3 s");
     }
 }

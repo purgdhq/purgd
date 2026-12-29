@@ -11,7 +11,7 @@ use purgd_core::store::Action;
 
 use crate::Options;
 use crate::keys::{self, Drawn, Key};
-use crate::text::{printable, shorten, width_of, wrap};
+use crate::text::{printable, shorten, size, width_of, wrap};
 
 /// Wider than this, lines get hard to follow.
 const WIDEST: usize = 100;
@@ -72,11 +72,11 @@ macro_rules! styles {
 }
 
 // Labels are headings. Hints are green for a next step, yellow for what needs a look first,
-// and red for mistakes and what can't be undone. The last three are for the button that Enter
-// presses, in the colour of what it does.
+// and red for mistakes and what can't be undone. The last two are for the button that Enter
+// presses.
 styles! {
     Plain "" plain, Bold "1" bold, Dim "2" dim, Green "32" green, Yellow "33" yellow,
-    Red "31" red, Next "1;32" next, Look "1;33" look_first, Alarm "1;31" alarm, Label "1;7" label, Button "1;7", Caution "1;7;33", Danger "1;7;31",
+    Red "31" red, Next "1;32" next, Look "1;33" look_first, Alarm "1;31" alarm, Label "1;7" label, Button "1;7", Danger "1;7;31",
 }
 
 impl Span {
@@ -340,13 +340,43 @@ impl Screen {
         self.few(&yellow("!  "), missing, "without a log entry.");
     }
 
+    /// The end of a screen where so much can be free again. `next` or `look_first` is its colour.
+    pub fn advise_free(&mut self, shade: fn(String) -> Span, bytes: u64, command: &str) {
+        let title = [plain("You can free "), shade(size(bytes)), plain(" with")];
+        self.advise_with(shade, &title, command);
+    }
+
+    /// As one sentence that ends with the command.
+    pub fn advise_with(&mut self, shade: fn(String) -> Span, title: &[Span], command: &str) {
+        if self.options.quiet {
+            return;
+        }
+        let bar = shade(if self.is_fancy { "┃ " } else { "" }.to_owned());
+        let start = [std::slice::from_ref(&bar), title].concat();
+        let used: usize = start.iter().map(Span::width).sum();
+        let is_narrow = self.is_terminal && used + 1 + width_of(command) >= self.width;
+        let lines = match is_narrow {
+            true => vec![start, vec![bar, bold(command)]],
+            false => vec![[start, vec![plain(" "), bold(command)]].concat()],
+        };
+        self.print_all([vec![Vec::new()], lines].concat());
+    }
+
     /// The first line of the first part is a heading.
     pub fn show(&mut self, parts: &[Vec<Line>]) {
         self.print_all(self.lay_out(parts));
     }
 
     pub fn lay_out(&self, parts: &[Vec<Line>]) -> Vec<Line> {
-        let start = if self.is_fancy { "  " } else { "" };
+        self.lay_out_at(if self.is_fancy { "  " } else { "" }, parts)
+    }
+
+    /// In line with a list and what is above it.
+    pub fn page(&self, parts: &[Vec<Line>]) -> Vec<Line> {
+        self.lay_out_at("   ", parts)
+    }
+
+    pub fn lay_out_at(&self, start: &str, parts: &[Vec<Line>]) -> Vec<Line> {
         let mut parts = parts.to_vec();
         let widest = column(&parts);
         let spans = parts.iter_mut().flatten().flatten();
@@ -397,7 +427,7 @@ impl Drop for Screen {
 }
 
 /// How wide `lay_out` makes the column of `Span::tab`.
-pub fn column(parts: &[Vec<Line>]) -> usize {
+fn column(parts: &[Vec<Line>]) -> usize {
     let spans = parts.iter().flatten().flatten();
     let tabs = spans.filter(|span| span.1.ends_with('\t'));
     tabs.map(Span::width).max().unwrap_or(0) + 2

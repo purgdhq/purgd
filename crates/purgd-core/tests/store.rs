@@ -175,7 +175,8 @@ fn history_names_the_largest_first() {
 /// The rows are as 0.1.1 wrote them, with both sentences in one text.
 #[test]
 fn the_log_of_an_older_purgd_is_split_once_and_loses_nothing() {
-    let home = Home::new(Fixture::new().root().join("me"));
+    let fixture = Fixture::new();
+    let home = Home::new(fixture.root().join("me"));
     let path = home.data().join("purgd/purgd.db");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let db = Connection::open(&path).unwrap();

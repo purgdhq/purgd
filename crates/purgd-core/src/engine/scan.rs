@@ -86,14 +86,19 @@ impl Engine {
     /// Looks at only what this text means, if that is clear without a scan: a path, or something
     /// that is at the same place for everyone.
     pub fn known(&self, text: &str) -> Result<Option<Found<'_>>> {
-        let is_path =
-            text.starts_with(['/', '~', '.']) || text.contains('/') && !text.contains(':');
-        let path = match is_path {
-            true => Some(self.real_path(&full_path(text, &self.home.path)?)?),
-            false => self.known_place(text),
-        };
+        let path = self.path_of(text)?.or_else(|| self.known_place(text));
         path.map(|path| self.look_at([path].into(), &|_| {}))
             .transpose()
+    }
+
+    /// `None` if this is a name. Fails with a reason if purgd doesn't look there.
+    pub fn path_of(&self, text: &str) -> Result<Option<PathBuf>> {
+        let is_path =
+            text.starts_with(['/', '~', '.']) || text.contains('/') && !text.contains(':');
+        match is_path {
+            true => Ok(Some(self.real_path(&full_path(text, &self.home.path)?)?)),
+            false => Ok(None),
+        }
     }
 
     fn known_place(&self, text: &str) -> Option<PathBuf> {
@@ -146,7 +151,7 @@ impl Engine {
     }
 
     /// Why purgd doesn't scan this path, if that is because of its drive.
-    pub fn not_scanned(&self, path: &Path) -> Option<Failure> {
+    fn not_scanned(&self, path: &Path) -> Option<Failure> {
         let mount = mount_holding(&self.mounts, path)?;
         let home = mount_holding(&self.mounts, &self.home.path);
         let is_home = home.is_some_and(|home| home.id == mount.id);

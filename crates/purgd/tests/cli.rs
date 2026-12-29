@@ -52,10 +52,10 @@ fn failures_have_an_exit_code() {
     let output = purgd(&home, &["trash", "restore", "--json"], None);
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(json["error"].as_str().unwrap().contains("<ITEMS>"));
-    let output = purgd(&home, &["scan", "/"], None);
+    let output = purgd(&home, &["scan", "/nothing-is-here"], None);
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(
-        !output.status.success() && text.ends_with("  purgd explain /\n"),
+        !output.status.success() && text.contains("Can't look at /nothing-is-here"),
         "{text}"
     );
     assert!(purgd(&home, &["--help"], None).status.success());
@@ -76,7 +76,8 @@ fn output_that_cannot_be_written_is_a_failure() {
 
 #[test]
 fn errors_that_cannot_be_written_change_nothing() {
-    let mut command = command(&Fixture::new(), &["trash", "restore", "nothing"]);
+    let home = Fixture::new();
+    let mut command = command(&home, &["trash", "restore", "nothing"]);
     let full = File::options().write(true).open("/dev/full").unwrap();
     assert_eq!(command.stderr(full).status().unwrap().code(), Some(1));
 }

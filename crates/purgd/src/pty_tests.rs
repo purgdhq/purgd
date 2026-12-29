@@ -26,8 +26,9 @@ use rustix::termios::{
     LocalModes, OptionalActions, Termios, Winsize, tcgetattr, tcsetattr, tcsetwinsize,
 };
 
+use crate::keys::Key;
 use crate::screen::picture::SPINNER;
-use crate::screen::{Screen, Style, plain};
+use crate::screen::{Screen, plain};
 use crate::tests::{Demo, rules_for_filled};
 use crate::{Cli, finish, obey};
 
@@ -67,7 +68,10 @@ fn inside() {
         }
         "failure" => {
             screen.is_fancy = false;
-            screen.choose(&[plain("Go on?")], &[(Style::Button, "Yes")]);
+            let picture = |_: &(), _: &Screen| vec![vec![plain("Yes")]];
+            screen.ask(&mut (), &picture, &|_, key| {
+                (key == Key::Enter).then_some(())
+            });
             leave(Err(Failure::new("It failed.", "")), screen)
         }
         "gap" => {
@@ -523,14 +527,20 @@ fn full_demo() -> Demo {
 
 #[test]
 fn every_question_goes_away_and_leaves_the_terminal_as_it_was() {
-    // What shows that it is ready, and what stays after a no.
+    // What shows that it is ready, the keys that leave it, and what stays then.
     let questions = [
-        ("clean", "to the Trash?", "Nothing was moved."),
-        ("explain old-app", "Keep it", "Kept. Nothing changes."),
-        ("trash", "q leave", ""),
-        ("trash delete", "Keep them", "Nothing was deleted."),
+        ("scan", "q leaves", &["q", ESCAPE][..], "purgd clean"),
+        ("clean", "to the Trash?", &["q"], "Nothing was moved."),
+        ("trash", "q leave", &[ESCAPE, "q", "n"], ""),
+        (
+            "trash delete",
+            "Keep them",
+            &[ESCAPE, "q", "n"],
+            "Nothing was deleted.",
+        ),
     ];
-    let check = |demo: &Demo, (words, ready, no): (&str, &str, &str), (columns, rows)| {
+    let check = |demo: &Demo, (words, ready, keys, no): (&str, &str, &[&str], &str), size| {
+        let (columns, rows) = size;
         let what = format!("{words} at {columns}");
         let start = || {
             let mut session = Session::purgd(demo, words, columns, rows);
@@ -539,16 +549,22 @@ fn every_question_goes_away_and_leaves_the_terminal_as_it_was() {
             assert!(!modes.contains(LocalModes::ECHO) && !session.terminal.has_cursor);
             session
         };
-        let is_explain = words.starts_with("explain");
-        for (key, code) in [(ESCAPE, 0), ("q", 0), ("n", 0), (CTRL_C, 130)] {
+        let is_scan = words == "scan";
+        for (key, code) in keys.iter().map(|key| (*key, 0)).chain([(CTRL_C, 130)]) {
             let mut session = start();
             session.press(key);
-            let (status, mut left) = session.end();
+            let (status, left) = session.end();
             assert_eq!(status.code(), Some(code), "{what}, {key:?}");
-            if is_explain {
-                // The details stay.
-                assert!(left.concat().contains("Where"), "{what}: {left:#?}");
-                left.drain(..left.len() - 1);
+            if is_scan {
+                assert!(left[0].starts_with("✓  Scanned "), "{what}: {left:#?}");
+                let is_hint = left.last().unwrap().ends_with(no);
+                assert_eq!(
+                    (is_hint, left.len() == 1),
+                    (code == 0, code != 0),
+                    "{left:#?}"
+                );
+                assert!(!left.concat().contains(ready), "{what}: {left:#?}");
+                continue;
             }
             assert_eq!(left.join("\n"), no, "{what}, {key:?}");
         }
@@ -558,8 +574,7 @@ fn every_question_goes_away_and_leaves_the_terminal_as_it_was() {
             let (status, left) = session.end();
             assert_eq!(status.signal(), Some(signal.as_raw()), "{what}");
             let left = left.join("\n");
-            assert!(!left.contains(ready), "{what}, {signal:?}: {left}");
-            assert!(is_explain || left.is_empty(), "{what}, {signal:?}: {left}");
+            assert!(left.is_empty(), "{what}, {signal:?}: {left}");
         }
     };
     let demo = &full_demo();
@@ -592,7 +607,7 @@ fn what_was_typed_before_the_question_is_no_answer() {
         drop(rules);
         if code == 0 {
             session.wait_for("to the Trash?");
-            session.press("n");
+            session.press("q");
         }
         let (status, left) = session.end();
         assert_eq!(status.code(), Some(code), "{left:#?}");
@@ -616,11 +631,15 @@ fn never_empty(terminal: &Terminal) {
 #[test]
 fn a_picture_is_replaced_and_never_wiped() {
     let demo = full_demo();
-    for (words, ready) in [("clean", "to the Trash?"), ("trash delete", "Keep them")] {
+    for (words, ready) in [
+        ("scan", "q leaves"),
+        ("clean", "to the Trash?"),
+        ("trash delete", "Keep them"),
+    ] {
         let mut session = Session::purgd(&demo, words, 80, 24);
         session.wait_for(ready);
         never_empty(&session.terminal);
-        session.press(ESCAPE);
+        session.press("q");
         session.end();
     }
     let mut session = Session::purgd(&demo, "trash", 80, 24);
@@ -679,7 +698,7 @@ fn a_kept_picture_stays() {
             let text = session.terminal.text();
             let (_, shown) = text.split_once(START).unwrap();
             let lines: Vec<_> = shown.trim().lines().collect();
-            assert!(lines.len() == 2 && lines[0] == kept, "{text}");
+            assert!(lines.len() == 3 && lines[0] == kept, "{text}");
         }
         session
     };
@@ -733,15 +752,6 @@ fn a_picture_without_keys_is_replaced_by_one_with_keys() {
     assert!(session.end().1.is_empty());
 }
 
-/// The first words of the steps, in their places.
-const STEPS: [&str; 5] = [
-    "",
-    "✓  Found your home folder",
-    "✓  Checked running programs",
-    "✓  Scanned",
-    "✓  Explained what was found",
-];
-
 /// With two equal files, large enough to be compared. Comparing opens them, so another purgd would
 /// see them as in use.
 fn copy_demo() -> Demo {
@@ -753,101 +763,86 @@ fn copy_demo() -> Demo {
     Demo { fixture, ..demo }
 }
 
+/// What is above the list and the list itself never move, whatever is below or on top of it.
 #[test]
-fn the_steps_stay_above_the_result() {
-    let compared = "✓  Compared every byte";
-    let commands = [
-        ("scan", None, "Your home folder"),
-        ("explain hidden", None, "Hidden space"),
-        ("explain documents", None, "Documents"),
-        ("explain ~/Downloads/v.mp4", Some(compared), "Exact copy"),
-    ];
-    let check = |columns| {
-        let demo = copy_demo();
-        for (words, more, result) in commands {
-            let mut session = Session::purgd(&demo, words, columns, 24);
-            if more.is_some() {
-                session.wait_for("Keep it");
-                session.press(ESCAPE);
+fn a_list_stays_where_it_is_while_its_keys_change() {
+    let check = |words: &str, columns: u16, rows: u16| {
+        let demo = long_demo();
+        let mut session = Session::purgd(&demo, words, columns, rows);
+        let is_clean = words == "clean";
+        session.wait_for(if is_clean {
+            "to the Trash?"
+        } else {
+            "Enter explains"
+        });
+        let list = |terminal: &Terminal| {
+            let lines = shown(terminal).into_iter().enumerate();
+            let rows = lines.filter(|(_, line)| line.contains(" MB  ") || line.contains(" kB  "));
+            let place =
+                |(i, line): (usize, String)| (i, line.chars().skip(6).take(18).collect::<String>());
+            rows.map(place).collect::<Vec<_>>()
+        };
+        let first = list(&session.terminal);
+        assert!(first.len() > 2, "{first:?}");
+        let (list_keys, question) = ("Enter explains", "Enter confirms");
+        let start = if is_clean { ESCAPE } else { "x" };
+        for (key, ready) in [
+            (start, list_keys),
+            ("c", question),
+            (ESCAPE, list_keys),
+            ("\r", "Esc goes back, q"),
+            (ESCAPE, "Enter explains"),
+            (" ", "Enter explains"),
+            (" ", "Enter explains"),
+            ("c", question),
+        ] {
+            session.press(key);
+            session.wait_for(ready);
+            session.read_all();
+            if ready != "Esc goes back, q" {
+                let now = list(&session.terminal);
+                assert_eq!(now, first, "{words} at {columns}x{rows}, {key:?}");
             }
-            let status = session.finish();
-            let text = session.terminal.text();
-            let what = format!("{words} at {columns}: {text}");
-            assert!(status.success(), "{what}");
-            let (_, left) = text.split_once(START).unwrap();
-            let lines: Vec<_> = left.lines().skip(1).collect();
-            let steps: Vec<_> = STEPS.into_iter().chain(more).collect();
-            let mut pairs = lines.iter().zip(&steps);
-            assert!(pairs.all(|(line, step)| line.starts_with(step)), "{what}");
-            // Too few files for a report on the way.
-            assert!(lines[3].contains(" MB"), "{what}");
-            let below = &lines[steps.len()..];
-            assert!(below[0].is_empty(), "{what}");
-            assert!(below[1].trim_start().starts_with(result), "{what}");
-            assert_eq!(text.matches("Scanned").count(), 1, "{what}");
-            lines_never_move(&session.terminal);
         }
+        session.press("q");
+        session.end();
     };
-    // The plan replaces the whole list, with the steps of both.
-    let words = "clean --review ~/Downloads/v.mp4";
-    let demo = copy_demo();
-    let mut session = Session::purgd(&demo, words, 80, 24);
-    session.wait_for("to the Trash?");
-    let steps = STEPS
-        .into_iter()
-        .chain(["✓  Checked what is in use", compared]);
-    let steps: Vec<_> = steps.collect();
-    let is_whole = |picture: &String| {
-        let lines = picture.lines().skip_while(|line| *line != START).skip(1);
-        let lines: Vec<_> = lines.collect();
-        let mut pairs = lines.iter().zip(&steps);
-        lines.len() == steps.len() && pairs.all(|(line, step)| line.starts_with(step))
-    };
-    let pictures = &session.terminal.pictures;
-    assert!(pictures.iter().any(is_whole), "{pictures:#?}");
-    let text = session.terminal.text();
-    assert!(!text.contains(compared), "{text}");
-    session.press(ESCAPE);
-    assert_eq!(session.end().1, ["Nothing was moved."]);
     thread::scope(|scope| {
-        for columns in [40, 60, 80, 120] {
-            scope.spawn(move || check(columns));
+        for words in ["scan", "clean"] {
+            for (columns, rows) in [(100, 40), (80, 24), (45, 24), (100, 14)] {
+                scope.spawn(move || check(words, columns, rows));
+            }
         }
     });
 }
 
-/// Once there, a step keeps its line until the result.
-#[track_caller]
-fn lines_never_move(terminal: &Terminal) {
-    let mut places = [None; STEPS.len()];
-    for picture in &terminal.pictures {
-        let Some((_, shown)) = picture.split_once(START) else {
-            continue;
-        };
-        for (step, place) in STEPS.iter().zip(&mut places).skip(1) {
-            let now = shown.lines().position(|line| line.starts_with(step));
-            assert!(place.is_none() || *place == now, "{step}: {picture}");
-            *place = now;
-        }
-    }
-    assert!(places[1..].iter().all(Option::is_some), "{places:?}");
+#[test]
+fn a_copy_is_compared_when_it_is_opened() {
+    let demo = copy_demo();
+    let mut session = Session::purgd(&demo, "clean ~/Downloads/v.mp4", 100, 40);
+    session.wait_for("Possible copy");
+    session.press(" ");
+    session.wait_for("every byte compared");
+    never_empty(&session.terminal);
+    session.press(" ");
+    session.wait_for("c cleans 1 item, 2 MB");
+    session.press("q");
+    assert_eq!(session.end().1, ["Nothing was moved."]);
 }
 
 #[test]
-fn the_steps_go_if_only_the_result_is_wanted() {
+fn without_keys_nothing_waits() {
     let demo = full_demo();
-    let first = |words: &str, rows: u16| {
-        let (_, left) = Session::purgd(&demo, words, 80, rows).end();
+    let first = |words: &str| {
+        let (_, left) = Session::purgd(&demo, words, 80, 24).end();
         left[0].clone()
     };
-    let quiet = first("scan -q", 24);
+    let quiet = first("scan -q");
     assert!(quiet.trim_start().starts_with("Safe to clean"), "{quiet}");
-    assert_eq!(first("scan --json", 24), "{");
-    assert!(first("explain nothing-like-it", 24).starts_with("✕  "));
-    // A low window needs its lines for the result.
-    assert!(first("scan", 12).starts_with("✓  Scanned "));
-    assert!(first("scan", 23).starts_with("✓  Scanned "));
-    assert!(first("scan", 24).starts_with(STEPS[1]));
+    assert_eq!(first("scan --json"), "{");
+    assert!(first("explain nothing-like-it").starts_with("✕  "));
+    let whole = first("without keys: scan");
+    assert!(whole.starts_with("✓  Scanned "), "{whole}");
 }
 
 /// The lines after the command, of what is on the screen.
@@ -866,13 +861,10 @@ fn rows_stay_from(first: usize, rows: &[String], terminal: &Terminal) {
     for picture in &terminal.pictures[first..] {
         let (_, picture) = picture.rsplit_once(START).unwrap();
         let lines: Vec<_> = picture.lines().collect();
-        for (i, row) in rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.contains("Item"))
-        {
-            let name = |line: &str| line.chars().skip(9).collect::<String>();
-            assert!(name(lines[i]).starts_with(&name(row)[..20]), "{picture}");
+        let rows = rows.iter().enumerate();
+        for (i, row) in rows.filter(|(_, row)| row.contains("Item ")) {
+            let name = |line: &str| line.chars().skip(6).take(18).collect::<String>();
+            assert_eq!(name(lines[i]), name(row), "{picture}");
         }
     }
 }
@@ -898,8 +890,10 @@ fn after_a_yes_the_list_stays_and_says_what_happened() {
     let mut session = Session::purgd(&demo, "clean", 100, 50);
     session.wait_for("to the Trash?");
     // The first one stays.
-    session.press(" ");
-    session.wait_for("23 items");
+    session.press(ESCAPE);
+    session.wait_for("Enter explains");
+    session.press(" c");
+    session.wait_for("Move 23 items");
     replace(&demo, "f15");
     let before = shown(&session.terminal);
     let first = session.terminal.pictures.len();
@@ -917,7 +911,7 @@ fn after_a_yes_the_list_stays_and_says_what_happened() {
     );
     // Nothing comes after the result.
     assert_eq!(after.len(), question + 1, "{text}");
-    assert!(!text.contains("toggles"), "{text}");
+    assert!(!text.contains("scans again"), "{text}");
     let signs = |sign: &str| {
         after
             .iter()
@@ -925,12 +919,12 @@ fn after_a_yes_the_list_stays_and_says_what_happened() {
             .count()
     };
     let all = (
-        signs("     ✓ "),
-        signs("     ✕ "),
-        signs("    [ ]"),
-        signs("    [✓]"),
+        signs("    ✓ "),
+        signs("    ✕ "),
+        signs("   [ ]"),
+        signs("   [!]"),
     );
-    assert_eq!(all, (22, 1, 1, 0), "{text}");
+    assert_eq!(all, (22, 1, 1, 2), "{text}");
     // Its reason is in its row, and nowhere else.
     let failed = after.iter().find(|line| line.contains("Item 15")).unwrap();
     assert!(failed.contains("✕") && !failed.contains("~/f15"), "{text}");
@@ -979,13 +973,10 @@ fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
         let result = result.unwrap();
         // The first line is the command.
         assert!(result <= 23, "{text}");
-        let rows = after.iter().filter(|line| {
-            [" cache", "Thumbnails", "Item "]
-                .iter()
-                .any(|name| line.contains(name))
-        });
+        let is_row = |line: &&String| line.contains(" MB  ") || line.contains(" kB  ");
+        let rows = after.iter().filter(is_row);
         let rows = rows.count();
-        let hidden = format!("{} more not shown", 24 - rows);
+        let hidden = format!("  {} more", 24 - rows);
         assert!(rows < 24 && text.contains(&hidden), "{text}");
         if is_asked {
             let inside = after[..result].iter().filter(|line| line.contains(" ✕ "));
@@ -1008,15 +999,19 @@ fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
 
 /// The first `Item` in a picture.
 fn top(picture: &str) -> Option<u32> {
-    let (_, name) = picture.split_once("Item ")?;
-    name[..2].parse().ok()
+    let mut names = picture.split("Item ").skip(1);
+    // The first one can be the title.
+    names.find_map(|name| name.get(..2)?.parse().ok())
 }
 
 #[test]
 fn ctrl_c_before_the_first_one_moved_changes_nothing() {
     let demo = copy_demo();
-    let words = "clean --review ~/Downloads/v.mp4";
-    let mut session = Session::purgd(&demo, words, 100, 40);
+    let mut session = Session::purgd(&demo, "clean ~/Downloads/v.mp4", 100, 40);
+    session.wait_for("Possible copy");
+    session.press(" ");
+    session.wait_for("Space ticks it");
+    session.press(" c");
     session.wait_for("to the Trash?");
     let gate = Gate::new(&demo, String::new());
     // Together, so that Ctrl+C is there when purgd looks at the keys after the first picture.
@@ -1031,8 +1026,11 @@ fn ctrl_c_before_the_first_one_moved_changes_nothing() {
     let (status, left) = session.end();
     assert_eq!(status.code(), Some(130));
     let text = left.join("\n");
-    let row = left.iter().find(|line| line.contains("v.mp4")).unwrap();
-    assert!(!row.contains('✕') && text.contains("    [✓]"), "{text}");
+    let row = left
+        .iter()
+        .find(|line| line.contains("Exact copy"))
+        .unwrap();
+    assert!(!row.contains('✕') && text.contains("   [✓]"), "{text}");
     let end = [
         "Nothing was moved.",
         "!  Stopped. The rest stays where it was.",
@@ -1055,7 +1053,9 @@ fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
         let first = session.terminal.pictures.len();
         session.resize(columns, rows);
         let split = |lines: Vec<String>| {
-            let plan = lines.iter().rposition(|line| line.starts_with("   Plan"));
+            let plan = lines
+                .iter()
+                .rposition(|line| line.trim_start().starts_with("Plan"));
             let below = lines[plan.unwrap()..].to_vec();
             (plan.unwrap(), below)
         };
@@ -1085,7 +1085,7 @@ fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
             list.last().unwrap().ends_with("items to the Trash"),
             "{text}"
         );
-        assert!(list.join("\n").contains("more not shown"), "{text}");
+        assert!(list.iter().any(|line| line.ends_with(" more")), "{text}");
     };
     thread::scope(|scope| {
         for (columns, rows) in [(60, 30), (45, 24), (80, 12)] {
@@ -1127,8 +1127,8 @@ fn ctrl_c_halfway_shows_what_moved_and_what_did_not() {
         let row = after
             .iter()
             .find(|line| line.contains(&format!("Item {i}")));
-        let is_moved = row.unwrap().starts_with("     ✓ ");
-        assert!(is_moved || row.unwrap().starts_with("    [✓]"), "{text}");
+        let is_moved = row.unwrap().starts_with("    ✓ ");
+        assert!(is_moved || row.unwrap().starts_with("   [✓]"), "{text}");
         assert_eq!(demo.path(&format!("f{i}")).exists(), !is_moved, "{text}");
         moved += usize::from(is_moved);
     }
@@ -1260,23 +1260,23 @@ fn warnings_and_errors_take_the_place_of_a_picture() {
     let demo = Demo { fixture, engine };
     // Nothing can be saved or moved.
     fs::write(demo.path(".local"), "").unwrap();
-    let (_, left) = Session::purgd(&demo, "scan", 100, 30).end();
-    let (steps, below) = left.split_at(STEPS.len() - 1);
-    let mut pairs = steps.iter().zip(&STEPS[1..]);
+    let mut session = Session::purgd(&demo, "scan", 100, 30);
+    session.wait_for("q leaves");
+    session.press("q");
+    let (_, left) = session.end();
     assert!(
-        pairs.all(|(line, step)| line.starts_with(step)),
+        left[0].starts_with("!  This scan wasn't saved."),
         "{left:#?}"
     );
-    assert!(
-        below[0].starts_with("!  This scan wasn't saved."),
-        "{left:#?}"
-    );
+    let is_result = |line: &String| line.starts_with("✓  Scanned ");
+    assert!(left.iter().any(is_result), "{left:#?}");
 
     let mut session = Session::purgd(&demo, "without colours: clean", 100, 30);
     session.wait_for("to the Trash?");
     session.press("\r");
     let (_, left) = session.end();
-    assert!(left[0].starts_with("Can't create "), "{left:#?}");
+    let is_error = |line: &String| line.starts_with("Can't create ");
+    assert!(left.iter().any(is_error), "{left:#?}");
 
     let mut session = Session::purgd(&demo, "failure", 100, 30);
     session.wait_for("Yes");
@@ -1539,7 +1539,7 @@ fn a_long_delete_list_scrolls_and_stays_with_its_result() {
     let text = left.join("\n");
     let done = left.iter().filter(|line| line.trim().starts_with("✓ "));
     // The result has the same sign.
-    let hidden = format!("{} more not shown", 24 - (done.count() - 1));
+    let hidden = format!("  {} more", 24 - (done.count() - 1));
     assert!(left.len() < 24 && text.contains(&hidden), "{text}");
     assert!(
         !text.contains("Keep them") && !text.contains("undone"),

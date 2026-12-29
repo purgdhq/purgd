@@ -3,23 +3,15 @@ use purgd_core::hidden::{Disk, Hidden};
 use serde_json::json;
 
 use crate::Outcome;
-use crate::explain::{fact, head};
-use crate::scan::{SMALL, scan_in_steps};
-use crate::screen::{FEW, Line, Screen, dim, label, next, plain};
-use crate::steps::keep;
+use crate::explain::{fact, head, more, section, stays_row};
+use crate::scan::{SMALL, last_scan};
+use crate::screen::{FEW, Line, Screen, dim, next, plain};
 use crate::text::{count, names, size};
 
-/// The part of `purgd scan`, if it is worth showing.
+/// The part of `purgd explain`, if it is worth showing.
 pub fn part(report: &Report, screen: &Screen) -> Vec<Line> {
     let hidden = report.hidden;
-    let row = |bytes: String, name: &str, note: String| {
-        let line = vec![
-            plain(bytes).right(8),
-            plain("  "),
-            plain(name).tab(screen.name(10)),
-        ];
-        screen.beside(line, 10, dim(note))
-    };
+    let row = |bytes: String, name: &str, note: String| stays_row(bytes, name, note, screen);
     let mut rows = Vec::new();
     for disk in &hidden.disks {
         let place = match hidden.disks.len() {
@@ -33,7 +25,7 @@ pub fn part(report: &Report, screen: &Screen) -> Vec<Line> {
         if disk.is_worth_showing() {
             let rest = disk.not_visible_bytes.filter(|rest| *rest >= SMALL);
             if let Some(rest) = rest {
-                rows.extend(row(size(rest), "Not visible to purgd", note(refused(disk))));
+                rows.extend(row(size(rest), "Only root can look", note(refused(disk))));
             }
             if disk.deleted_bytes >= SMALL {
                 let programs = note(Some(names(&disk.programs, FEW, ", ")));
@@ -65,16 +57,12 @@ pub fn part(report: &Report, screen: &Screen) -> Vec<Line> {
         let note = "size unknown without root".to_owned();
         rows.extend(row(String::new(), "Snapshots", note));
     }
-    let about = "  In no file that purgd can see.";
-    let more = "To see more: purgd explain hidden";
-    let title = vec![label("Hidden space"), dim(about)];
-    let more = vec![plain(" ".repeat(10)), dim(more)];
-    [vec![title], rows, vec![more]].concat()
+    let title = section("Hidden", "In no file that purgd can see.");
+    [vec![title], rows].concat()
 }
 
 pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
-    let (found, _) = scan_in_steps(engine, screen)?;
-    keep(screen);
+    let found = last_scan(engine, screen, None, false)?;
     let hidden = found.report().hidden;
     if screen.options.json {
         screen.json(&json!(hidden));
@@ -89,32 +77,92 @@ pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
     let disks = hidden.disks.iter().enumerate();
     let (shown, others): (Vec<_>, Vec<_>) = disks.partition(|disk| is_shown(*disk));
     let shown: Vec<_> = shown.into_iter().map(|(_, disk)| disk).collect();
-    let total = hidden.disks.iter().map(Disk::hidden_bytes).sum();
-    let mut parts = vec![vec![head("Hidden space", dim("●  System"), total, screen)]];
-    parts.extend(shown.iter().map(|disk| about(disk)));
-    let others = others.into_iter().map(|(_, disk)| &*disk.places[0]);
-    parts.push(general(hidden, others.collect()));
-    screen.show(&parts);
+    let state = dim("●  System");
+    let parts = match screen.options.verbose {
+        true => {
+            let total = hidden.disks.iter().map(Disk::hidden_bytes).sum();
+            let mut parts = vec![vec![head("Hidden space", state, total, screen)]];
+            parts.extend(shown.iter().map(|disk| about(disk)));
+            let others = others.into_iter().map(|(_, disk)| &*disk.places[0]);
+            parts.push(general(hidden, others.collect()));
+            parts
+        }
+        false => {
+            let rest = hidden
+                .disks
+                .iter()
+                .filter_map(|disk| disk.not_visible_bytes);
+            let head = head("Hidden space", state, rest.sum(), screen);
+            vec![vec![head], in_short(hidden)]
+        }
+    };
+    let lines = screen.page(&parts);
+    screen.print_all(lines);
 
     // These go into a command that people paste.
     let folders = shown.iter().flat_map(|disk| &disk.need_root);
     let folders = folders.filter(|path| quote(path) == **path).take(3);
     let folders: Vec<_> = folders.map(String::as_str).collect();
     if hidden.disks.is_empty() {
-        screen.end([plain("purgd can't tell on this filesystem.")]);
+        screen.end([plain("   purgd can't tell on this filesystem.")]);
     } else if !folders.is_empty() {
         let command = format!("sudo du -xsh {}", folders.join(" "));
         // People should know that before they run it as root.
-        let title = next("Want to see their sizes? It only reads.");
+        let title = next("Want their sizes? It only reads.");
         screen.advise(title, &command);
     } else if let Some(snapshots) = hidden.snapshots.first() {
         screen.advise(next("Want to see the snapshots?"), &snapshots.command);
     } else if shown.iter().any(|disk| disk.is_worth_showing()) {
-        screen.end([plain("That is all purgd can see.")]);
+        screen.end([plain("   That is all purgd can see.")]);
     } else {
-        screen.end([plain("Everything adds up.")]);
+        screen.end([plain("   Everything adds up.")]);
     }
     Ok(true)
+}
+
+/// All disks together.
+fn in_short(hidden: &Hidden) -> Vec<Line> {
+    let disks = || hidden.disks.iter();
+    let what = "Space in use that is in no file purgd can see.";
+    let mut lines = vec![fact("What it is", what.to_owned())];
+    if let Some(place) = disks().find_map(|disk| disk.need_root.first()) {
+        let folders = count(disks().map(Disk::need_root).sum(), "folder");
+        let text = format!("{folders} only open for root, such as {place}.");
+        lines.push(fact("Why", text));
+    }
+    let deleted: u64 = disks().map(|disk| disk.deleted_bytes).sum();
+    if deleted > 0 {
+        let programs: Vec<_> = disks().flat_map(|disk| disk.programs.clone()).collect();
+        let restart = if programs.len() == 1 {
+            "restarts"
+        } else {
+            "restart"
+        };
+        let programs = names(&programs, FEW, " and ");
+        let text = format!(
+            "{} more comes back when {programs} {restart}.",
+            size(deleted)
+        );
+        lines.push(fact("Deleted", text));
+    }
+    for swap in disks().flat_map(|disk| &disk.swap_files) {
+        if !swap.is_scanned {
+            let text = format!("{}, {}.", swap.path, size(swap.bytes));
+            lines.push(fact("Swap file", text));
+        }
+    }
+    let kept = disks().filter(|disk| disk.has_little_left());
+    for disk in kept {
+        lines.push(fact(
+            "Kept free",
+            format!("{}, only for root.", size(disk.kept_free_bytes)),
+        ));
+    }
+    for snapshots in &hidden.snapshots {
+        lines.push(fact("Snapshots", snapshots.about.clone()));
+    }
+    lines.push(fact("Each disk", "To see it: -v".to_owned()));
+    lines
 }
 
 fn about(disk: &Disk) -> Vec<Line> {
@@ -129,7 +177,6 @@ fn about(disk: &Disk) -> Vec<Line> {
         fact("Used", size(disk.used_bytes)),
         fact("In the scan", seen),
     ];
-    let more = |text: String| vec![dim("").left(17), dim(text)];
     if disk.deleted_bytes > 0 {
         let (bytes, programs) = (
             size(disk.deleted_bytes),

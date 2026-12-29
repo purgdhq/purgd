@@ -13,7 +13,7 @@ These protect users' data. A change that weakens any of them needs an explicit d
 1. **Scanning never changes anything.** No writes, moves, renames, permission changes or deletes during a scan. The only write is purgd's own database.
 2. **Cleaning moves to the Trash**, implemented by purgd itself per the freedesktop Trash spec (no `gio`). Permanent deletion exists only for items already in the Trash, and always asks first.
 3. **Keep and Protected items are never cleaned.** Review items need the user to open and confirm them. Only build output that can be made again (`tick-in-list` in the catalog) can be ticked straight in the list; it never starts ticked. `--yes` applies to Safe items only.
-4. **Re-check at the moment of cleaning:** the path still matches the scan, is inside the allowed root, has no symlink anywhere in it, is on the same filesystem, is not a protected location, and no program that can be checked has files open in it (programs that can't be checked, such as `systemd --user`, are named in the plan). Any failed check aborts that item with a plain-language reason.
+4. **Re-check at the moment of cleaning:** the path still matches the scan, is inside the allowed root, has no symlink anywhere in it, is on the same filesystem, is not a protected location, and no program that can be checked has files open in it (programs that can't be checked, such as `systemd --user`, are named in `purgd explain`). Any failed check aborts that item with a plain-language reason.
 5. **Never follow symlinks; count hardlinks once; walk each filesystem separately.** Internal system filesystems (`/`, a separate `/home`, btrfs subvolumes) are each scanned as their own root and never double-counted. External, network and container mounts, and virtual filesystems (`/proc`, `/sys`, `/dev`, `/run`), are skipped unless the user opts in per mount.
 6. **Never list the contents of sensitive locations** (`~/.ssh`, `~/.gnupg`, keyrings, browser profiles, password stores). Size only.
 7. **Never execute anything found on disk.** Files are data. No shell interpolation; subprocesses get a fixed argv.
@@ -56,11 +56,14 @@ The CLI and the app must never implement their own cleanup logic; both call core
 - Destructive buttons are red and always confirm with the exact size and path.
 - Back/forward and reload restore the exact view.
 - Short sentences. No "·" separators between pieces of text: use words, commas or layout.
-- A hint only stands where there is a real next step that people couldn't guess, at most one per screen, and it is one line: a green bar, a short label with the exact number when there is one, then the command. For example "┃ Ready to free 5.6 GB?  purgd clean". Everything else ends with its result.
+- A hint only stands where there is a real next step that people couldn't guess, at most one per screen, and it is one line: a green bar, a short label with the exact number when there is one, then the command. For example "┃ You can free 5.6 GB with purgd clean". Everything else ends with its result.
 - A picture that changes, such as a question or progress, is replaced in one write and never wiped in between. Its lines keep their places, and the last state of every step is shown, however short it was. Nothing ever waits for a picture.
 - A yes keeps the list as a record, no taller than the window, with what happened to each item, then the result. A no or Ctrl+C at a question removes the picture and leaves one line at most, without a hint. A signal that ends purgd removes it too. A list is never printed again. Of what failed, at most three are shown with their reason, then "N more".
 - A result or an error starts at the very left with its sign, right below the command. What belongs to it is three cells in. Text that wraps lines up with its own first line.
-- Each sign has one meaning, with two spaces after it: ✓ done, ✕ failed, ! look here, ? a question, ● a verdict, · not started yet. [✓] and [ ] are ticked and not.
+- Each sign has one meaning, with two spaces after it: ✓ done, ✕ failed, ! look here, ? a question, ● a verdict, · not started yet. [✓] and [ ] are ticked and not, [-] is ticked in part. [!] is not ticked and needs a look: it is amber, and so is its [✓].
+- `scan` and `clean` show the same list: Safe items first and ticked, then what needs a look, unticked. What stays, and why, is in `purgd explain`.
+- Keys mean the same in every list of items: ↑↓ move, → and ← open and close, Space ticks, Enter explains, c cleans, r scans again, Esc goes back, q leaves. Only while a question is open, ←→ choose and Enter confirms.
+- A saved scan only says where to look. A list says how old its scan is, with ! after an hour.
 
 ## Git
 

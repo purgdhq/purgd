@@ -5,7 +5,7 @@ use std::fs;
 use std::time::SystemTime;
 
 use purgd_core::clean::Step;
-use purgd_core::engine::{Choice, Engine, Group};
+use purgd_core::engine::{Engine, Group};
 use purgd_core::platform::{Home, Space, parse_mounts};
 use purgd_fixtures::Fixture;
 
@@ -113,30 +113,27 @@ fn a_clean_contains_what_is_safe_or_what_was_named() {
 
     let report = found.report();
     assert_eq!(report.in_group(Group::Review), [app, other]);
-    let sets = |choice: &Choice| (choice.ticked.clone(), choice.confirmed.clone());
-    // What was looked at before is offered, but never ticked.
-    let choice = report.choose(&[], &[], true);
+    // What needs a look is always offered, looked at or not, but never ticked.
+    let choice = report.choose(&[], true);
     assert_eq!(
         (choice.is_all, &*choice.items),
-        (true, &[npm, pip, app][..])
+        (true, &[npm, pip, app, other][..])
     );
-    assert_eq!(sets(&choice), ([npm, pip].into(), [app].into()));
+    assert_eq!(choice.ticked, [npm, pip].into());
     // With --yes only what is Safe moves.
-    let choice = report.choose(&[], &[], false);
+    let choice = report.choose(&[], false);
     assert_eq!((choice.is_all, &*choice.items), (true, &[npm, pip][..]));
-    assert_eq!(sets(&choice), ([npm, pip].into(), HashSet::new()));
     // In the same order, and each once.
-    let choice = report.choose(&[pip, other, npm, pip], &[other], true);
+    let choice = report.choose(&[pip, other, npm, pip], true);
     assert_eq!(
         (choice.is_all, &*choice.items),
         (false, &[npm, pip, other][..])
     );
-    assert_eq!(
-        sets(&choice),
-        ([npm, pip, other].into(), [app, other].into())
-    );
     // Naming one is not looking at it.
-    assert!(report.choose(&[app], &[], false).confirmed.is_empty());
+    assert_eq!(choice.ticked, [npm, pip].into());
+
+    // A folder around all of them is none of them.
+    assert_eq!(report.look_up("/", &engine.home.path).unwrap(), None);
 
     // What the plan counts less is less in every sum.
     let freed = |item: usize| report.items[item].finding.freed;
@@ -168,7 +165,7 @@ fn only_what_purgd_moved_is_ours() {
         fs::write(info, text).unwrap();
     }
     let found = engine.scan(&|_| {}).unwrap();
-    let choice = found.report().choose(&[], &[], false);
+    let choice = found.report().choose(&[], false);
     let plan = found.plan(&choice.items.into_iter().collect(), &HashSet::new());
     engine.clean(&plan, &mut |_| {}).unwrap();
 

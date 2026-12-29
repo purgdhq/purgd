@@ -7,13 +7,13 @@ mod history;
 #[cfg(test)]
 mod install_tests;
 mod keys;
+mod list;
 mod moves;
 #[cfg(test)]
 mod pty_tests;
 mod rules;
 mod scan;
 mod screen;
-mod steps;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -21,11 +21,10 @@ mod trash;
 
 use std::env;
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
-use purgd_core::engine::{Engine, Failure, quote};
+use purgd_core::engine::{Engine, Failure};
 use purgd_core::platform::{Home, current_mounts};
 use serde_json::json;
 
@@ -59,18 +58,15 @@ struct Options {
 
 #[derive(Subcommand)]
 enum Command {
-    /// What takes space, grouped by how safe it is
+    /// What takes space, and what of it can go
     Scan {
-        /// List every item
-        #[arg(long)]
-        all: bool,
-        #[arg(hide = true)]
-        path: Option<PathBuf>,
+        /// Only this folder. Without one, everything
+        folder: Option<String>,
     },
-    /// Details for one item
+    /// What an item is, or what stays and why
     Explain {
-        /// Its name or path from `purgd scan --all`, or `hidden` for hidden space
-        item: String,
+        /// Its name or path from `purgd scan`, or `hidden` for hidden space
+        item: Option<String>,
     },
     /// Plan, confirm, move to the Trash
     Clean(clean::CleanArgs),
@@ -163,21 +159,8 @@ fn run(cli: Cli, screen: &mut Screen) -> Outcome {
 fn obey(command: &Command, engine: &Engine, screen: &mut Screen) -> Outcome {
     screen.home.clone_from(&engine.home.path);
     match command {
-        Command::Scan { all, path } => match path {
-            Some(path) => Err(engine.not_scanned(path).unwrap_or_else(|| {
-                let next = "See what is known about it.";
-                let command = format!("purgd explain {}", quote(&path.to_string_lossy()));
-                Failure::with_command(
-                    "purgd always scans everything, not one folder.",
-                    next,
-                    command,
-                )
-            })),
-            None => scan::scan(engine, screen, *all),
-        },
-        // A folder with this name is `./hidden`.
-        Command::Explain { item } if item == "hidden" => hidden::explain(engine, screen),
-        Command::Explain { item } => explain::explain(engine, screen, item),
+        Command::Scan { folder } => scan::scan(engine, screen, folder.as_deref()),
+        Command::Explain { item } => explain::explain(engine, screen, item.as_deref()),
         Command::Clean(args) => clean::clean(engine, screen, args),
         Command::Trash { command } => trash::trash(engine, screen, command.as_ref()),
         Command::History => history::history(engine, screen),
@@ -216,11 +199,11 @@ First time here
   3  purgd clean               shows the plan, then asks before moving anything
 
 Commands
-  scan                         what takes space, grouped by how safe it is
-  explain <item>               details for one item
-  clean [item…]                plan, confirm, move to the Trash
-  clean --yes                  move all Safe items without asking
-  clean --review <item>        also offer an item that needs a look first
+  scan [folder]                what takes space, and what of it can go
+  explain [item]               what it is, or what stays and why
+  clean [item…]                choose, confirm, move to the Trash
+  clean -y, --yes              move all Safe items without asking
+  clean -s, --scan             scan first, instead of using your last scan
   trash                        see, restore or delete what purgd moved
   history                      what was cleaned, and when
   rules                        your own rules: protect folders, set ages

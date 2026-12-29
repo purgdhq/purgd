@@ -69,7 +69,8 @@ impl Setup {
             selection.insert(i.unwrap_or_else(|| panic!("no finding: {path}")));
             confirmed.extend(i.filter(|_| path.starts_with('!')));
         }
-        plan(&assessment, &self.catalog, &selection, &confirmed)
+        let open = OpenFiles::default();
+        plan(&assessment, &self.catalog, &open, &selection, &confirmed)
     }
 
     fn apply(&self, plan: &Plan) -> Vec<Result<Action, Failure>> {
@@ -156,9 +157,10 @@ fn what_a_tool_cleans_is_left_to_the_user() {
         totals: Totals::default(),
         sensitive: false,
     });
-    let found = assess(&scan, &setup.catalog, &OpenFiles::default());
+    let open = OpenFiles::default();
+    let found = assess(&scan, &setup.catalog, &open);
     let all = HashSet::from([0]);
-    let plan = plan(&found, &setup.catalog, &all, &all);
+    let plan = plan(&found, &setup.catalog, &open, &all, &all);
     assert_eq!(plan.items[0].step, Step::Run("sudo apt-get clean".into()));
     assert!(setup.apply(&plan).is_empty());
 }
@@ -281,7 +283,8 @@ fn equal_ones_move_in_the_order_of_their_paths() {
     let folders = ["b", "a", "a/in", "d", "c", "big"];
     let rule =
         |path: &&str| format!("[[entry]]\nname = 'x'\npath = '~/{path}'\nverdict = 'safe'\n");
-    let setup = Setup::new("", &folders.iter().map(rule).collect::<String>());
+    let files = "me/b/x me/a/in/x me/d/x me/c/x me/big/x";
+    let setup = Setup::new(files, &folders.iter().map(rule).collect::<String>());
     let me = setup.path("me");
     let folder = |i: usize, name: &OsStr, parent, disk| Folder {
         name: name.into(),
@@ -315,7 +318,8 @@ fn equal_ones_move_in_the_order_of_their_paths() {
                 scan.folders.push(inner);
             }
         }
-        let found = assess(&scan, &setup.catalog, &OpenFiles::default());
+        let open = OpenFiles::default();
+        let found = assess(&scan, &setup.catalog, &open);
         assert_eq!(found.findings.len(), folders.len());
         let mut list: Vec<_> = found.findings.iter().collect();
         list.sort_by_key(|finding| finding.place());
@@ -326,7 +330,7 @@ fn equal_ones_move_in_the_order_of_their_paths() {
         );
 
         let all = (0..folders.len()).collect();
-        let plan = plan(&found, &setup.catalog, &all, &HashSet::new());
+        let plan = plan(&found, &setup.catalog, &open, &all, &HashSet::new());
         let paths: Vec<_> = plan.items.into_iter().map(|item| item.path).collect();
         assert_eq!(
             paths,
@@ -413,6 +417,54 @@ fn what_is_in_use_stays_and_the_rest_moves() {
     let store = Store::open(&setup.path("log/purgd.db")).unwrap();
     trash.restore(&store, &trash.list().unwrap()[0]).unwrap();
     assert!(setup.path("me/.npm/_cacache/a").exists());
+}
+
+/// What is in use has its place in the plan like the others, and doesn't stop those next to it.
+#[test]
+fn a_plan_refuses_what_is_in_use_in_its_place() {
+    let rule = |name| format!("[[entry]]\nname = 'x'\npath = '~/{name}'\nverdict = 'safe'\n");
+    let rules: String = ["a", "b", "c", "c/in"].map(rule).concat();
+    let setup = Setup::new("me/a/x me/b/x me/c/x me/c/in/x", &rules);
+    let homes = std::slice::from_ref(&setup.home);
+    let scan = walk(&[setup.fixture.root()], homes, &[]);
+    let id = |path: &str| {
+        let meta = fs::metadata(setup.path(path)).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    let open = OpenFiles {
+        in_use: ["me/b/x", "me/c/in/x"]
+            .map(|path| (id(path), ["vlc".into()].into()))
+            .into(),
+        ..OpenFiles::default()
+    };
+    let found = assess(&scan, &setup.catalog, &open);
+    let all = (0..found.findings.len()).filter(|i| found.findings[*i].freed > 0);
+    let all = all
+        .filter(|i| found.findings[*i].entry.name == "x")
+        .collect();
+    let plan = plan(&found, &setup.catalog, &open, &all, &HashSet::new());
+    let is_used =
+        |step: &Step| matches!(step, Step::Refused(Reason::InUse(by)) if by[..] == ["vlc"]);
+    let steps = plan.items.iter().map(|item| {
+        let path = item.path.strip_prefix(setup.path("me")).unwrap();
+        (
+            path.to_str().unwrap(),
+            item.step == Step::Ready,
+            is_used(&item.step),
+        )
+    });
+    let mut steps: Vec<_> = steps.collect();
+    // Folders have other sizes on other filesystems.
+    let at = |name| steps.iter().position(|step| step.0 == name);
+    assert!(at("a") < at("b") && at("c/in") < at("c"), "{steps:?}");
+    steps.sort_unstable();
+    let expected = [
+        ("a", true, false),
+        ("b", false, true),
+        ("c", false, true),
+        ("c/in", false, true),
+    ];
+    assert_eq!(steps, expected);
 }
 
 fn run(command: &str, paths: &[&Path]) {

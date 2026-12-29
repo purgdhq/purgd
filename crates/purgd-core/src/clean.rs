@@ -59,36 +59,33 @@ type Place<'f> = (bool, (Reverse<u64>, &'f Path));
 pub fn plan(
     assessment: &Assessment,
     catalog: &Catalog,
+    open: &OpenFiles,
     selection: &HashSet<usize>,
     confirmed: &HashSet<usize>,
 ) -> Plan {
     let findings = &assessment.findings;
+    let steps = selection.iter().map(|i| {
+        let is_confirmed = confirmed.contains(i);
+        (*i, next_step(&findings[*i], catalog, open, is_confirmed))
+    });
+    let mut steps: HashMap<_, _> = steps.collect();
+    let is_used = |i: &usize| matches!(steps[i], Step::Refused(Reason::InUse(_)));
+    let may_move = selection.iter().filter(|i| !is_used(i));
+    let may_move: HashSet<_> = may_move.map(|i| &*findings[*i].path).collect();
     // For each finding, one inside it that doesn't move on its own.
     let mut stays: Vec<Option<&Path>> = vec![None; findings.len()];
-    let selected: HashSet<_> = selection.iter().map(|i| &*findings[*i].path).collect();
     let (mut items, mut ready) = (Vec::new(), Vec::new());
     for (i, finding) in findings.iter().enumerate().rev() {
-        let is_selected = selection.contains(&i);
-        let mut step = next_step(finding, catalog, confirmed.contains(&i));
-        if let (Step::Ready, Some(inner)) = (&step, stays[i]) {
-            let inner = inner.display();
-            let error = format!("{inner} is inside and would move too.");
-            step = Step::Refused(Failure::new(error, "Select both.").into());
-        }
-        let other = finding.may_be_copy_of.as_deref();
-        if let (Step::Ready, Some(other)) = (&step, other.filter(|other| selected.contains(other)))
-        {
-            let error = format!("{} would move too, and one has to stay.", other.display());
-            step = Step::Refused(Failure::new(error, "Choose only one.").into());
-        }
-        if is_selected && step == Step::Ready {
+        let step = steps.remove(&i).map(|step| match step {
+            Step::Ready => alone(finding, stays[i], &may_move),
+            step => step,
+        });
+        if step == Some(Step::Ready) {
             ready.push(i);
         } else if let Some(outer) = finding.outer {
             stays[outer] = Some(&finding.path);
         }
-        if is_selected {
-            items.push((i, plan_item(finding, step)));
-        }
+        items.extend(step.map(|step| (i, plan_item(finding, step))));
     }
     let order = order(findings, selection);
     items.sort_by_key(|(i, _)| order[*i]);
@@ -110,6 +107,22 @@ pub fn plan(
     }
 }
 
+/// Refuses what is ready if something else in the plan speaks against it: `inner` is inside it and
+/// doesn't move on its own.
+fn alone(finding: &Finding, inner: Option<&Path>, may_move: &HashSet<&Path>) -> Step {
+    let other = finding.may_be_copy_of.as_deref();
+    let why = if let Some(inner) = inner {
+        let error = format!("{} is inside and would move too.", inner.display());
+        Failure::new(error, "Select both.")
+    } else if let Some(other) = other.filter(|other| may_move.contains(other)) {
+        let error = format!("{} would move too, and one has to stay.", other.display());
+        Failure::new(error, "Choose only one.")
+    } else {
+        return Step::Ready;
+    };
+    Step::Refused(why.into())
+}
+
 /// Goes down the list in as few rounds as possible: only an inner one that is listed below the
 /// one around it needs a round before that.
 fn order<'f>(
@@ -129,7 +142,7 @@ fn order<'f>(
     rounds.into_iter().map(Reverse).zip(places).collect()
 }
 
-pub(crate) fn plan_item(finding: &Finding, step: Step) -> PlanItem {
+fn plan_item(finding: &Finding, step: Step) -> PlanItem {
     PlanItem {
         path: finding.path.clone(),
         id: finding.id,
@@ -190,7 +203,7 @@ pub(crate) fn open_quietly(path: &Path) -> io::Result<File> {
     open(OFlags::NOATIME).or_else(|_| open(OFlags::empty()))
 }
 
-fn next_step(finding: &Finding, catalog: &Catalog, is_confirmed: bool) -> Step {
+fn next_step(finding: &Finding, catalog: &Catalog, open: &OpenFiles, is_confirmed: bool) -> Step {
     let error = if let Some(error) = catalog.rules_error() {
         return Step::Refused(Reason::Other(error.into()));
     } else if let Some(reason) = &finding.reason {
@@ -207,6 +220,8 @@ fn next_step(finding: &Finding, catalog: &Catalog, is_confirmed: bool) -> Step {
         "It's outside your home folder, and purgd can't clean there yet."
     } else if finding.size_incomplete {
         "purgd can't read all of it, so it can't tell whether it is in use."
+    } else if let Err(reason) = check_unused(&finding.path, open) {
+        return Step::Refused(reason);
     } else if finding.verdict == Verdict::Review && !is_confirmed {
         return Step::Refused(Reason::NeedsLook);
     } else {

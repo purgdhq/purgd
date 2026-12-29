@@ -17,7 +17,7 @@ pub use self::scan::Progress;
 pub use self::trash::Trashed;
 use crate::assess::Assessment;
 use crate::catalog::{Catalog, RulesError};
-use crate::clean::{self, Plan, PlanItem, Step};
+use crate::clean::{self, Plan, PlanItem};
 use crate::downloads::copies;
 pub use crate::failure::{Failure, Reason, quote};
 use crate::hidden::Hidden;
@@ -149,23 +149,8 @@ impl Found<'_> {
 
     /// What cleaning these would do. Leaves out what a program uses right now.
     pub fn plan(&self, items: &HashSet<usize>, confirmed: &HashSet<usize>) -> Plan {
-        let findings = &self.assessment.findings;
-        let is_free = |item: &usize| clean::check_unused(&findings[*item].path, &self.open);
-        let used = items
-            .iter()
-            .filter_map(|item| Some((*item, is_free(item).err()?)));
-        let used: HashMap<_, _> = used.collect();
-        let free = items.iter().copied();
-        let free = free.filter(|item| !used.contains_key(item));
         let catalog = &self.engine.catalog;
-        let mut plan = clean::plan(&self.assessment, catalog, &free.collect(), confirmed);
-        let mut used: Vec<_> = used.into_iter().collect();
-        used.sort_by_key(|(item, _)| findings[*item].place());
-        for (item, reason) in used {
-            let (finding, step) = (&findings[item], Step::Refused(reason));
-            plan.items.push(clean::plan_item(finding, step));
-        }
-        plan
+        clean::plan(&self.assessment, catalog, &self.open, items, confirmed)
     }
 
     /// The space that is free again if only these move.

@@ -13,7 +13,7 @@ use crate::store::{Action, Status, What};
 use crate::trash::{Trash, TrashError, TrashItem};
 use crate::walker::DAY;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Trashed {
     pub id: String,
     /// What it was, if purgd moved it.

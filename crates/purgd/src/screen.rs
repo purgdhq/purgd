@@ -331,8 +331,8 @@ impl Screen {
         }
     }
 
-    pub fn warn_unlogged(&mut self, results: &[Action]) {
-        let missing = results.iter().filter_map(|action| {
+    pub fn warn_unlogged<'a>(&mut self, results: impl IntoIterator<Item = &'a Action>) {
+        let missing = results.into_iter().filter_map(|action| {
             let (path, why) = (self.tidy(&action.path), action.unlogged.as_ref()?);
             Some(format!("{path}: done, but its log entry is missing. {why}"))
         });

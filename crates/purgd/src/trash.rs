@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
+use std::iter;
 use std::sync::atomic::Ordering;
 
 use clap::Subcommand;
@@ -12,7 +13,12 @@ use crate::moves::{Moves, State};
 use crate::scan::end_if_stopped;
 use crate::screen::picture::{Pick, after_question, picking, turn};
 use crate::screen::{Line, Screen, Span, Style, alarm, bold, dim, green, label, plain, red};
-use crate::text::{ago, count, cut, shorten, size, split, width_of};
+use crate::text::{ago, count, cut, names, shorten, size, split, width_of};
+
+/// More are only counted, so that a large clean doesn't fill the window.
+const MOST_NAMES: usize = 10;
+/// The user's rules can have long ones, and paths can be longer still.
+const LONGEST_NAME: usize = 40;
 
 #[derive(Subcommand)]
 pub enum TrashCommand {
@@ -111,11 +117,11 @@ fn delete(engine: &Engine, screen: &mut Screen, items: Vec<&Trashed>) -> Outcome
     }
     screen.record(&picture(done.line(), screen));
     let hidden = work.moves.out_of_view().into_iter();
-    done.tell_rest(hidden.map(|(i, _)| &done.results[i]), screen);
+    done.tell_rest(hidden.filter_map(|(i, _)| done.items[i].1.as_ref()), screen);
     Ok(done.is_whole())
 }
 
-/// The list goes in the end, but what happened stays, one line for each time.
+/// The list goes in the end, but what happened stays.
 fn browse(engine: &Engine, screen: &mut Screen, all: Vec<Trashed>) -> Outcome {
     let mut done = Vec::new();
     let is_empty = match all.is_empty() {
@@ -124,7 +130,7 @@ fn browse(engine: &Engine, screen: &mut Screen, all: Vec<Trashed>) -> Outcome {
     };
     // Before an error, as it was done all the same.
     let mut is_fine = true;
-    for done in &done {
+    for done in together(done) {
         is_fine &= done.tell(screen)?;
     }
     if is_empty? {
@@ -496,10 +502,12 @@ impl<'w> Work<'w> {
                 true => engine.delete(&self.items, &mut on_item),
                 false => engine.restore(&self.items, &mut on_item),
             }?;
+            // Fewer than the items if it was stopped.
+            let results = results.into_iter().map(Some).chain(iter::repeat(None));
+            let items = self.items.iter().map(|item| (*item).clone());
             let done = Done {
                 is_delete: self.is_delete,
-                number: self.items.len(),
-                results,
+                items: items.zip(results).collect(),
             };
             Ok((done, then()))
         })
@@ -519,20 +527,62 @@ impl<'w> Work<'w> {
 
 struct Done {
     is_delete: bool,
-    /// Fewer than `number` if it was stopped.
-    results: Vec<Action>,
-    number: usize,
+    /// Without an `Action` if it was stopped before that one.
+    items: Vec<(Trashed, Option<Action>)>,
+}
+
+/// What was restored, and what was deleted, as one each.
+fn together(all: Vec<Done>) -> Vec<Done> {
+    let mut kinds: Vec<Done> = Vec::new();
+    for done in all {
+        // Only what failed can be there again, and now something else happened to it.
+        let is_again = |old: &Trashed| done.items.iter().any(|(new, _)| new.is_same(old));
+        for kind in &mut kinds {
+            kind.items.retain(|(item, _)| !is_again(item));
+        }
+        match kinds
+            .iter_mut()
+            .find(|kind| kind.is_delete == done.is_delete)
+        {
+            Some(kind) => kind.items.extend(done.items),
+            None => kinds.push(done),
+        }
+    }
+    kinds.retain(|kind| !kind.items.is_empty());
+    kinds
 }
 
 impl Done {
+    fn results(&self) -> impl Iterator<Item = &Action> {
+        self.items.iter().filter_map(|(_, action)| action.as_ref())
+    }
+
     fn good(&self) -> impl Iterator<Item = &Action> {
-        self.results
-            .iter()
+        self.results()
             .filter(|action| action.result == Status::Done)
     }
 
     fn is_whole(&self) -> bool {
-        self.good().count() == self.number
+        self.good().count() == self.items.len()
+    }
+
+    /// Of what was done. The path says more if several have the same name.
+    fn names(&self, screen: &Screen) -> String {
+        let is_done = |action: &Action| action.result == Status::Done;
+        let done = self.items.iter();
+        let done = done.filter(|(_, action)| action.as_ref().is_some_and(is_done));
+        let done: Vec<_> = done.map(|(item, _)| item).collect();
+        let longest = match screen.is_piped() {
+            true => usize::MAX,
+            false => LONGEST_NAME.min(screen.inner()),
+        };
+        let name = |item: &Trashed| {
+            let same = done.iter().filter(|other| other.name == item.name);
+            let name = item.name.clone().filter(|_| same.count() == 1);
+            shorten(&name.unwrap_or_else(|| screen.tidy(&item.path)), longest)
+        };
+        let all: Vec<_> = done.iter().map(|item| name(item)).collect();
+        names(&all, MOST_NAMES, " and ")
     }
 
     fn line(&self) -> Line {
@@ -551,14 +601,17 @@ impl Done {
     /// Without a list.
     fn tell(&self, screen: &mut Screen) -> Outcome {
         if screen.options.json {
-            screen.json(&json!(self.results));
+            screen.json(&json!(self.results().collect::<Vec<_>>()));
             return Ok(self.is_whole());
         }
         if self.good().next().is_some() {
             screen.print(self.line());
+            if !screen.options.quiet {
+                screen.print([plain("   "), dim(self.names(screen))]);
+            }
         }
-        let results = self.results.iter();
-        self.tell_rest(results.filter(|a| a.result != Status::Done), screen);
+        let failed = self.results().filter(|a| a.result != Status::Done);
+        self.tell_rest(failed, screen);
         Ok(self.is_whole())
     }
 
@@ -567,10 +620,10 @@ impl Done {
         let why = |action: &Action| format!("{}: {}", screen.tidy(&action.path), action.result);
         let failed = failed.map(why).collect();
         screen.few(&red("✕  "), failed, "stay in the Trash.");
-        screen.warn_unlogged(&self.results);
-        if self.results.len() < self.number {
+        screen.warn_unlogged(self.results());
+        if self.results().count() < self.items.len() {
             let done = self.good().count();
-            let left = count(self.number - done, "item");
+            let left = count(self.items.len() - done, "item");
             let done = count(done, "item");
             screen.warn(format!("Stopped. {done} done, {left} left in the Trash."));
         }

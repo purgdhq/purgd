@@ -538,7 +538,7 @@ fn a_whole_clean() {
         "{list}"
     );
     demo.plain("trash restore pip")
-        .has(&["✓  Restored 2 MB, 1 item\n"]);
+        .has(&["✓  Restored 2 MB, 1 item\n   pip cache\n"]);
     assert!(demo.path(".cache/pip/a").exists());
     // Enter alone keeps them.
     demo.show("trash delete", Some(100), &[YES])
@@ -632,9 +632,9 @@ fn text_on_the_screen() {
         "{text}"
     );
     let all = ["a", "b", "c", "d", "e"].map(str::to_owned);
-    let joined = [1, 2, 3, 5].map(|number| names(&all[..number], " and "));
+    let joined = [1, 2, 3, 5].map(|number| names(&all[..number], 3, " and "));
     assert_eq!(joined, ["a", "a and b", "a, b and c", "a, b, c and 2 more"]);
-    assert_eq!(names(&all, ", "), "a, b, c, 2 more");
+    assert_eq!(names(&all, 3, ", "), "a, b, c, 2 more");
     for (bytes, text) in [(999_600, "1 MB"), (99_960_000_000, "100 GB")] {
         assert_eq!(size(bytes), text);
     }
@@ -1327,4 +1327,44 @@ fn the_chart_of_the_history_fits_the_window() {
     }
     let none = ["  ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁   per month, Jul to now"];
     assert_eq!(chart([0; 6], 80), none);
+}
+
+#[test]
+fn long_names_are_shortened_in_what_stays() {
+    let long = "a name of a rule ".repeat(8);
+    let long = long.trim_end();
+    let folder = "folder-".repeat(9);
+    let entry = |path: &str, name: &str| {
+        format!("[[entry]]\npath = '~/{path}'\nverdict = 'safe'\nname = '{name}'\n")
+    };
+    let rules = [
+        entry("x", long),
+        entry(&format!("{folder}/a"), "Twice"),
+        entry(&format!("{folder}/b"), "Twice"),
+    ];
+    let demo = Demo::with_rules(&rules.concat());
+    let paths = ["x".to_owned(), format!("{folder}/a"), format!("{folder}/b")];
+    for path in &paths {
+        fs::create_dir_all(demo.path(path)).unwrap();
+        fs::write(demo.path(path).join("a"), vec![1; 2_000_000]).unwrap();
+    }
+    let words = paths.each_ref().map(|path| format!("~/{path}")).join(" ");
+    let (clean, restore) = (format!("clean {words}"), format!("trash restore {words}"));
+    demo.show(&clean, Some(60), &[YES]).has(&["✓  Moved "]);
+    let shown = demo.show(&restore, Some(60), &[]).text;
+    let (_, names) = shown.split_once(", 3 items\n").unwrap();
+    let all = names.split_whitespace().collect::<Vec<_>>().join(" ");
+    let all: Vec<_> = all
+        .split([','])
+        .flat_map(|part| part.split(" and "))
+        .collect();
+    assert_eq!(all.len(), 3, "{shown}");
+    for name in all {
+        assert!(name.contains('…') && width_of(name.trim()) <= 40, "{shown}");
+    }
+    // The same name twice says nothing, so these have their paths.
+    assert!(!names.contains("Twice"), "{shown}");
+    // Whole for a script.
+    assert!(demo.plain(&format!("{clean} --yes")).is_done);
+    demo.plain(&restore).has(&[long, &folder]);
 }

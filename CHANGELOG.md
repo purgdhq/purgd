@@ -23,6 +23,7 @@ Everything found in Downloads needs a look first.
 - **A calmer terminal:** every screen changes in place, and each step stays with how it ended.
 - **A clean keeps its list,** and shows for each item whether it moved, or why it didn't. Items move in the order of the list.
 - **Exit code of `purgd clean`:** 1 if something couldn't be moved, or if an item that you named stayed. Items that a clean without names leaves out, such as those in use, are normal and give 0. Before, it was 0 as soon as one item moved.
+- After you leave `purgd trash`, it says what you restored and what you deleted for good: the names, with one total for each. `purgd trash restore` names the items too.
 - Hints take one line, and appear only where there is a next step. Errors name the command that helps in the same way.
 - purgd says so if a download is open in a program or mounted as a disk, instead of knowing nothing about it.
 - Moved conda, mamba and PyTorch folders always need a look, as other files can be in them.

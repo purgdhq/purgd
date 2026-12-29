@@ -17,11 +17,11 @@ pub fn size(bytes: u64) -> String {
     format!("{value:.digits$} {unit}")
 }
 
-/// The first three, then how many more there are. `and` stands before the last.
-pub fn names(all: &[String], and: &str) -> String {
-    let mut texts = all.iter().take(3).cloned().collect::<Vec<_>>();
-    if all.len() > 3 {
-        texts.push(format!("{} more", all.len() - 3));
+/// At `most` so many, then how many more there are. `and` stands before the last.
+pub fn names(all: &[String], most: usize, and: &str) -> String {
+    let mut texts = all.iter().take(most).cloned().collect::<Vec<_>>();
+    if all.len() > most {
+        texts.push(format!("{} more", all.len() - most));
     }
     let last = texts.pop().unwrap_or_default();
     match texts.is_empty() {

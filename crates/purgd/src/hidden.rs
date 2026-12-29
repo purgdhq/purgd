@@ -5,7 +5,7 @@ use serde_json::json;
 use crate::Outcome;
 use crate::explain::{fact, head};
 use crate::scan::{SMALL, scan_in_steps};
-use crate::screen::{Line, Screen, dim, label, next, plain};
+use crate::screen::{FEW, Line, Screen, dim, label, next, plain};
 use crate::steps::keep;
 use crate::text::{count, names, size};
 
@@ -36,7 +36,7 @@ pub fn part(report: &Report, screen: &Screen) -> Vec<Line> {
                 rows.extend(row(size(rest), "Not visible to purgd", note(refused(disk))));
             }
             if disk.deleted_bytes >= SMALL {
-                let programs = note(Some(names(&disk.programs, ", ")));
+                let programs = note(Some(names(&disk.programs, FEW, ", ")));
                 rows.extend(row(
                     size(disk.deleted_bytes),
                     "Deleted, still open",
@@ -118,7 +118,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
 }
 
 fn about(disk: &Disk) -> Vec<Line> {
-    let places = names(&disk.places, " and ");
+    let places = names(&disk.places, FEW, " and ");
     let mut seen = size(disk.scanned_bytes);
     for swap in disk.swap_files.iter().filter(|swap| swap.is_scanned) {
         let (path, bytes) = (&swap.path, size(swap.bytes));
@@ -131,7 +131,10 @@ fn about(disk: &Disk) -> Vec<Line> {
     ];
     let more = |text: String| vec![dim("").left(17), dim(text)];
     if disk.deleted_bytes > 0 {
-        let (bytes, programs) = (size(disk.deleted_bytes), names(&disk.programs, " and "));
+        let (bytes, programs) = (
+            size(disk.deleted_bytes),
+            names(&disk.programs, FEW, " and "),
+        );
         lines.push(fact(
             "Deleted",
             format!("{bytes}, still open in {programs}"),
@@ -156,7 +159,7 @@ fn about(disk: &Disk) -> Vec<Line> {
     };
     lines.push(fact("Not visible", size(rest)));
     if let Some(folders) = refused(disk) {
-        let shown = names(&disk.need_root, ", ");
+        let shown = names(&disk.need_root, FEW, ", ");
         let text = match disk.need_root.len() {
             0 => format!("{folders}."),
             _ => format!("{folders}: {shown}."),

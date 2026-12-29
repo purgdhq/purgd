@@ -1387,11 +1387,13 @@ fn the_trash_changes_in_its_place_and_keeps_the_cursor() {
     let (status, left) = session.end();
     assert!(!status.success());
     assert!(left[0].starts_with("✓  Restored ") && left[0].ends_with(", 1 item"));
+    let name = |path: &str| format!("   Item {}", &path[1..]);
+    assert_eq!(left[1], name(&second));
     assert!(
-        left[1].starts_with(&format!("✕  ~/{failing}: ")),
+        left[2].starts_with(&format!("✕  ~/{failing}: ")),
         "{left:#?}"
     );
-    assert_eq!(left.len(), 2, "{left:#?}");
+    assert_eq!(left.len(), 3, "{left:#?}");
 }
 
 /// Nothing moves before the log knows, so holding the log holds the first item.
@@ -1429,7 +1431,8 @@ fn ctrl_c_while_restoring_says_what_came_back() {
         more => panic!("{more} came back: {left:#?}"),
     };
     assert_eq!(left.last().unwrap(), stopped);
-    assert_eq!(left.len(), 1 + first.iter().count(), "{left:#?}");
+    // With the name of what came back.
+    assert_eq!(left.len(), 1 + 2 * first.iter().count(), "{left:#?}");
     let is_told = |end| left[0].starts_with("✓  Restored ") && left[0].ends_with(end);
     assert!(first.is_none_or(is_told), "{left:#?}");
 }
@@ -1460,8 +1463,42 @@ fn deleting_in_the_list_asks_and_comes_back_to_it() {
     let (status, left) = session.end();
     assert!(status.success());
     assert!(left[0].starts_with("✓  Deleted "), "{left:#?}");
-    assert!(left[1].starts_with("✓  Restored "), "{left:#?}");
-    assert_eq!(left[2..], ["The Trash is empty."]);
+    assert!(left[2].starts_with("✓  Restored "), "{left:#?}");
+    assert_eq!(left[4..], ["The Trash is empty."]);
+}
+
+/// The list goes, so what stays has to say it all.
+#[test]
+fn leaving_the_trash_names_the_items_with_one_total_each() {
+    let demo = Demo::new();
+    assert!(demo.plain("clean --yes").is_done);
+    // It is in the way of npm at first.
+    let in_the_way = demo.path(".npm/_cacache");
+    fs::create_dir(&in_the_way).unwrap();
+    let mut session = Session::purgd(&demo, "trash", 100, 40);
+    session.wait_for("q leave");
+    let mut act = |keys: &str, said: &str| {
+        session.press(keys);
+        session.wait_for(said);
+        session.press("x");
+        session.wait_until("the list again", |terminal| !terminal.text().contains(said));
+    };
+    // The largest is the first: npm, pip, yarn, thumbnails.
+    act(" r", "✕ ");
+    act("\x1b[B r", "✓  Restored ");
+    act(" r", "✓  Restored ");
+    fs::remove_dir(&in_the_way).unwrap();
+    act("\x1b[A r", "✓  Restored ");
+    session.press(" d");
+    session.wait_for("Keep them");
+    session.press("\x1b[D\r");
+    let (status, left) = session.end();
+    // What failed at first came back in the end.
+    assert!(status.success(), "{left:#?}");
+    assert!(left[0].starts_with("✓  Restored ") && left[0].ends_with(", 3 items"));
+    assert_eq!(left[1], "   pip cache, Yarn cache and npm cache");
+    assert!(left[2].starts_with("✓  Deleted ") && left[2].ends_with(" for good, 1 item"));
+    assert_eq!(left[3..], ["   Thumbnails", "The Trash is empty."]);
 }
 
 #[test]
@@ -1481,7 +1518,7 @@ fn what_was_restored_is_told_before_a_later_error() {
     let (status, left) = session.end();
     assert!(!status.success());
     assert!(left[0].starts_with("✓  Restored "), "{left:#?}");
-    assert!(left[1].starts_with("✕  "), "{left:#?}");
+    assert!(left[2].starts_with("✕  "), "{left:#?}");
 }
 
 #[test]
@@ -1511,14 +1548,16 @@ fn a_long_delete_list_scrolls_and_stays_with_its_result() {
         "{text}"
     );
 
-    // Without room for the list only the result is left.
+    // Without room for the list only the result is left, with the first names.
     let demo = full_demo();
     let mut session = Session::purgd(&demo, "trash delete", 80, 23);
     session.wait_for("Keep them");
     session.press("\x1b[D\r");
     let (_, left) = session.end();
+    assert!(left[0].starts_with("✓  Deleted ") && left[0].ends_with(", 24 items"));
+    let names = left[1..].concat();
     assert!(
-        left.len() == 1 && left[0].starts_with("✓  Deleted "),
+        names.starts_with("   npm cache, pip cache, ") && names.ends_with(" and 14 more"),
         "{left:#?}"
     );
 }

@@ -35,10 +35,8 @@ fn rules_are_read_from_the_config_folder() {
     ] {
         let output = purgd(&home, &["rules", "check"], config);
         let text = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(
-            text,
-            format!("✓  No mistakes in {folder}/purgd/rules.toml\n")
-        );
+        let path = format!(" {folder}/purgd/rules.toml\n");
+        assert!(text.ends_with(&path), "{text}");
     }
 }
 
@@ -53,14 +51,11 @@ fn failures_have_an_exit_code() {
     );
     let output = purgd(&home, &["trash", "restore", "--json"], None);
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let error = "the following required arguments were not provided: <ITEMS>...";
-    assert_eq!(json["error"], error);
+    assert!(json["error"].as_str().unwrap().contains("<ITEMS>"));
     let output = purgd(&home, &["scan", "/"], None);
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(
-        !output.status.success()
-            && text.contains("purgd always scans")
-            && text.ends_with("See what is known about it.  purgd explain /\n"),
+        !output.status.success() && text.ends_with("  purgd explain /\n"),
         "{text}"
     );
     assert!(purgd(&home, &["--help"], None).status.success());

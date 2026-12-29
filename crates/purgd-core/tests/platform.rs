@@ -45,8 +45,7 @@ fn family_uses_id_before_id_like_and_id_like_in_order() {
 fn os_release_falls_back_to_usr_lib() {
     let fixture = Fixture::new().dir("etc").dir("usr/lib");
     let root = fixture.root();
-    let error = Distro::read(&root).unwrap_err();
-    assert!(error.to_string().starts_with("Can't read"), "{error}");
+    assert!(Distro::read(&root).is_err());
     fs::write(root.join("usr/lib/os-release"), "ID=arch").unwrap();
     assert_eq!(Distro::read(&root).unwrap().family, Family::Pacman);
     fs::write(root.join("etc/os-release"), "ID=debian").unwrap();

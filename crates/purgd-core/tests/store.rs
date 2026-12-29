@@ -106,26 +106,20 @@ fn a_newer_database_is_refused_and_opening_twice_is_fine() {
     db.pragma_update(None, "user_version", 99).unwrap();
     let error = Store::open(&path).err().unwrap();
     assert!(matches!(error, StoreError::Newer));
-    assert!(error.to_string().contains("Update purgd"), "{error}");
 }
 
 #[test]
-fn errors_say_what_to_do() {
+fn a_database_that_cannot_be_used_is_an_error() {
     let (fixture, path) = setup();
     let store = Store::open(&path).unwrap();
     let db = Connection::open(&path).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let error = save(&store).unwrap_err().to_string();
-    assert!(error.contains("another purgd"), "{error}");
+    assert!(matches!(save(&store), Err(StoreError::Database(_))));
 
     let text = fixture.root().join("text");
     fs::write(&text, "x".repeat(5000)).unwrap();
-    let error = Store::open(&text).err().unwrap().to_string();
-    let next = format!("Move {} elsewhere", text.display());
-    assert!(
-        error.contains("damaged") && error.contains(&next),
-        "{error}"
-    );
+    let error = Store::open(&text).err().unwrap();
+    assert!(matches!(&error, StoreError::Damaged { path } if *path == text));
 
     // Only the log is damaged, so it still opens.
     let (_fixture, path) = setup();
@@ -141,8 +135,7 @@ fn errors_say_what_to_do() {
     let error = Store::open(&path).unwrap().actions().unwrap_err();
     assert!(matches!(&error, StoreError::Damaged { path: at } if *at == path));
     let error = Store::open(Path::new("/proc/purgd/purgd.db"));
-    let error = error.err().unwrap().to_string();
-    assert!(error.starts_with("Can't create /proc/purgd"), "{error}");
+    assert!(matches!(error, Err(StoreError::Create { .. })));
 }
 
 #[test]

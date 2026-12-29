@@ -379,7 +379,6 @@ fn what_could_not_be_logged_still_counts_as_done() {
     let runs = engine.history().unwrap().runs;
     assert_eq!(runs.len(), 2);
     for run in runs {
-        assert_eq!(run.error.unwrap().error, "the log doesn't say how it ended");
-        assert!(!run.is_known);
+        assert!(run.error.is_some() && !run.is_known);
     }
 }

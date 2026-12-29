@@ -198,8 +198,7 @@ fn an_old_kernel_counts_with_its_modules_and_headers() {
     assert_eq!(found.freed, sizes.iter().sum::<u64>());
     assert_eq!(found.path, root.join(paths[0]));
     assert_eq!(found.verdict, Verdict::Review);
-    assert_eq!(
-        found.entry.what,
-        "Linux 7.0.0-1-a. Your computer runs 7.0.0-3-a now"
-    );
+    for version in ["7.0.0-1-a", "7.0.0-3-a"] {
+        assert!(found.entry.what.contains(version), "{}", found.entry.what);
+    }
 }

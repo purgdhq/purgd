@@ -12,7 +12,7 @@ use crate::moves::{Moves, State};
 use crate::scan::go_on;
 use crate::screen::{
     Line, Pick, Screen, Span, Style, ago, alarm, bold, count, cut, dim, green, label, picking,
-    plain, red, shorten, size, turn,
+    plain, red, shorten, size, split, turn, width_of,
 };
 
 #[derive(Subcommand)]
@@ -338,6 +338,29 @@ fn what(item: &Trashed, path: String, state: Option<&State>, room: usize) -> [Sp
     }
 }
 
+/// The whole path of the row with the cursor, if there was too little room for one of them. It has
+/// the same height for each row, so that nothing moves.
+fn whole_path(items: &[&Trashed], pick: &Pick, screen: &Screen) -> Vec<Line> {
+    let paths = items.iter().map(|item| screen.tidy(&item.path));
+    let paths: Vec<_> = paths.collect();
+    let room = path_room(screen);
+    if paths.iter().all(|path| width_of(path) <= room) {
+        return Vec::new();
+    }
+    let lines = paths.iter().map(|path| split(path, screen.inner()));
+    let lines: Vec<_> = lines.collect();
+    let height = lines.iter().map(Vec::len).max().unwrap_or(0);
+    let here = lines[pick.at.unwrap_or(0)].iter();
+    let mut here: Vec<_> = here.map(|line| vec![plain("  "), plain(line)]).collect();
+    // With an empty line after it.
+    here.resize(height + 1, Vec::new());
+    here
+}
+
+fn path_room(screen: &Screen) -> usize {
+    screen.inner().saturating_sub(12)
+}
+
 /// Shows exactly what would be deleted. After a no there is no `Pick`.
 fn confirm(items: &[&Trashed], screen: &mut Screen) -> Option<Pick> {
     let picture = |pick: &Pick, screen: &Screen| {
@@ -357,6 +380,7 @@ fn confirm(items: &[&Trashed], screen: &mut Screen) -> Option<Pick> {
     (answer == Some(true)).then_some(pick)
 }
 
+/// What is below the list.
 fn question(items: &[&Trashed], pick: &Pick, screen: &Screen) -> Vec<Line> {
     let bytes = size(items.iter().map(|item| item.bytes).sum());
     let number = count(items.len(), "item");
@@ -366,7 +390,9 @@ fn question(items: &[&Trashed], pick: &Pick, screen: &Screen) -> Vec<Line> {
     ];
     let delete = format!("Delete {bytes} for good");
     let buttons = [(Style::Danger, &*delete), (Style::Button, "Keep them")];
-    screen.with_buttons(&question, &buttons, pick.button)
+    let mut lines = whole_path(items, pick, screen);
+    lines.extend(screen.with_buttons(&question, &buttons, pick.button));
+    lines
 }
 
 /// What would be deleted, or is being deleted, above `below`.
@@ -378,7 +404,7 @@ fn listed(
     view: &dyn Fn(usize) -> (usize, String),
     screen: &Screen,
 ) -> Vec<Line> {
-    let room = screen.inner().saturating_sub(12);
+    let room = path_room(screen);
     let rows = items.iter().enumerate().map(|(i, item)| {
         let state = states.map(|states| &states[i]);
         let start = match state {

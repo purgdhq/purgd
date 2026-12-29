@@ -1677,6 +1677,57 @@ fn a_stopped_installer_leaves_nothing_running() {
     assert!(is_clean(&fixture));
 }
 
+/// The path is what somebody decides by, so it can't only be there with a gap in the middle.
+#[test]
+fn the_whole_path_is_there_before_deleting_for_good() {
+    let long = format!("{}/{}", "long-folder-".repeat(9), "日本語 name ".repeat(9));
+    let long = long.trim_end();
+    let rules = format!("[[entry]]\npath = '~/{long}'\nverdict = 'safe'\n");
+    let demo = Demo::with_rules(&rules);
+    fs::create_dir_all(demo.path(long)).unwrap();
+    fs::write(demo.path(long).join("a"), vec![1; 5_000_000]).unwrap();
+    assert!(demo.plain("clean --yes").is_done);
+    for columns in [100, 60, 40] {
+        let mut session = Session::purgd(&demo, "trash delete", columns, 40);
+        session.wait_for("Keep them");
+        // Where each line is, without what is said about the row with the cursor.
+        let places = |text: &str| {
+            let start = |line: &str| line.chars().skip(4).take(12).collect::<String>();
+            let place = |part| text.lines().position(|line| line.contains(part)).unwrap();
+            (
+                start(text.lines().nth(2).unwrap()),
+                place(".npm"),
+                place("Keep them"),
+            )
+        };
+        let first = session.terminal.text();
+        let below = |text: &str| {
+            let lines = text.lines().skip_while(|line| !line.contains("thumbnails"));
+            let lines = lines.skip(1).take_while(|line| !line.contains("?  Delete"));
+            lines
+                .map(|line| line.strip_prefix("  ").unwrap_or(line))
+                .collect::<String>()
+        };
+        assert_eq!(below(&first), format!("~/{long}"), "{first}");
+        session.press("\x1b[B");
+        session.wait_for_pictures(1);
+        let second = session.terminal.text();
+        assert_eq!(below(&second), "~/.npm/_cacache", "{second}");
+        assert_eq!(places(&first), places(&second));
+        session.press(ESCAPE);
+        session.end();
+    }
+    // Only if it says something new.
+    assert!(demo.plain("trash restore npm pip yarn thumbnails").is_done);
+    assert!(demo.plain("clean pip --yes").is_done);
+    let mut session = Session::purgd(&demo, "trash delete pip", 100, 40);
+    session.wait_for("Keep them");
+    assert_eq!(session.terminal.text().matches(".cache/pip").count(), 1);
+    session.press("\x1b[D\r");
+    let (status, left) = session.end();
+    assert!(status.success() && left.len() == 3, "{left:#?}");
+}
+
 /// It is for good, so this is about files that nothing brings back.
 #[test]
 fn deleting_without_names_spares_what_others_put_in_the_trash() {

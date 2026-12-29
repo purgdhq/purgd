@@ -787,6 +787,19 @@ fn shorten_path(text: &str, width: usize) -> Option<String> {
         .find(|path| is_path && width_of(path) <= width)
 }
 
+/// All of a text that must not be shortened, whatever is in it.
+pub fn split(text: &str, width: usize) -> Vec<String> {
+    let text = printable(text);
+    let (mut rest, mut lines) = (&*text, Vec::new());
+    while !rest.is_empty() {
+        // No character is wider than two.
+        let line = take(rest.chars(), width.max(2));
+        rest = &rest[line.len()..];
+        lines.push(line);
+    }
+    lines
+}
+
 fn take(chars: impl Iterator<Item = char>, width: usize) -> String {
     let mut used = 0;
     let fits = |c: &char| {

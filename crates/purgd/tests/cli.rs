@@ -51,6 +51,10 @@ fn failures_have_an_exit_code() {
         !output.status.success() && json["next"].is_string(),
         "{json}"
     );
+    let output = purgd(&home, &["trash", "restore", "--json"], None);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let error = "the following required arguments were not provided: <ITEMS>...";
+    assert_eq!(json["error"], error);
     let output = purgd(&home, &["scan", "/"], None);
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(

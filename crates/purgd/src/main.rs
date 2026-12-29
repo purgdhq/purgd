@@ -101,7 +101,10 @@ fn main() -> ExitCode {
     let result = match Cli::try_parse() {
         Err(error) if screen.options.json && error.use_stderr() => {
             let text = error.to_string();
-            let text = text.lines().next().unwrap_or_default();
+            // What is wrong can take more lines, up to an empty one.
+            let lines = text.lines().map(str::trim);
+            let text: Vec<_> = lines.take_while(|line| !line.is_empty()).collect();
+            let text = text.join(" ");
             let text = text.trim_start_matches("error: ");
             Err(Failure::with_command(
                 text,

@@ -8,6 +8,7 @@ use purgd_core::platform::Home;
 use purgd_core::store::{Store, StoreError, What};
 use purgd_fixtures::Fixture;
 use rusqlite::Connection;
+use rusqlite::types::Value;
 
 fn setup() -> (Fixture, PathBuf) {
     let fixture = Fixture::new();
@@ -177,7 +178,7 @@ fn history_names_the_largest_first() {
 
 /// The rows are as 0.1.1 wrote them, with both sentences in one text.
 #[test]
-fn history_reads_the_log_of_an_older_purgd() {
+fn the_log_of_an_older_purgd_is_split_once_and_loses_nothing() {
     let home = Home::new(Fixture::new().root().join("me"));
     let path = home.data().join("purgd/purgd.db");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -197,6 +198,35 @@ fn history_reads_the_log_of_an_older_purgd() {
         ("clean", "It has to stay: Mine.", ""),
         ("clean", rules, "/home/a. b/rules.toml, line 1: x."),
         ("clean", "/home/a. b is inside and has to stay.", ""),
+        ("clean", "In use by a.", "Close it, then run again."),
+        (
+            "clean",
+            "Can't read /home/a. b: x.",
+            "Check that it exists and that you are allowed to read it.",
+        ),
+        (
+            "clean",
+            "It is or goes through a symlink.",
+            "Use the real path instead.",
+        ),
+        ("clean", "It's something else now.", "Scan again."),
+        (
+            "clean",
+            "You may not change it.",
+            "Check who owns it and its folder.",
+        ),
+        (
+            "restore",
+            "The folder it was in is gone.",
+            "Create that first.",
+        ),
+        (
+            "restore",
+            "The Trash doesn't say where it was.",
+            "Move it out yourself.",
+        ),
+        // Nobody knows this one, so it stays whole.
+        ("delete", "It broke. Do something about it.", ""),
         (
             "restore",
             "It's something else now.",
@@ -228,13 +258,27 @@ fn history_reads_the_log_of_an_older_purgd() {
         assert_eq!((&*why.error, &*why.next), (error, next));
         assert!(run.is_known);
     }
-    // Reading doesn't change it.
-    let db = Connection::open(&path).unwrap();
-    let query =
-        "SELECT user_version, (SELECT result FROM actions WHERE id = 3) FROM pragma_user_version";
-    let found: (i64, String) = db.query_row(query, [], |row| row.try_into()).unwrap();
-    assert_eq!(
-        found,
-        (4, "In use by a, b. Close them, then run again.".to_owned())
-    );
+    // Opening it again changes nothing more.
+    let read = || {
+        let db = Connection::open(&path).unwrap();
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        let query =
+            "SELECT id, time, what, path, bytes, item, run, result, next, command FROM actions";
+        let mut query = db.prepare(query).unwrap();
+        let rows = query.query_map([], |row| {
+            (0..10)
+                .map(|column| row.get::<_, Value>(column))
+                .collect::<Result<Vec<_>, _>>()
+        });
+        (
+            version,
+            rows.unwrap().collect::<Result<Vec<_>, _>>().unwrap(),
+        )
+    };
+    let before = read();
+    assert_eq!((before.0, before.1.len()), (5, rows.len() + 2));
+    engine.history().unwrap();
+    assert_eq!(read(), before);
 }

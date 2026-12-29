@@ -18,11 +18,12 @@ use crate::failure::Failure;
 use crate::walker::now;
 
 /// Add new steps at the end and never change one that was released.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("store/1.sql"),
     include_str!("store/2.sql"),
     include_str!("store/3.sql"),
     include_str!("store/4.sql"),
+    include_str!("store/5.sql"),
 ];
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
@@ -90,16 +91,25 @@ impl What {
 }
 
 impl Status {
-    fn from_log(text: &str) -> Self {
-        match text {
+    /// The columns `result`, `next` and `command` in the log.
+    fn columns(&self) -> [&str; 3] {
+        match self {
+            Self::Started => ["started", "", ""],
+            Self::Done => ["done", "", ""],
+            Self::Failed(why) => [&why.error, &why.next, &why.command],
+        }
+    }
+
+    fn from_log([result, next, command]: [String; 3]) -> Self {
+        match &*result {
             "started" => Self::Started,
             "done" => Self::Done,
-            why => Self::Failed(Failure::from_log(why)),
+            _ => Self::Failed(Failure::with_command(result, next, command)),
         }
     }
 }
 
-/// The same in the log and in JSON.
+/// In one text, such as for JSON.
 impl fmt::Display for Status {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -185,11 +195,11 @@ impl Store {
 
     /// Replaces the action in this row, if there is one. Returns the row.
     pub(crate) fn log(&self, row: Option<i64>, action: &Action) -> Result<i64> {
-        let result = action.result.to_string();
-        debug_assert_eq!(Status::from_log(&result), action.result);
+        let [result, next, command] = action.result.columns();
         let done = self.db.execute(
-            "INSERT OR REPLACE INTO actions (id, time, what, path, name, bytes, result, item, run)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO actions
+                (id, time, what, path, name, bytes, result, next, command, item, run)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 row,
                 action.time,
@@ -198,6 +208,8 @@ impl Store {
                 action.name.as_ref().map(|name| name.as_bytes()),
                 action.bytes as i64,
                 result,
+                next,
+                command,
                 action.item,
                 self.run,
             ],
@@ -222,8 +234,8 @@ impl Store {
     }
 
     fn read_actions(&self) -> Result<Vec<Action>> {
-        let query =
-            "SELECT time, what, path, name, bytes, result, item, run FROM actions ORDER BY id";
+        let query = "SELECT time, what, path, name, bytes, item, run, result, next, command
+                FROM actions ORDER BY id";
         let mut query = self.db.prepare(query)?;
         let rows = query.query_map([], |row| {
             Ok(Action {
@@ -232,10 +244,10 @@ impl Store {
                 path: OsString::from_vec(row.get(2)?).into(),
                 name: row.get::<_, Option<_>>(3)?.map(OsString::from_vec),
                 bytes: number(row, 4)?,
-                result: Status::from_log(row.get_ref(5)?.as_str()?),
-                item: row.get(6)?,
+                item: row.get(5)?,
+                run: row.get(6)?,
+                result: Status::from_log([row.get(7)?, row.get(8)?, row.get(9)?]),
                 unlogged: None,
-                run: row.get(7)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -426,3 +438,32 @@ impl fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_gives_back_every_result_as_it_was() {
+        let all = [
+            Status::Started,
+            Status::Done,
+            Status::Failed(Failure::new("/home/a. b is inside. Scan again.", "")),
+            Status::Failed(Failure::new(
+                "In use by a, b. c.",
+                "Close them, then run again.",
+            )),
+            Status::Failed(Failure::with_command("No.", "Look.", "purgd scan")),
+        ];
+        let (store, copy) = (Store::in_memory().unwrap(), Store::in_memory().unwrap());
+        for result in &all {
+            let action = Action::new(What::Clean, Path::new("/a"), 1, result.clone());
+            store.log(None, &action).unwrap();
+        }
+        copy.log_all(&store).unwrap();
+        for store in [store, copy] {
+            let found = store.actions().unwrap().into_iter();
+            assert_eq!(found.map(|action| action.result).collect::<Vec<_>>(), all);
+        }
+    }
+}

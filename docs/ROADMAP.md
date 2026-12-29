@@ -11,26 +11,22 @@ What purgd does today, what comes next, and the decisions that shape it. Plans c
 
 ## Done
 
-- A read-only scanner: each filesystem walked in parallel, symlinks never followed, hardlinks counted once, private folders sized without listing.
-- A catalog of known locations with plain explanations, grouped by distro family, plus user rules in `~/.config/purgd/rules.toml`.
-- One exact size per item, including space shared through btrfs or XFS copies.
-- purgd's own freedesktop Trash in the home folder, with restore, delete for good, and a log of every action.
-- Cleaning plans, with every item checked again at the moment it moves.
-- What other programs leave behind: old Snap revisions, unused Flatpak runtimes and old kernels, each with the command that removes it.
-- The first releases, 0.1, for testers, to learn from machines other than the maintainer's.
-- Old installers, disk images and unused AppImages in Downloads, which always need a look. A `.deb` that is installed or has a newer one next to it is found at once.
-- Downloads that you also have in Documents, Pictures or Videos, or twice in Downloads. Every byte is compared before one moves.
-- The `purgd` command: `scan`, `explain`, `clean`, `trash`, `history` and `rules`, with `--json`.
+What each release brought is in the [changelog](../CHANGELOG.md).
+
+- **The engine:** a read-only scanner, a catalog of known locations, one exact size for each item, and your own rules.
+- **Cleaning you can undo:** a plan first, each item checked again as it moves, and purgd's own freedesktop Trash.
+- **The `purgd` command,** with `--json` for scripts.
+- **What other programs leave behind:** old Snap versions, unused Flatpak runtimes and old kernels.
+- **Downloads:** old installers, unused AppImages and copies of files you have elsewhere.
 
 ## Next
 
-1. **More locations.** One small change each, in this order:
-   - installers that are no longer needed, without waiting 30 days, as for `.deb` now. First Fedora: read the header of the `.rpm` and `rpmdb.sqlite`, proven in a Fedora container in CI. Then Flatpak: whether this app is installed;
-   - clutter: exact duplicates elsewhere, and similar photos last;
-   - **`purgd remove <app>`:** an app and everything tied to it (cache, settings, data, menu entries, login items), each item explained. The app itself goes through its package tool with the exact command shown, and leftovers go to the Trash. Settings and data need a look first. The same work finds what already-removed apps left behind.
-2. **Schedules.** `purgd schedule weekly` installs a systemd user timer that cleans only Safe items chosen by rules, logs it and sends a notification.
-3. **Privileged helper.** A read-only scanner reached over D-Bus and authorized by polkit, for system folders and other users' homes (sizes only). System cleanups such as `apt clean` become fixed polkit actions, each with its own prompt.
-4. **Hardening.** Fuzzed path checks, race tests, resource budgets enforced in CI, and Fedora and Arch test containers.
+1. **More installers.** `.rpm` and Flatpak downloads found as soon as they're installed, as `.deb` files are now.
+2. **More copies.** Exact duplicates outside Downloads, and after that similar photos.
+3. **`purgd remove <app>`.** An app and all that belongs to it: cache, settings, data and menu entries, each explained. The app itself is removed by its package tool, with the command shown. The rest goes to the Trash, and settings and data need a look first. This also finds what apps left behind that are already gone.
+4. **`purgd schedule weekly`.** A systemd user timer that cleans only Safe items, logs it and tells you.
+5. **System folders.** A read-only scanner with its own polkit prompt, for system folders and the sizes of other users' homes. Cleanups such as `apt clean` become fixed actions, each with its own prompt.
+6. **Hardening.** Fuzzed path checks, race tests, and limits on time and memory checked in CI.
 
 ## Later
 

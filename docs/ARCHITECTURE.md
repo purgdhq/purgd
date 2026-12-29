@@ -27,12 +27,23 @@ Planned, not there yet: `purgd-app`, the desktop app, and `purgd-helper`, the re
 | `catalog` | *What is this folder?* | The built-in `catalog.toml` (data, one entry per known location) and the user's `rules.toml`. Patterns are in `catalog/pattern.rs`. Protected entries win everywhere. |
 | `assess` | *Is it safe?* | Turns a scan and the catalog into findings, each with a verdict and one exact size: the bytes freed if it alone is cleaned. Also gives the exact total for any selection. |
 | `leftovers` | *What do other programs keep?* | What nothing uses any more: old Snap revisions, unused Flatpak runtimes (`leftovers/flatpak.rs`) and old kernels (`leftovers/kernels.rs`). Reads the files of snapd, flatpak and dpkg, runs nothing, and only names the command that removes them. |
-| `dpkg` | *Which version is this?* | The packages that Debian and Ubuntu have installed, what a `.deb` says about itself, and which of two versions is newer. `dpkg/run.rs` is the only place where purgd runs a program: `/usr/bin/dpkg-deb --ctrl-tarfile`, as a `.deb` is compressed and reading it ourselves needs more crates. It only prints, and nothing in the package is run or unpacked to the disk. With fixed arguments, no shell, an empty environment, and limits on time and output. |
-| `downloads` | *Which downloads were only for installing?* | Old installers and disk images right in the Downloads folder. The name and the first bytes must agree, and it stays if anything is unclear. Always needs a look. They wait 30 days, but not if that version or a newer one is installed, or a newer one is next to it (`downloads/packages.rs`, only for `.deb`). `downloads/copies.rs` finds downloads that are in Documents, Pictures or Videos too, or in Downloads itself with a number in the name: a scan reads three small parts of files with the same size, at most 1,000 files. Every byte is compared before anything is called the same, and again right before it moves. |
+| `dpkg` | *Which version is this?* | The packages that Debian and Ubuntu have installed, what a `.deb` says about itself, and which of two versions is newer. |
+| `downloads` | *Which downloads aren't needed any more?* | Old installers and disk images (`downloads/packages.rs` for `.deb`), and copies of files that are elsewhere (`downloads/copies.rs`). [More below](#downloads). |
 | `clean` | *Remove it safely.* | Builds a plan (ready or refused, with reasons), then checks each item again at the moment it moves. On btrfs and XFS, space shared with other files isn't counted as freed (`clean/fiemap.rs`, the only `unsafe` in purgd). |
 | `trash` | *Remove it, but keep it.* | purgd's own freedesktop Trash: moves with `openat2` and `renameat2`, refuses symlinks anywhere in the path and other drives. Restore and permanent delete act only on items as they were listed. |
 | `store` | *What happened before?* | SQLite in `$XDG_DATA_HOME/purgd`: the totals of each scan (never what it found), the action log (every move, restore and delete), and remembered reviews. Migrations are `store/N.sql`. |
 | `engine` | *One door in.* | The single API that front ends call: scan, explain, plan, clean, trash, history, rules. Results serialize to JSON for `--json`. |
+
+### Downloads
+
+Everything found here always needs a look.
+
+- **Installers:** the name and the first bytes must agree, and a file stays if anything is unclear. It is offered after 30 days. A `.deb` is offered at once if that version or a newer one is installed, or a newer one is next to it.
+- **Copies:** a scan reads three small parts of files with the same size, at most 1,000 files. Every byte is compared before anything is called a copy, and again right before it moves.
+
+### The one program that purgd runs
+
+A `.deb` is compressed, and reading it ourselves would need more crates. So `dpkg/run.rs` runs the system's own `/usr/bin/dpkg-deb --ctrl-tarfile`, which only prints. It gets fixed arguments, no shell, an empty environment, and limits on time and output. Nothing in the package is run or unpacked to the disk.
 
 ## Where each safety rule is enforced
 

@@ -12,14 +12,7 @@ Thanks for your interest in purgd. It's a disk cleaner, so every change can affe
 
 ## The safety rules
 
-purgd has eleven safety rules in [AGENTS.md](AGENTS.md). They are non-negotiable. For example:
-- scanning never changes anything;
-- cleaning only moves to the Trash;
-- Keep and Protected items are never cleaned;
-- every item is checked again at the moment of cleaning;
-- symlinks are never followed;
-- private folders are never listed;
-- nothing found on disk is ever run.
+The rules in [AGENTS.md](AGENTS.md) protect people's files and are not negotiable: scanning changes nothing, cleaning only moves to the Trash, and every item is checked again as it moves. Read all eleven before you change anything near cleaning.
 
 A pull request that weakens any rule will not be merged unless the maintainer has agreed to it in an issue first.
 
@@ -38,13 +31,7 @@ cargo test --workspace
 
 ## Project layout
 
-| Crate | What it is |
-|---|---|
-| `purgd-core` | The engine: walker, catalog, assessment, store, Trash and cleanup. **All safety checks live here, once.** |
-| `purgd` | The CLI. Thin: parses arguments, calls the engine, prints. |
-| `purgd-fixtures` | Builds fake folder trees for tests. |
-
-The CLI and the future desktop app never implement cleanup logic themselves; they call the engine.
+All logic and every safety check live in one engine, `purgd-core`. The CLI, `purgd`, only parses arguments, calls the engine and prints. [ARCHITECTURE.md](docs/ARCHITECTURE.md) shows what each module does and where each safety rule is enforced.
 
 ## Code guidelines
 

@@ -15,7 +15,17 @@ A disk cleaner for Linux that explains before it cleans.
 
 </div>
 
-> **0.1, for testers.** purgd works and is tested, but it hasn't met many real machines yet. Cleaning only moves things to the Trash, so you can undo it. Please [report anything odd](https://github.com/purgdhq/purgd/issues/new/choose).
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/purgdhq/purgd/main/install.sh | sh
+```
+
+This installs purgd for your user, with no sudo. Then run `purgd scan`. It only looks, and changes nothing.
+
+You can also [read the script first or build from source](#other-ways-to-install).
+
+> **Early release.** purgd is well tested, but hasn't met many real machines yet. Please [report anything odd](https://github.com/purgdhq/purgd/issues/new/choose).
 
 ## Why purgd
 
@@ -50,9 +60,18 @@ Most cleaners show a big number and a button. purgd tells you what each item is 
 
 <img src="docs/images/trash.png" alt="purgd trash: the items purgd moved, ready to restore or delete" width="820">
 
-## What it scans
+## What it finds
 
-- **Scanned:** the drive your system is on, your home folder unless it's on a network drive, and `/home`, `/var`, `/opt`, `/srv`, `/usr` and `/boot` if they have drives of their own.
+- **Caches** of package managers, browsers, editors and apps, from over 150 known locations.
+- **Build output** in your projects, such as `target` and `node_modules`.
+- **Old installers** in Downloads, and files there that you also have somewhere else.
+- **AI models and Python environments**, also in folders you moved.
+- **What other programs leave behind:** old Snap versions, unused Flatpak runtimes and old kernels, each with the command that removes it.
+- **Hidden space** that no file accounts for, such as snapshots and deleted files that are still open.
+
+### Where it looks
+
+- **Included:** the drive your system is on, your home folder unless it's on a network drive, and `/home`, `/var`, `/opt`, `/srv`, `/usr` and `/boot` if they have drives of their own.
 - **Left out:** USB and network drives, containers, and any other separate drive, such as an internal one at `/data`.
 
 purgd cleans only inside your home folder. For the rest, it shows the command if there is one.
@@ -66,11 +85,12 @@ purgd cleans only inside your home folder. For the rest, it shows the command if
 | `purgd explain hidden` | Says where used space is that no file accounts for |
 | `purgd clean` | Shows the plan, asks, then moves the chosen items to the Trash |
 | `purgd clean --yes` | Moves every Safe item without asking. Never touches Needs a look |
+| `purgd clean --review <item>` | Also offers an item that needs a look |
 | `purgd trash` | Lists what purgd moved, to restore or delete for good |
 | `purgd history` | Shows every clean, restore and delete, with sizes |
 | `purgd rules` | Shows your own rules. `purgd rules check` finds mistakes in them |
 
-Sizes on screen are rounded to be easy to read, and every one is exact underneath. Add `--json` to any command for output other programs can read, with sizes in bytes. Piped output is plain text.
+Add `--json` to any command for exact sizes in bytes, in a form that scripts can read. Piped output is plain text.
 
 ## How it decides
 
@@ -121,23 +141,17 @@ purgd moves files, so it holds itself to strict rules. Every one has a test that
 
 How each rule is enforced and tested is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#where-each-safety-rule-is-enforced).
 
-## Install
+## Other ways to install
 
-One command installs purgd for your user, with no sudo:
+### Read the script first
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/purgdhq/purgd/main/install.sh | sh
-```
-
-It downloads the build for your machine from GitHub, checks it against its checksum and puts it in `~/.local/bin`. To read the script first:
+The installer downloads the build for your machine from GitHub, checks it against its checksum and puts it in `~/.local/bin`.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/purgdhq/purgd/main/install.sh
 less install.sh
 sh install.sh
 ```
-
-To uninstall, delete `~/.local/bin/purgd`.
 
 ### From source
 
@@ -150,19 +164,15 @@ cargo build --release
 ./target/release/purgd scan
 ```
 
-## Roadmap
+### Uninstall
 
-- [x] Scanning, explaining and cleaning in the terminal
-- [x] More locations: old Snap versions, unused Flatpak runtimes, old kernels
-- [x] First release for testers
-- [ ] System items through a safe, read-only helper
-- [ ] A desktop app
+Delete `~/.local/bin/purgd`. Your rules are in `~/.config/purgd`, and the history is in `~/.local/share/purgd`.
 
 ## Contributing
 
-Contributions are welcome, especially entries for apps and tools purgd doesn't know yet. Start with [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, see [SECURITY.md](SECURITY.md).
+Contributions are welcome, especially entries for apps and tools purgd doesn't know yet. Start with [CONTRIBUTING.md](CONTRIBUTING.md). Security problems go through [SECURITY.md](SECURITY.md), never a public issue.
 
-More: [how the code is organised](docs/ARCHITECTURE.md), [the roadmap](docs/ROADMAP.md) and the [changelog](CHANGELOG.md).
+See also [how the code is organised](docs/ARCHITECTURE.md), [what comes next](docs/ROADMAP.md) and [what changed](CHANGELOG.md).
 
 ## License
 

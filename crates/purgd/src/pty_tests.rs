@@ -874,17 +874,30 @@ fn rows_stay_from(first: usize, rows: &[String], terminal: &Terminal) {
     }
 }
 
+/// Folders that can take the place of others. They have to be there before the scan: a new one can
+/// get the number of something that a program had open during it.
+fn replacements(demo: &Demo, names: &[&str]) {
+    for name in names {
+        fs::create_dir(demo.path(&format!("new-{name}"))).unwrap();
+    }
+}
+
+/// Then it is no longer what was scanned.
+fn replace(demo: &Demo, name: &str) {
+    fs::rename(demo.path(name), demo.path(&format!("old-{name}"))).unwrap();
+    fs::rename(demo.path(&format!("new-{name}")), demo.path(name)).unwrap();
+}
+
 #[test]
 fn after_a_yes_the_list_stays_and_says_what_happened() {
     let demo = long_demo();
+    replacements(&demo, &["f15"]);
     let mut session = Session::purgd(&demo, "clean", 100, 50);
     session.wait_for("to the Trash?");
     // The first one stays.
     session.press(" ");
     session.wait_for("23 items");
-    // It is no longer what was scanned.
-    fs::rename(demo.path("f15"), demo.path("old")).unwrap();
-    fs::create_dir(demo.path("f15")).unwrap();
+    replace(&demo, "f15");
     let before = shown(&session.terminal);
     let first = session.terminal.pictures.len();
     session.press("\r");
@@ -933,13 +946,11 @@ fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
         // Without a question, purgd has to wait from the start, where it reads the rules too.
         let mut gate = (!is_asked).then(new_gate);
         let changed = ["f10", "f13", "f16", "f19", "f22", "f25", "f28"];
+        replacements(&demo, &changed);
         let mut session = Session::purgd(&demo, words, 100, 24);
         if is_asked {
             session.wait_for("to the Trash?");
-            for name in changed {
-                fs::rename(demo.path(name), demo.path(&format!("old-{name}"))).unwrap();
-                fs::create_dir(demo.path(name)).unwrap();
-            }
+            changed.iter().for_each(|name| replace(&demo, name));
             gate = Some(new_gate());
             session.press("\r");
         } else {

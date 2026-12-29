@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, exit};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, thread};
@@ -41,7 +42,7 @@ fn inside() {
     let (root, words) = (env::var_os("ROOT").unwrap(), env::var("WORDS").unwrap());
     let mut screen = Screen::stdout();
     screen.print([plain(START)]);
-    let stop = AtomicBool::new(false);
+    let stop = Arc::new(AtomicBool::new(false));
     let at_once = || Ok::<_, ()>(());
     let until_stopped = || {
         while !stop.load(Ordering::Relaxed) {
@@ -96,7 +97,12 @@ fn inside() {
         _ => {
             let without = words.strip_prefix("without colours: ");
             screen.is_fancy &= without.is_none();
-            let words = without.unwrap_or(&words).split(' ');
+            let words = without.unwrap_or(&words);
+            let without = words.strip_prefix("without keys: ");
+            if without.is_some() {
+                dup2_stdin(File::open("/dev/null").unwrap()).unwrap();
+            }
+            let words = without.unwrap_or(words).split(' ');
             let words = ["purgd"].into_iter().chain(words);
             let cli = Cli::try_parse_from(words).unwrap();
             screen.options = cli.options;
@@ -371,6 +377,23 @@ impl Session {
             self.read(Duration::from_millis(5));
             let is_late = start.elapsed() > Duration::from_secs(30);
             assert!(!is_late, "nothing waits:\n{}", self.terminal.text());
+        }
+    }
+
+    /// Returns once purgd has read them, so whoever waits at the pipe after this is the next one.
+    fn give(&mut self, mut file: File, gate: &Gate) {
+        file.write_all(gate.rules.as_bytes()).unwrap();
+        while ioctl_fionread(&file).unwrap() > 0 && self.child.try_wait().unwrap().is_none() {
+            self.read(Duration::from_millis(1));
+        }
+        drop(file);
+        let files = format!("/proc/{}/fd", self.child.id());
+        let has_pipe = || {
+            let mut files = fs::read_dir(&files).into_iter().flatten().flatten();
+            files.any(|file| fs::read_link(file.path()).is_ok_and(|path| path == gate.path))
+        };
+        while has_pipe() {
+            self.read(Duration::from_millis(1));
         }
     }
 
@@ -1104,6 +1127,74 @@ fn ctrl_c_halfway_shows_what_moved_and_what_did_not() {
     }
     // None after the last one that was let go.
     assert!(moved == done - 4 && moved < 20, "{moved} of {done}: {text}");
+}
+
+/// How many items are in the Trash.
+fn moved(demo: &Demo) -> usize {
+    let files = fs::read_dir(demo.path(".local/share/Trash/files"));
+    files.map_or(0, |files| files.count())
+}
+
+/// Ctrl+C while the third item moves. Nobody reads keys, so it is a signal.
+fn stop_at_third(demo: &Demo, words: &str) -> (ExitStatus, Vec<String>) {
+    let gate = Gate::new(demo, long_rules());
+    let mut session = Session::purgd(demo, words, 100, 50);
+    // The first time is before the scan.
+    let rules = session.waiting(&gate).unwrap();
+    session.give(rules, &gate);
+    let mut done = 0;
+    loop {
+        let Some(rules) = session.waiting(&gate) else {
+            break session.end();
+        };
+        if done == 2 {
+            session.send(Signal::INT);
+        }
+        session.give(rules, &gate);
+        done += 1;
+    }
+}
+
+#[test]
+fn ctrl_c_without_keys_finishes_the_item_and_says_what_moved() {
+    for words in ["without colours: clean --yes", "without keys: clean --yes"] {
+        let demo = long_demo();
+        let (status, left) = stop_at_third(&demo, words);
+        let text = left.join("\n");
+        assert_eq!(status.code(), Some(130), "{words}: {text}");
+        let moved = moved(&demo);
+        assert!((3..24).contains(&moved), "{words}: {text}");
+        assert!(
+            text.contains(&format!(", {moved} items, to the Trash")),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("!  Stopped. The rest stays where it was."),
+            "{text}"
+        );
+        // The log knows how all of them ended.
+        let history = demo.engine.history().unwrap();
+        assert!(history.runs.iter().all(|run| run.is_known), "{words}");
+        assert_eq!(history.runs[0].items.len(), moved, "{words}");
+    }
+}
+
+#[test]
+fn a_second_ctrl_c_without_keys_ends_it_at_once() {
+    let demo = long_demo();
+    let gate = Gate::new(&demo, long_rules());
+    let mut session = Session::purgd(&demo, "without colours: clean --yes", 100, 50);
+    let rules = session.waiting(&gate).unwrap();
+    session.give(rules, &gate);
+    let _never_answered = session.waiting(&gate).unwrap();
+    // The first one can still be on its way when the second comes, and then they count as one.
+    let start = Instant::now();
+    while session.child.try_wait().unwrap().is_none() {
+        session.send(Signal::INT);
+        session.read(Duration::from_millis(10));
+        assert!(start.elapsed() < Duration::from_secs(30), "still running");
+    }
+    assert_eq!(session.finish().signal(), Some(Signal::INT.as_raw()));
 }
 
 #[test]

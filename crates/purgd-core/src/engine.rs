@@ -8,6 +8,7 @@ mod trash;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub use self::find::find;
@@ -38,8 +39,8 @@ pub struct Engine {
     pub now: fn() -> i64,
     mounts: Vec<Mount>,
     catalog: Catalog,
-    /// Set this to stop early. What was started is finished first.
-    pub stop: AtomicBool,
+    /// Set this to stop early, from anywhere. What was started is finished first.
+    pub stop: Arc<AtomicBool>,
 }
 
 /// A scan with what it found. Items are indexes in [`Report::items`].
@@ -61,7 +62,7 @@ impl Engine {
     pub fn new(home: Home, mounts: Vec<Mount>) -> Result<Self> {
         let mut catalog = Catalog::new(&home, Distro::current()?.family);
         catalog.load_rules(&home.config().join("purgd/rules.toml"));
-        let stop = AtomicBool::new(false);
+        let stop = Arc::default();
         Ok(Self {
             home,
             root: "/".into(),

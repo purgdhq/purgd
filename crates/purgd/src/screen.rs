@@ -3,6 +3,7 @@ use std::io::{self, IsTerminal, Write};
 use std::ops::Range;
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 use std::{env, iter, thread};
@@ -11,7 +12,7 @@ use purgd_core::store::Action;
 use purgd_core::walker::DAY;
 
 use crate::Options;
-use crate::keys::{self, Drawn, Key, Keys};
+use crate::keys::{self, Drawn, Key, Keys, Listening};
 
 const TICK: Duration = Duration::from_millis(85);
 /// Wider than this, lines get hard to follow.
@@ -549,7 +550,7 @@ impl Screen {
 
     pub fn working<T: Send, E: Send>(
         &mut self,
-        stop: &AtomicBool,
+        stop: &Arc<AtomicBool>,
         name: &str,
         work: impl FnOnce() -> Result<T, E> + Send,
     ) -> Result<T, E> {
@@ -561,15 +562,32 @@ impl Screen {
     /// says how the work ended.
     pub fn during<T: Send, E: Send>(
         &mut self,
+        stop: &Arc<AtomicBool>,
+        picture: &dyn Fn(Span, &Self) -> Vec<Line>,
+        work: impl FnOnce() -> Result<T, E> + Send,
+    ) -> Result<T, E> {
+        let keys = if self.is_fancy { self.keys() } else { None };
+        // Without keys, Ctrl+C is a signal.
+        let is_heard = self.is_real && keys.is_none();
+        let _listening = is_heard.then(|| Listening::new(stop));
+        let result = match self.is_fancy {
+            true => self.draw_during(keys.as_ref(), stop, picture, work),
+            false => {
+                self.remove_picture();
+                work()
+            }
+        };
+        self.is_stopped |= stop.load(Ordering::Relaxed);
+        result
+    }
+
+    fn draw_during<T: Send, E: Send>(
+        &mut self,
+        keys: Option<&Keys>,
         stop: &AtomicBool,
         picture: &dyn Fn(Span, &Self) -> Vec<Line>,
         work: impl FnOnce() -> Result<T, E> + Send,
     ) -> Result<T, E> {
-        if !self.is_fancy {
-            self.remove_picture();
-            return work();
-        }
-        let keys = self.keys();
         let (is_done, drawer) = (AtomicBool::new(false), thread::current());
         let result = thread::scope(|scope| {
             let worker = scope.spawn(|| {
@@ -586,9 +604,8 @@ impl Screen {
                 }
                 self.measure();
                 self.draw(&picture(green(*spinner), self));
-                match &keys {
+                match keys {
                     Some(keys) if keys.next(Some(TICK)) == Some(Key::Interrupt) => {
-                        self.is_stopped = true;
                         stop.store(true, Ordering::Relaxed);
                     }
                     Some(_) => {}

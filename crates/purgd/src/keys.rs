@@ -1,16 +1,17 @@
 //! Ctrl+C is a key here too, so that purgd can finish what it is doing and restore the terminal.
 
 use std::io::{IsTerminal, PipeReader, PipeWriter, Read, Stdin, Write, pipe, stdin, stdout};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
-use std::{iter, mem, process, thread};
+use std::{fs, iter, mem, process, thread};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::retry_on_intr;
 use rustix::process::getpgrp;
 use rustix::termios::{LocalModes, OptionalActions, Termios, tcgetattr, tcgetpgrp, tcsetattr};
 use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP, SIGWINCH};
-use signal_hook::iterator::Signals;
+use signal_hook::iterator::{Handle, Signals};
 use signal_hook::low_level::emulate_default_handler;
 
 /// The terminal, from the first key that is read until normal output comes. Whoever draws holds
@@ -45,12 +46,54 @@ impl Drawn {
 
 static TAKEN: Mutex<Option<Taken>> = Mutex::new(None);
 
-/// Ends the waiting for a key, as the picture has to be drawn again.
-static WAKE: OnceLock<Option<(PipeReader, PipeWriter)>> = OnceLock::new();
+static WATCH: OnceLock<Option<Watch>> = OnceLock::new();
+
+struct Watch {
+    /// Adds signals to those that are watched.
+    signals: Handle,
+    /// Ends the waiting for a key, as the picture has to be drawn again.
+    wake: (PipeReader, PipeWriter),
+}
+
+/// What Ctrl+C sets while purgd works without reading keys.
+static STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+/// Until this is dropped, Ctrl+C sets `stop`, and only a second one ends purgd.
+pub struct Listening;
+
+impl Listening {
+    /// `None` if purgd was started with Ctrl+C switched off, as scripts do for what runs in the
+    /// background.
+    pub fn new(stop: &Arc<AtomicBool>) -> Option<Self> {
+        if is_ignored(SIGINT) {
+            return None;
+        }
+        watch(&[SIGINT])?;
+        *stop_flag() = Some(stop.clone());
+        Some(Self)
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        *stop_flag() = None;
+    }
+}
+
+fn stop_flag() -> MutexGuard<'static, Option<Arc<AtomicBool>>> {
+    STOP.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn is_ignored(signal: i32) -> bool {
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mask = status.lines().find_map(|line| line.strip_prefix("SigIgn:"));
+    let mask = mask.and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok());
+    mask.is_some_and(|mask| mask >> (signal - 1) & 1 == 1)
+}
 
 pub fn wake() {
-    if let Some((_, writer)) = WAKE.get().and_then(Option::as_ref) {
-        let _ = (&*writer).write(&[0]);
+    if let Some(watch) = WATCH.get().and_then(Option::as_ref) {
+        let _ = (&watch.wake.1).write(&[0]);
     }
 }
 
@@ -90,7 +133,7 @@ impl Keys {
             return None;
         }
         let now = tcgetattr(&stdin).ok()?;
-        WAKE.get_or_init(watch_signals);
+        watch(&ALL);
         let mut taken = taken();
         let taken = taken.get_or_insert_with(|| Taken {
             before: now,
@@ -111,10 +154,8 @@ impl Keys {
 
     /// Also `None` if the picture has to be drawn again.
     pub fn next(&self, wait: Option<Duration>) -> Option<Key> {
-        let mut wake = WAKE
-            .get()
-            .and_then(Option::as_ref)
-            .map(|(reader, _)| reader);
+        let watch = WATCH.get().and_then(Option::as_ref);
+        let mut wake = watch.map(|watch| &watch.wake.0);
         let key = match self.byte(wait, &mut wake)? {
             CTRL_C => Key::Interrupt,
             b'\r' | b'\n' => Key::Enter,
@@ -184,21 +225,37 @@ impl Taken {
 }
 
 /// Some of these end or stop purgd without dropping anything.
-fn watch_signals() -> Option<(PipeReader, PipeWriter)> {
-    let all = [SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGTSTP, SIGCONT, SIGWINCH];
-    let (mut signals, pipe) = (Signals::new(all).ok()?, pipe().ok()?);
+const ALL: [i32; 7] = [SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGTSTP, SIGCONT, SIGWINCH];
+
+/// Once a signal is watched, only `obey` decides what it does.
+fn watch(signals: &[i32]) -> Option<()> {
+    let watch = WATCH.get_or_init(start_watching).as_ref()?;
+    let mut added = signals
+        .iter()
+        .map(|signal| watch.signals.add_signal(*signal));
+    added.all(|added| added.is_ok()).then_some(())
+}
+
+fn start_watching() -> Option<Watch> {
+    let (mut signals, wake) = (Signals::new([0; 0]).ok()?, pipe().ok()?);
+    let watch = Watch {
+        signals: signals.handle(),
+        wake,
+    };
     let mut is_back = false;
     thread::spawn(move || {
         let signals = signals.forever();
         signals.for_each(|signal| is_back = obey(signal, is_back));
     });
-    Some(pipe)
+    Some(watch)
 }
 
 /// `is_back`: the terminal was already taken again after Ctrl+Z. Returns the same for the next one.
 fn obey(signal: i32, mut is_back: bool) -> bool {
+    let stop = stop_flag().take_if(|_| signal == SIGINT);
     match signal {
         SIGWINCH => {}
+        SIGINT if let Some(stop) = stop => stop.store(true, Ordering::Relaxed),
         // Comes after every Ctrl+Z, but a new picture may have been drawn before it.
         SIGCONT if is_back => is_back = false,
         SIGCONT => {

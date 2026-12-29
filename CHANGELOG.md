@@ -32,6 +32,7 @@ Everything found in Downloads needs a look first.
 
 - A key that you press before a question is there no longer answers it.
 - `purgd clean` no longer says "All tidy." while items still need a look.
+- Without colours or without a terminal for keys, Ctrl+C lets the current item finish and says what moved, instead of ending purgd in the middle of a move. A second Ctrl+C ends it at once.
 - Items of the same size are listed in the same order on every system.
 - Deleting a very deep folder from the Trash no longer fails with "Too many open files".
 - If the history is damaged, the message says where the file is and what you lose by starting a new one.

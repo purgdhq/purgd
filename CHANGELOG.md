@@ -4,6 +4,8 @@ All notable changes to purgd are listed here. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
 A calmer terminal, old installers and copies in Downloads, and the space that no file accounts for.
 
 ### Added
@@ -112,6 +114,7 @@ The first release, for testers. purgd finds what takes space in your home folder
 - Static builds for x86_64 and aarch64 Linux.
 - A one-line installer that checks the download against its checksum and needs no sudo.
 
-[Unreleased]: https://github.com/purgdhq/purgd/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/purgdhq/purgd/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/purgdhq/purgd/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/purgdhq/purgd/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/purgdhq/purgd/releases/tag/v0.1.0

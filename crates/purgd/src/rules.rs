@@ -5,7 +5,7 @@ use purgd_core::engine::{Engine, Failure, Rule, Sum};
 use serde_json::json;
 
 use crate::Outcome;
-use crate::scan::look;
+use crate::scan::scan_in_steps;
 use crate::screen::{Line, NAME, Screen, bold, dim, green, label, next, plain, red};
 use crate::text::{count, size};
 
@@ -38,7 +38,7 @@ pub fn rules(engine: &Engine, screen: &mut Screen, is_check: bool) -> Outcome {
     }
     // Only what a rule covers needs a scan.
     let rules = match engine.has_rules() {
-        true => look(engine, screen)?.0.rules(),
+        true => scan_in_steps(engine, screen)?.0.rules(),
         false => Vec::new(),
     };
     if screen.options.json {

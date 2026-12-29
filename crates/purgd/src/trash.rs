@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::Outcome;
 use crate::keys::Key;
 use crate::moves::{Moves, State};
-use crate::scan::go_on;
+use crate::scan::end_if_stopped;
 use crate::screen::picture::{Pick, picking, turn};
 use crate::screen::{Line, Screen, Span, Style, alarm, bold, dim, green, label, plain, red};
 use crate::text::{ago, count, cut, shorten, size, split, width_of};
@@ -89,7 +89,7 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
 
 fn list(engine: &Engine, screen: &mut Screen) -> Result<Vec<Trashed>, Failure> {
     let all = screen.working(&engine.stop, "Looking into the Trash", || engine.trash())?;
-    go_on(engine)?;
+    end_if_stopped(engine)?;
     Ok(all)
 }
 

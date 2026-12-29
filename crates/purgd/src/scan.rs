@@ -28,7 +28,10 @@ struct State {
     explained: Option<usize>,
 }
 
-pub fn look<'e>(engine: &'e Engine, screen: &mut Screen) -> Result<(Found<'e>, Steps), Failure> {
+pub fn scan_in_steps<'e>(
+    engine: &'e Engine,
+    screen: &mut Screen,
+) -> Result<(Found<'e>, Steps), Failure> {
     let (disk, used) = engine.used();
     let home = engine.home.path.display();
     let place = [
@@ -59,12 +62,12 @@ pub fn look<'e>(engine: &'e Engine, screen: &mut Screen) -> Result<(Found<'e>, S
         state.lock().unwrap().explained = Some(found.explained());
         Ok(found)
     })?;
-    go_on(engine)?;
+    end_if_stopped(engine)?;
     Ok((found, steps))
 }
 
 /// Fails if the user pressed Ctrl+C.
-pub fn go_on(engine: &Engine) -> Result<(), Failure> {
+pub fn end_if_stopped(engine: &Engine) -> Result<(), Failure> {
     match engine.stop.load(Ordering::Relaxed) {
         true => Err(Failure::new("Stopped. Nothing was changed.", "")),
         false => Ok(()),
@@ -121,7 +124,7 @@ pub fn unchecked(report: &Report) -> Option<Line> {
 }
 
 pub fn scan(engine: &Engine, screen: &mut Screen, all: bool) -> Outcome {
-    let (found, _) = look(engine, screen)?;
+    let (found, _) = scan_in_steps(engine, screen)?;
     let has_steps = keep(screen);
     let report = found.report();
     if let Err(error) = found.save(&report) {

@@ -5,7 +5,7 @@ use purgd_core::engine::{Details, Engine, Failure, Found, Group, Item, quote};
 use serde_json::json;
 
 use crate::Outcome;
-use crate::scan::{listed, look};
+use crate::scan::{listed, scan_in_steps};
 use crate::screen::{
     Line, Screen, Span, Style, bold, dim, green, label, look_first, next, plain, yellow,
 };
@@ -13,7 +13,7 @@ use crate::steps::{Step, Steps, keep, progress};
 use crate::text::{ago, count, names, size};
 
 pub fn explain(engine: &Engine, screen: &mut Screen, text: &str) -> Outcome {
-    let (found, mut steps) = look(engine, screen)?;
+    let (found, mut steps) = scan_in_steps(engine, screen)?;
     let report = found.report();
     let at = report.find(text, &screen.home)?;
     let item = &report.items[at];

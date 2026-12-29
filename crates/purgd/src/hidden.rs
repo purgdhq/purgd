@@ -4,7 +4,7 @@ use serde_json::json;
 
 use crate::Outcome;
 use crate::explain::{fact, head};
-use crate::scan::{SMALL, look};
+use crate::scan::{SMALL, scan_in_steps};
 use crate::screen::{Line, Screen, dim, label, next, plain};
 use crate::steps::keep;
 use crate::text::{count, names, size};
@@ -73,7 +73,7 @@ pub fn part(report: &Report, screen: &Screen) -> Vec<Line> {
 }
 
 pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
-    let (found, _) = look(engine, screen)?;
+    let (found, _) = scan_in_steps(engine, screen)?;
     keep(screen);
     let hidden = found.report().hidden;
     if screen.options.json {

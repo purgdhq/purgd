@@ -701,8 +701,13 @@ fn a_signal_between_two_pictures_removes_the_first() {
     let demo = Demo::new();
     let mut session = Session::purgd(&demo, "gap", 80, 24);
     session.wait_for("✓  Shown");
-    let modes = tcgetattr(&session.theirs).unwrap().local_modes;
-    assert!(modes.contains(LocalModes::ISIG) && !modes.contains(LocalModes::ECHO));
+    // The picture is there a moment before the keys are given back.
+    let is_between = (0..1000).any(|_| {
+        thread::sleep(Duration::from_millis(5));
+        let modes = tcgetattr(&session.theirs).unwrap().local_modes;
+        modes.contains(LocalModes::ISIG) && !modes.contains(LocalModes::ECHO)
+    });
+    assert!(is_between);
     // Echoed, it would move the picture.
     session.press("\r");
     while ioctl_fionread(&session.theirs).unwrap() == 0 {

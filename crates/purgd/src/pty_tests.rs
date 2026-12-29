@@ -1676,3 +1676,39 @@ fn a_stopped_installer_leaves_nothing_running() {
     assert!(status.code() == Some(1) && text.contains(reason), "{text}");
     assert!(is_clean(&fixture));
 }
+
+/// It is for good, so this is about files that nothing brings back.
+#[test]
+fn deleting_without_names_spares_what_others_put_in_the_trash() {
+    let demo = Demo::new();
+    let trash = demo.path(".local/share/Trash");
+    fs::create_dir_all(trash.join("files")).unwrap();
+    fs::create_dir_all(trash.join("info")).unwrap();
+    let theirs = trash.join("files/photo");
+    fs::write(&theirs, "photo").unwrap();
+    let info = "[Trash Info]\nPath=/photos/photo\nDeletionDate=2026-01-01T10:00:00\n";
+    fs::write(trash.join("info/photo.trashinfo"), info).unwrap();
+    let refused = demo.plain("trash delete");
+    let reason = "Nothing that purgd moved is in the Trash.";
+    assert!(
+        !refused.is_done && refused.text.contains(reason),
+        "{}",
+        refused.text
+    );
+    assert!(demo.plain("clean --yes").is_done);
+    let listed = demo.plain("trash").text;
+    let row = listed.lines().find(|line| line.contains("/photos/photo"));
+    assert!(row.unwrap().contains("not by purgd"), "{listed}");
+
+    let mut session = Session::purgd(&demo, "trash delete", 100, 40);
+    session.wait_for("Keep them");
+    let text = session.terminal.text();
+    assert!(
+        text.contains("Delete 4 items, ") && !text.contains("photo"),
+        "{text}"
+    );
+    session.press("\x1b[D\r");
+    assert!(session.finish().success());
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "photo");
+    assert_eq!(moved(&demo), 1);
+}

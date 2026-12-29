@@ -169,3 +169,54 @@ fn a_clean_contains_what_is_safe_or_what_was_named() {
     assert_eq!(found.bytes(&all), freed(npm) + freed(pip) - 1_000_000);
     assert_eq!(found.bytes(&all[1..]), freed(pip));
 }
+
+/// Deleting is for good, and other programs use the same Trash.
+#[test]
+fn only_what_purgd_moved_is_ours() {
+    let now = SystemTime::now();
+    let trash = "me/.local/share/Trash";
+    let fixture = Fixture::new()
+        .file("me/.cache/pip/a", 2_000_000, now)
+        .file(&format!("{trash}/files/photo"), 5000, now)
+        .file(&format!("{trash}/info/photo.trashinfo"), 0, now)
+        .file(&format!("{trash}/files/pip"), 5000, now)
+        .file(&format!("{trash}/info/pip.trashinfo"), 0, now)
+        .file(&format!("{trash}/files/no-info"), 5000, now);
+    let engine = common::engine(&fixture);
+    let pip = engine.home.path.join(".cache/pip");
+    // One of them was even at the same path.
+    for (name, path) in [("photo", "/photo"), ("pip", pip.to_str().unwrap())] {
+        let info = fixture
+            .root()
+            .join(format!("{trash}/info/{name}.trashinfo"));
+        let text = format!("[Trash Info]\nPath={path}\nDeletionDate=2026-01-01T10:00:00\n");
+        fs::write(info, text).unwrap();
+    }
+    let found = engine.scan(&|_| {}).unwrap();
+    let choice = found.report().choose(&[], &[], false);
+    let plan = found.plan(&choice.items.into_iter().collect(), &HashSet::new());
+    engine.clean(&plan, &mut |_| {}).unwrap();
+
+    let all = engine.trash().unwrap();
+    let ours: Vec<_> = all.iter().filter(|item| item.is_ours()).collect();
+    assert_eq!(ours.len(), 1, "{all:#?}");
+    assert_eq!(
+        (&ours[0].path, ours[0].name.as_deref()),
+        (&pip, Some("pip cache"))
+    );
+    engine.delete(&ours, &mut |_| {}).unwrap();
+    let left = engine.trash().unwrap();
+    assert!(
+        left.len() >= 2 && left.iter().all(|item| !item.is_ours()),
+        "{left:#?}"
+    );
+    for name in ["photo", "pip", "no-info"] {
+        assert!(
+            fixture
+                .root()
+                .join(format!("{trash}/files/{name}"))
+                .exists(),
+            "{name}"
+        );
+    }
+}

@@ -140,6 +140,15 @@ pub(crate) fn joined<S: Serializer>(failure: &Option<Failure>, json: S) -> Resul
     failure.as_ref().map(Failure::to_string).serialize(json)
 }
 
+/// For a command that people can paste.
+pub fn quote(text: &str) -> String {
+    let is_plain = |c: char| c.is_alphanumeric() || "-_./:~+@,".contains(c);
+    match text.chars().all(is_plain) {
+        true => text.to_owned(),
+        false => format!("'{}'", text.replace('\'', "'\\''")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::ErrorKind;

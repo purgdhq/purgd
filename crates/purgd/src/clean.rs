@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use clap::Args;
 use purgd_core::catalog::Clean;
 use purgd_core::clean::{Plan, Step};
-use purgd_core::engine::{Engine, Failure, Found, Group, Reason, Report};
+use purgd_core::engine::{Engine, Failure, Found, Group, Reason, Report, quote};
 use purgd_core::store::{Action, Status};
 use serde_json::json;
 
@@ -19,7 +19,7 @@ use crate::rules::mistake;
 use crate::scan::{all_tidy, go_on, look, of, unchecked};
 use crate::screen::{
     FEW, Line, Pick, Screen, Span, Style, around, bold, column, count, cut, dim, green, label,
-    picking, plain, quote, red, shorten, size, turn, yellow,
+    picking, plain, red, shorten, size, turn, yellow,
 };
 use crate::steps;
 

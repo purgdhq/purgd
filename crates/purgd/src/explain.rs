@@ -1,14 +1,14 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use purgd_core::catalog::{Clean, Verdict};
-use purgd_core::engine::{Details, Engine, Failure, Found, Group, Item};
+use purgd_core::engine::{Details, Engine, Failure, Found, Group, Item, quote};
 use serde_json::json;
 
 use crate::Outcome;
 use crate::scan::{listed, look};
 use crate::screen::{
-    Line, Screen, Span, Style, ago, bold, count, dim, green, label, look_first, next, plain, quote,
-    size, yellow,
+    Line, Screen, Span, Style, ago, bold, count, dim, green, label, look_first, next, plain, size,
+    yellow,
 };
 use crate::steps::{Step, Steps, keep, progress};
 

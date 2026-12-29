@@ -6,10 +6,11 @@ mod packages;
 
 use std::borrow::Cow;
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata};
 use std::io::{self, ErrorKind};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -21,7 +22,7 @@ use crate::catalog::{BUILT_IN, Catalog, Entry, is_like};
 use crate::clean::open_quietly;
 use crate::dpkg::Status;
 use crate::leftovers::Places;
-use crate::platform::{OpenFiles, id_of};
+use crate::platform::{FileId, OpenFiles, id_of};
 use crate::walker::Scan;
 
 const DAY: i64 = 24 * 60 * 60;
@@ -139,7 +140,7 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
             return None;
         }
         let programs = open.in_use.get(&id_of(&meta));
-        if programs.is_some() || mounted.contains(&name) {
+        if programs.is_some() || mounted.iter().any(|image| image.is(&name, &meta)) {
             in_use.insert(path, programs.cloned().unwrap_or_default());
             return None;
         }
@@ -267,18 +268,30 @@ fn is_synced(folder: &Path, home: &Path) -> bool {
     })
 }
 
-/// Names of files that are mounted as a disk, which no program has open.
-fn mounted_images(root: &Path) -> HashSet<OsString> {
+/// A file that is mounted as a disk, which no program has open.
+struct Image {
+    name: OsString,
+    /// `None` if it can't be reached by its path, such as from a container. Then the name counts.
+    id: Option<FileId>,
+}
+
+impl Image {
+    fn is(&self, name: &OsStr, meta: &Metadata) -> bool {
+        self.id.map_or(self.name == name, |id| id == id_of(meta))
+    }
+}
+
+fn mounted_images(root: &Path) -> Vec<Image> {
     let disks = fs::read_dir(root.join("sys/block")).into_iter().flatten();
-    let files = disks.flatten().filter_map(|disk| {
-        let file = fs::read_to_string(disk.path().join("loop/backing_file")).ok()?;
-        Some(
-            PathBuf::from(file.trim_end_matches('\n'))
-                .file_name()?
-                .to_owned(),
-        )
+    let images = disks.flatten().filter_map(|disk| {
+        let text = fs::read(disk.path().join("loop/backing_file")).ok()?;
+        let path = Path::new(OsStr::from_bytes(text.strip_suffix(b"\n").unwrap_or(&text)));
+        Some(Image {
+            name: path.file_name()?.to_owned(),
+            id: fs::metadata(path).ok().map(|meta| id_of(&meta)),
+        })
     });
-    files.collect()
+    images.collect()
 }
 
 /// What starts from a menu or when the user signs in. `None` if some of it can't be read.

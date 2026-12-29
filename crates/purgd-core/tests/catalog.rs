@@ -238,6 +238,7 @@ fn rules_cannot_reach_what_is_protected() {
 fn rules_with_other_mistakes() {
     for (rest, reason) in [
         ("verdict = 'safe'\ntool-command = 'rm'", "can't have clean"),
+        ("verdict = 'safe'\nfamilies = ['apt']", "can't have clean"),
         ("verdict = 'safe'\nclean = 'tool'", "can't have clean"),
         ("verdict = 'safe'\nuser-dir = 'X'", "can't have clean"),
         ("verdict = 'safe'\nvariable = 'X'", "can't have clean"),

@@ -27,6 +27,8 @@ fn a_drive_that_is_not_scanned_is_not_called_external() {
         let error = engine.not_scanned(path.as_ref()).to_string();
         assert!(error.starts_with(start), "{error}");
     }
+    let command = engine.not_scanned("/a b;c".as_ref()).command;
+    assert_eq!(command, "purgd explain '/a b;c'");
 }
 
 /// Nothing is scanned here, so the made-up mounts can have real names.

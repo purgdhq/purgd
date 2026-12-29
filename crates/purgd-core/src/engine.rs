@@ -16,7 +16,7 @@ use crate::clean::{self, Plan, PlanItem, Step};
 use crate::downloads::{self, Search, copies};
 use crate::dpkg;
 use crate::failure::joined;
-pub use crate::failure::{Failure, Reason};
+pub use crate::failure::{Failure, Reason, quote};
 use crate::hidden::{self, Hidden};
 use crate::leftovers::{self, Places};
 use crate::platform::{
@@ -265,7 +265,7 @@ impl Engine {
                 return Failure::with_command(
                     "purgd always scans everything, not one folder.",
                     "See what is known about it.",
-                    format!("purgd explain {shown}"),
+                    format!("purgd explain {}", quote(&path.to_string_lossy())),
                 );
             }
         };

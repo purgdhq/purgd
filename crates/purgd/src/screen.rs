@@ -801,12 +801,3 @@ pub fn ago(time: i64) -> String {
         days => format!("{} years ago", days / 365),
     }
 }
-
-/// For a command that people can paste.
-pub fn quote(text: &str) -> String {
-    let is_plain = |c: char| c.is_alphanumeric() || "-_./:~+@,".contains(c);
-    match text.chars().all(is_plain) {
-        true => text.to_owned(),
-        false => format!("'{}'", text.replace('\'', "'\\''")),
-    }
-}

@@ -115,6 +115,16 @@ fn a_name_that_is_taken_gets_a_number() {
 }
 
 #[test]
+fn a_new_trash_is_created_where_a_symlink_leads() {
+    let fixture = Fixture::new().dir("real").file("me/x/a", 1, DATE);
+    symlink("../real", fixture.root().join("me/.local")).unwrap();
+    let home = Home::with_variables(fixture.root().join("me"), |_| None);
+    let trash = Trash::new(&home, &[]);
+    put(&trash, &store(&fixture), &home.path.join("x")).unwrap();
+    assert!(fixture.root().join("real/share/Trash/files/x/a").exists());
+}
+
+#[test]
 fn symlinks_and_unclear_paths_are_refused() {
     let fixture = Fixture::new()
         .symlink_outside("me/link")

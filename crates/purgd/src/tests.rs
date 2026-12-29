@@ -12,13 +12,13 @@ use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use clap::Parser;
-use purgd_core::engine::{Engine, Failure};
+use purgd_core::engine::{Engine, Failure, quote};
 use purgd_core::platform::{Home, MountKind, Space, parse_mounts};
 use purgd_fixtures::Fixture;
 use serde_json::{Value, json};
 
 use crate::keys::Key;
-use crate::screen::{Screen, label, plain, quote, shorten, size, width_of};
+use crate::screen::{Screen, label, plain, shorten, size, width_of};
 use crate::{Cli, fail, help, obey};
 
 const YES: Key = Key::Enter;

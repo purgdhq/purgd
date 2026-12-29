@@ -32,6 +32,10 @@ Everything found in Downloads needs a look first.
 - Items of the same size are listed in the same order on every system.
 - Deleting a very deep folder from the Trash no longer fails with "Too many open files".
 - If the history is damaged, the message says where the file is and what you lose by starting a new one.
+- The first clean works if `~/.local` or `~/.local/share` is a symlink and there is no Trash yet.
+- Commands that purgd suggests are quoted, so a path with spaces or special characters is safe to paste.
+- `purgd explain` no longer says that tools, extensions and models come back by themselves if you have to install them again.
+- A rule with `families` is refused with a message, as it had no effect.
 - A separate internal drive, such as `/data`, is no longer called external.
 - The System list only says "Run the command shown" if every item has a command.
 - Your own kernels with "rc" inside a word are no longer taken for test versions.

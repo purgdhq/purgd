@@ -77,11 +77,9 @@ type Result<T, E = TrashError> = std::result::Result<T, E>;
 
 impl<'a> Trash<'a> {
     pub fn new(home: &Home, mounts: &'a [Mount]) -> Self {
-        let path = home.data().join("Trash");
         Self {
             home: home.path.clone(),
-            // The user may have a symlink to it.
-            path: path.canonicalize().unwrap_or(path),
+            path: resolved(home.data().join("Trash")),
             mounts,
         }
     }
@@ -417,6 +415,17 @@ fn list_folder(folder: &OwnedFd) -> Result<Vec<CString>, Errno> {
         !matches!(name.as_ref().map(|name| name.to_bytes()), Ok(b"." | b".."))
     };
     names.filter(is_real).collect()
+}
+
+/// The user may have a symlink to the Trash or to a folder around it. What isn't there yet is
+/// created in the folder where the symlink leads.
+fn resolved(path: PathBuf) -> PathBuf {
+    let real = path.ancestors().find_map(|around| {
+        let missing = path.strip_prefix(around).ok()?;
+        let around = around.canonicalize().ok()?;
+        Some(around.components().chain(missing.components()).collect())
+    });
+    real.unwrap_or(path)
 }
 
 fn split(path: &Path) -> Result<(&Path, &OsStr)> {

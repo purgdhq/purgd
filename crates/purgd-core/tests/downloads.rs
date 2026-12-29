@@ -163,12 +163,18 @@ fn new_and_unfinished_ones_stay() {
 
 #[test]
 fn what_is_open_or_mounted_stays() {
-    let fixture = Fixture::new().dir("sys/block/loop3/loop");
+    let fixture = Fixture::new()
+        .dir("sys/block/loop3/loop")
+        .dir("sys/block/loop4/loop");
     let open = write(&fixture, "Downloads/open.iso", &iso());
     write(&fixture, "Downloads/mounted.iso", &iso());
     write(&fixture, "Downloads/free.iso", &iso());
     let backing = fixture.root().join("sys/block/loop3/loop/backing_file");
     fs::write(backing, "/me/Downloads/mounted.iso\n").unwrap();
+    // Another one with the name of a download, which is free.
+    let elsewhere = write(&fixture, "elsewhere/free.iso", &iso());
+    let backing = fixture.root().join("sys/block/loop4/loop/backing_file");
+    fs::write(backing, format!("{}\n", elsewhere.display())).unwrap();
     let mut program = Command::new("sleep")
         .arg("60")
         .stdin(Stdio::from(fs::File::open(open).unwrap()))

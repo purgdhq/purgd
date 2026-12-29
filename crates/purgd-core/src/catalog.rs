@@ -324,11 +324,14 @@ impl Catalog {
         if !rule.path.is_inside(&Pattern::exactly(&self.home)) {
             return Err("the path must be inside your home folder".into());
         }
-        let is_built_in =
-            rule.user_dir.is_some() || !rule.known.is_empty() || rule.variable.is_some();
+        let is_built_in = rule.user_dir.is_some()
+            || !rule.known.is_empty()
+            || rule.variable.is_some()
+            || rule.families.is_some();
         if rule.clean == Clean::Tool || rule.tool_command.is_some() || is_built_in {
             return Err(
-                "a rule can't have clean, tool-command, user-dir, known or variable".into(),
+                "a rule can't have clean, tool-command, user-dir, known, variable or families"
+                    .into(),
             );
         }
         if rule.protect == rule.verdict.is_some() {

@@ -1,11 +1,11 @@
-use purgd_core::engine::{Engine, Report};
+use purgd_core::engine::{Engine, Report, quote};
 use purgd_core::hidden::{Disk, Hidden};
 use serde_json::json;
 
 use crate::Outcome;
 use crate::explain::{fact, head};
 use crate::scan::{SMALL, look};
-use crate::screen::{Line, Screen, count, dim, label, next, plain, quote, size};
+use crate::screen::{Line, Screen, count, dim, label, next, plain, size};
 use crate::steps::keep;
 
 /// The part of `purgd scan`, if it is worth showing.

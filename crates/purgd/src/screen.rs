@@ -427,6 +427,10 @@ impl Screen {
         press: &dyn Fn(&mut S, Key) -> Option<T>,
     ) -> Option<T> {
         let keys = self.keys();
+        if keys.as_ref().is_some_and(Keys::forget_typed) {
+            self.is_stopped = true;
+            return None;
+        }
         loop {
             self.measure();
             self.draw(&picture(state, self));

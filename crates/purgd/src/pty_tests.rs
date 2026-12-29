@@ -22,7 +22,9 @@ use rustix::io::{Errno, ioctl_fionread};
 use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::stdio::dup2_stdin;
-use rustix::termios::{LocalModes, Termios, Winsize, tcgetattr, tcsetwinsize};
+use rustix::termios::{
+    LocalModes, OptionalActions, Termios, Winsize, tcgetattr, tcsetattr, tcsetwinsize,
+};
 
 use crate::screen::{SPINNER, Screen, Style, plain};
 use crate::tests::Demo;
@@ -548,6 +550,36 @@ fn every_question_goes_away_and_leaves_the_terminal_as_it_was() {
             }
         }
     });
+}
+
+/// Without colours nobody reads keys during the scan, so they are still there afterwards.
+#[test]
+fn what_was_typed_before_the_question_is_no_answer() {
+    for (key, code) in [("\r", 0), (CTRL_C, 130)] {
+        let demo = Demo::new();
+        let gate = Gate::new(&demo, String::new());
+        let mut session = Session::purgd(&demo, "without colours: clean", 100, 40);
+        // Then Ctrl+C is a key, as it is while purgd reads them.
+        let mut modes = tcgetattr(&session.theirs).unwrap();
+        modes.local_modes -= LocalModes::ISIG;
+        tcsetattr(&session.theirs, OptionalActions::Now, &modes).unwrap();
+        session.before = modes;
+        let rules = session.waiting(&gate).unwrap();
+        session.read_all();
+        session.press(key);
+        // The terminal shows it, so it is there.
+        assert!(session.read(Duration::from_secs(30)));
+        drop(rules);
+        if code == 0 {
+            session.wait_for("to the Trash?");
+            session.press("n");
+        }
+        let (status, left) = session.end();
+        assert_eq!(status.code(), Some(code), "{left:#?}");
+        // The terminal itself writes "^C".
+        assert!(left.last().unwrap().ends_with("Nothing was moved."));
+        assert!(demo.path(".npm/_cacache/a").exists());
+    }
 }
 
 /// Nothing empty may come between the first picture and the last.

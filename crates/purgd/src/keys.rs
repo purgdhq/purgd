@@ -3,7 +3,7 @@
 use std::io::{IsTerminal, PipeReader, PipeWriter, Read, Stdin, Write, pipe, stdin, stdout};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
-use std::{mem, process, thread};
+use std::{iter, mem, process, thread};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::retry_on_intr;
@@ -61,6 +61,8 @@ pub fn taken() -> MutexGuard<'static, Option<Taken>> {
 /// How long after its first byte the rest of a key can come.
 const MORE: Option<Duration> = Some(Duration::from_millis(30));
 
+const CTRL_C: u8 = 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Up,
@@ -100,6 +102,13 @@ impl Keys {
         Some(Self { stdin })
     }
 
+    /// Forgets what was typed before anybody saw what it would answer. Returns whether Ctrl+C was
+    /// in there.
+    pub fn forget_typed(&self) -> bool {
+        let next = || self.byte(Some(Duration::ZERO), &mut None);
+        iter::from_fn(next).any(|byte| byte == CTRL_C)
+    }
+
     /// Also `None` if the picture has to be drawn again.
     pub fn next(&self, wait: Option<Duration>) -> Option<Key> {
         let mut wake = WAKE
@@ -107,7 +116,7 @@ impl Keys {
             .and_then(Option::as_ref)
             .map(|(reader, _)| reader);
         let key = match self.byte(wait, &mut wake)? {
-            3 => Key::Interrupt,
+            CTRL_C => Key::Interrupt,
             b'\r' | b'\n' => Key::Enter,
             // Arrows send this and two more. The key itself sends nothing after it.
             0x1b => match self.byte(MORE, &mut None) {
@@ -141,7 +150,7 @@ impl Keys {
         match rustix::io::read(&self.stdin, &mut byte) {
             Ok(1) => Some(byte[0]),
             // The terminal is gone.
-            _ => Some(3),
+            _ => Some(CTRL_C),
         }
     }
 }

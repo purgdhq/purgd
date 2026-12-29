@@ -55,7 +55,7 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
         Some(TrashCommand::Delete { items }) => {
             let mut chosen = named(items)?;
             if items.is_empty() {
-                chosen = all.iter().filter(|item| item.name.is_some()).collect();
+                chosen = all.iter().filter(|item| item.is_ours()).collect();
             }
             if chosen.is_empty() {
                 let error = "Nothing that purgd moved is in the Trash.";
@@ -234,7 +234,7 @@ fn empty(screen: &mut Screen) {
 
 /// `purgd trash delete` only takes what purgd moved.
 fn hint(all: &[Trashed], screen: &Screen) -> Vec<Line> {
-    let ours = all.iter().filter(|item| item.name.is_some());
+    let ours = all.iter().filter(|item| item.is_ours());
     let bytes: Vec<_> = ours.map(|item| item.bytes).collect();
     if bytes.is_empty() {
         return Vec::new();

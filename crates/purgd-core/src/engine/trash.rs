@@ -28,6 +28,11 @@ pub struct Trashed {
 }
 
 impl Trashed {
+    /// Whether purgd moved it. Only the user can say if others may be deleted.
+    pub fn is_ours(&self) -> bool {
+        self.name.is_some()
+    }
+
     /// In a list from another time.
     pub fn is_same(&self, other: &Self) -> bool {
         (&self.item.name, self.item.id) == (&other.item.name, other.item.id)

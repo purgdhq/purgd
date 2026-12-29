@@ -39,15 +39,7 @@ pub(super) fn find(
     outer: &Finding,
     findings: &[Finding],
 ) -> Copies {
-    let Search {
-        scan,
-        catalog,
-        open,
-        stop,
-        ..
-    } = *search;
-    let mut copies = Copies::default();
-    let mut by_size: BTreeMap<u64, Vec<&Download>> = BTreeMap::new();
+    let mut by_size = BySize::new();
     for download in downloads {
         let meta = &download.meta;
         if meta.len() >= SMALLEST && meta.blocks() > 0 && !is_hidden(&download.path) {
@@ -55,17 +47,67 @@ pub(super) fn find(
         }
     }
     if by_size.is_empty() {
-        return copies;
+        return Copies::default();
     }
+    let folders = folders(outer, findings, search.scan, &search.catalog.home);
+    let Some(elsewhere) = same_size_in(&folders, &by_size, search) else {
+        return Copies::default();
+    };
+    let mut copies = Copies::default();
+    let mut reader = Reader {
+        files_left: MOST_FILES,
+        seen: HashMap::new(),
+    };
+    // Largest first, as those matter most.
+    for (size, downloads) in by_size.iter().rev() {
+        reader.seen.clear();
+        let outside = elsewhere.get(size).into_iter().flatten();
+        let named = by_original_name(downloads);
+        for download in downloads {
+            if search.stop.load(Ordering::Relaxed) {
+                return Copies::default();
+            }
+            // One outside of Downloads is the better one to keep.
+            let inside = originals(&download.path, &named);
+            let others: Vec<_> = outside.clone().chain(inside).collect();
+            if others.is_empty() || shares_all(&download.path, &download.meta) {
+                continue;
+            }
+            let (same, is_complete) = reader.first_same(&download.path, &others);
+            let path = download.path.clone();
+            if let Some(other) = same {
+                copies.found.insert(path, other.to_owned());
+            } else if !is_complete {
+                copies.not_compared.insert(path);
+            }
+        }
+    }
+    copies
+}
+
+type BySize<'d> = BTreeMap<u64, Vec<&'d Download>>;
+
+/// The files in these folders that are as large as one of the downloads. `None` if stopped.
+fn same_size_in(
+    folders: &[Folder],
+    by_size: &BySize,
+    search: &Search,
+) -> Option<BTreeMap<u64, Vec<PathBuf>>> {
+    let Search {
+        catalog,
+        open,
+        stop,
+        ..
+    } = *search;
     let is_wanted = |meta: &Metadata| {
         let same_size = by_size.get(&meta.len()).into_iter().flatten();
         let mut same_owner = same_size.filter(|download| download.meta.uid() == meta.uid());
         same_owner.next().is_some() && !open.in_use.contains_key(&id_of(meta))
     };
-    let mut others: BTreeMap<u64, Vec<PathBuf>> = BTreeMap::new();
-    for folder in folders(outer, findings, scan, &catalog.home) {
+    let mut found: BTreeMap<u64, Vec<PathBuf>> = BTreeMap::new();
+    for folder in folders {
         if stop.load(Ordering::Relaxed) {
-            return Copies::default();
+            return None;
         }
         let is_same = |meta: Metadata| meta.is_dir() && id_of(&meta) == folder.id;
         if !fs::symlink_metadata(&folder.path).is_ok_and(is_same) {
@@ -83,67 +125,71 @@ pub(super) fn find(
             continue;
         }
         for (path, meta) in files {
-            others.entry(meta.len()).or_default().push(path);
+            found.entry(meta.len()).or_default().push(path);
         }
+    }
+    found.values_mut().for_each(|paths| paths.sort());
+    Some(found)
+}
+
+/// Reads parts of files to compare them.
+struct Reader<'p> {
+    files_left: usize,
+    /// Each is read only once, however many have the same size.
+    seen: HashMap<&'p Path, Option<Vec<u8>>>,
+}
+
+impl<'p> Reader<'p> {
+    /// `None` if it can't be read, or if there were too many before it.
+    fn parts(&mut self, path: &'p Path) -> Option<Vec<u8>> {
+        let read = || {
+            self.files_left = self.files_left.checked_sub(1)?;
+            parts(path).ok()
+        };
+        self.seen.entry(path).or_insert_with(read).clone()
     }
 
-    others.values_mut().for_each(|others| others.sort());
-    let mut files_left = MOST_FILES;
-    // Each is read only once, however many have the same size.
-    let mut seen: HashMap<&Path, Option<Vec<u8>>> = HashMap::new();
-    // Largest first, as those matter most.
-    for (size, downloads) in by_size.iter().rev() {
-        seen.clear();
-        let outside = others.get(size);
-        // By the names that a numbered one can come from.
-        let mut named: HashMap<String, Vec<&PathBuf>> = HashMap::new();
-        for download in downloads {
-            if let Some(Numbered { name, whole, .. }) = Numbered::of(&download.path) {
-                if name != whole {
-                    named.entry(whole).or_default().push(&download.path);
-                }
-                named.entry(name).or_default().push(&download.path);
+    /// The first one with the same parts, and whether all until then could be compared.
+    fn first_same(&mut self, path: &'p Path, others: &[&'p PathBuf]) -> (Option<&'p Path>, bool) {
+        let Some(own) = self.parts(path) else {
+            return (None, false);
+        };
+        let mut is_complete = true;
+        for other in others {
+            match self.parts(other) {
+                Some(parts) if parts == own => return (Some(other), is_complete),
+                parts => is_complete &= parts.is_some(),
             }
         }
-        for download in downloads {
-            if stop.load(Ordering::Relaxed) {
-                return Copies::default();
+        (None, is_complete)
+    }
+}
+
+/// By the names that a numbered one can come from.
+type ByName<'d> = HashMap<String, Vec<&'d PathBuf>>;
+
+fn by_original_name<'d>(downloads: &[&'d Download]) -> ByName<'d> {
+    let mut named = ByName::new();
+    for download in downloads {
+        if let Some(Numbered { name, whole, .. }) = Numbered::of(&download.path) {
+            if name != whole {
+                named.entry(whole).or_default().push(&download.path);
             }
-            let own_name = Numbered::of(&download.path);
-            let inside = own_name.and_then(|own| named.get(&own.name));
-            let inside = inside.into_iter().flatten().copied();
-            let mut inside: Vec<_> = inside
-                .filter(|other| is_numbered_copy(&download.path, other))
-                .collect();
-            inside.sort_by_cached_key(|other| Numbered::of(other));
-            // One outside of Downloads is the better one to keep.
-            let mut others = outside.into_iter().flatten().chain(inside).peekable();
-            if others.peek().is_none() || shares_all(&download.path, &download.meta) {
-                continue;
-            }
-            // `None` if it can't be read, or if there were too many before it.
-            let mut look = |path| -> Option<Vec<u8>> {
-                let read = || {
-                    files_left = files_left.checked_sub(1)?;
-                    parts(path).ok()
-                };
-                seen.entry(path).or_insert_with(read).clone()
-            };
-            let own = look(&download.path);
-            let mut is_complete = own.is_some();
-            let found = others.find(|other| {
-                let parts = own.as_ref().and_then(|_| look(other));
-                is_complete &= parts.is_some();
-                parts.is_some() && parts == own
-            });
-            if let Some(other) = found {
-                copies.found.insert(download.path.clone(), other.clone());
-            } else if !is_complete {
-                copies.not_compared.insert(download.path.clone());
-            }
+            named.entry(name).or_default().push(&download.path);
         }
     }
-    copies
+    named
+}
+
+/// The downloads that this one may be a numbered copy of, the best one to keep first.
+fn originals<'d>(path: &Path, named: &ByName<'d>) -> Vec<&'d PathBuf> {
+    let same_name = Numbered::of(path).and_then(|own| named.get(&own.name));
+    let originals = same_name.into_iter().flatten().copied();
+    let mut originals: Vec<_> = originals
+        .filter(|other| is_numbered_copy(path, other))
+        .collect();
+    originals.sort_by_cached_key(|other| Numbered::of(other));
+    originals
 }
 
 /// How a browser names a file if there is one with that name: `a (1).deb` or `a(1).deb`.

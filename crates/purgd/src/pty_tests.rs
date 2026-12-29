@@ -961,9 +961,9 @@ fn ctrl_c_before_the_first_one_moved_changes_nothing() {
     let second = format!("{}  Moving to the Trash", SPINNER[1]);
     session.wait_until(&second, |terminal| {
         let mut pictures = terminal.pictures.iter();
-        pictures.any(|picture| picture.contains(&second))
+        pictures.any(|picture| picture.contains(&second) && picture.contains("0 of 1"))
     });
-    assert!(session.terminal.text().contains("0 of 1"));
+    // If Ctrl+C was faster than the first check, it ended without one.
     session.let_go(&gate);
     let (status, left) = session.end();
     assert_eq!(status.code(), Some(130));
@@ -1154,8 +1154,144 @@ fn a_no_to_deleting_keeps_what_was_ticked() {
     assert!(status.success() && left.is_empty(), "{left:#?}");
 }
 
+/// The rows of a list with a cursor, without what is around them.
+fn rows_of(session: &Session) -> Vec<String> {
+    let lines = shown(&session.terminal).into_iter();
+    lines.filter(|line| line.contains("  ~/f")).collect()
+}
+
 #[test]
-fn a_long_delete_list_scrolls_below_its_warning() {
+fn the_trash_changes_in_its_place_and_keeps_the_cursor() {
+    let demo = Demo::with_rules(&long_rules());
+    fill(&demo);
+    assert!(demo.plain("clean --yes f10 f11 f12 f13 f14").is_done);
+    let mut session = Session::purgd(&demo, "trash", 100, 40);
+    session.wait_for("q leave");
+    let start = shown(&session.terminal);
+    let place = |lines: &[String], text: &str| lines.iter().position(|line| line.contains(text));
+    let names = |rows: &[String]| -> Vec<String> {
+        let names = rows.iter().map(|row| row.split_once("~/").unwrap().1);
+        names.map(|name| name[..3].to_owned()).collect()
+    };
+    let before = names(&rows_of(&session));
+    assert_eq!(before.len(), 5);
+    let [second, failing] = [1, 3].map(|i| before[i].clone());
+    // Something else is there now, so this one can't come back.
+    fs::create_dir(demo.path(&failing)).unwrap();
+    session.press(&("\x1b[B".repeat(3) + " "));
+    session.wait_for("Restore 1");
+    // The cursor stays on the second.
+    session.press(&("\x1b[A".repeat(2) + " "));
+    session.wait_for("Restore 2");
+    let buttons = place(&shown(&session.terminal), "Restore 2");
+    let first = session.terminal.pictures.len();
+    session.press("r");
+    session.wait_for("✓  Restored ");
+    let after = shown(&session.terminal);
+    let text = after.join("\n");
+    // The rows and the keys are where they were, and the result is where the choice was.
+    assert_eq!(place(&after, "q leave"), place(&start, "q leave"), "{text}");
+    assert_eq!(place(&after, "✓  Restored "), buttons, "{text}");
+    assert!(
+        text.contains("1 item") && !text.contains("Restore 2"),
+        "{text}"
+    );
+    let row = |name: &str| {
+        let row = place(&start, &format!("~/{name}")).unwrap();
+        after[row].clone()
+    };
+    assert!(
+        row(&second).contains("› ") && row(&second).contains(" ✓ "),
+        "{text}"
+    );
+    assert!(row(&failing).contains(" ✕ "), "{text}");
+    assert!(!row(&failing).contains(&format!("~/{failing}  ")), "{text}");
+    assert!(demo.path(&second).exists());
+    for picture in &session.terminal.pictures[first..] {
+        let lines = shown_in(picture);
+        assert_eq!(
+            place(&lines, "q leave"),
+            place(&start, "q leave"),
+            "{picture}"
+        );
+    }
+
+    // Nothing happens to a finished row, and the next one takes its place.
+    session.press(" ");
+    session.wait_until("a list without it", |terminal| {
+        !terminal.text().contains("✓  Restored ")
+    });
+    let rows = rows_of(&session);
+    assert_eq!(rows.len(), 4, "{rows:#?}");
+    assert!(names(&rows).contains(&failing) && !names(&rows).contains(&second));
+    let here = rows.iter().position(|row| row.contains('›'));
+    assert_eq!(here, Some(1), "{rows:#?}");
+    assert!(!rows.concat().contains("[✓]"), "{rows:#?}");
+
+    // What happened stays, also what didn't work.
+    session.press("q");
+    let (status, left) = session.end();
+    assert!(!status.success());
+    assert!(left[0].starts_with("✓  Restored ") && left[0].ends_with(", 1 item"));
+    assert!(
+        left[1].starts_with(&format!("✕  ~/{failing}: ")),
+        "{left:#?}"
+    );
+    assert_eq!(left.len(), 2, "{left:#?}");
+}
+
+#[test]
+fn deleting_in_the_list_asks_and_comes_back_to_it() {
+    let demo = Demo::with_rules(&long_rules());
+    fill(&demo);
+    assert!(demo.plain("clean --yes f10 f11").is_done);
+    let mut session = Session::purgd(&demo, "trash", 100, 40);
+    session.wait_for("q leave");
+    session.press(" ");
+    session.wait_for("Restore 1");
+    session.press("d");
+    session.wait_for("Keep them");
+    session.press("\x1b[D\r");
+    session.wait_for("✓  Deleted ");
+    let rows = shown(&session.terminal).join("\n");
+    assert!(rows.contains("q leave") && rows.contains("›  ✓ "), "{rows}");
+    // Up goes to the row above, or else to the one that is left.
+    session.press("\x1b[A");
+    session.wait_until("the other one", |terminal| {
+        !terminal.text().contains("✓  Deleted ")
+    });
+    let rows = rows_of(&session);
+    assert!(rows.len() == 1 && rows[0].contains('›'), "{rows:#?}");
+    session.press(" r");
+    let (status, left) = session.end();
+    assert!(status.success());
+    assert!(left[0].starts_with("✓  Deleted "), "{left:#?}");
+    assert!(left[1].starts_with("✓  Restored "), "{left:#?}");
+    assert_eq!(left[2..], ["The Trash is empty."]);
+}
+
+#[test]
+fn what_was_restored_is_told_before_a_later_error() {
+    let demo = Demo::with_rules(&long_rules());
+    fill(&demo);
+    assert!(demo.plain("clean --yes f10 f11").is_done);
+    let mut session = Session::purgd(&demo, "trash", 100, 40);
+    session.wait_for("q leave");
+    session.press(" r");
+    session.wait_for("✓  Restored ");
+    // Without its log, purgd doesn't restore anything.
+    let log = demo.path(".local/share/purgd/purgd.db");
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(&log).unwrap();
+    session.press("x r");
+    let (status, left) = session.end();
+    assert!(!status.success());
+    assert!(left[0].starts_with("✓  Restored "), "{left:#?}");
+    assert!(left[1].starts_with("✕  "), "{left:#?}");
+}
+
+#[test]
+fn a_long_delete_list_scrolls_and_stays_with_its_result() {
     let demo = full_demo();
     let mut session = Session::purgd(&demo, "trash delete", 80, 24);
     session.wait_for("Keep them");
@@ -1169,8 +1305,28 @@ fn a_long_delete_list_scrolls_below_its_warning() {
     session.press("\x1b[D\r");
     let (status, left) = session.end();
     assert!(status.success());
-    assert!(left[0].starts_with("✓  Deleted ") && left[0].ends_with(", 24 items"));
-    assert_eq!(left.len(), 1, "{left:#?}");
+    let last = left.last().unwrap();
+    assert!(last.starts_with("✓  Deleted ") && last.ends_with(", 24 items"));
+    let text = left.join("\n");
+    let done = left.iter().filter(|line| line.trim().starts_with("✓ "));
+    // The result has the same sign.
+    let hidden = format!("{} more not shown", 24 - (done.count() - 1));
+    assert!(left.len() < 24 && text.contains(&hidden), "{text}");
+    assert!(
+        !text.contains("Keep them") && !text.contains("undone"),
+        "{text}"
+    );
+
+    // Without room for the list only the result is left.
+    let demo = full_demo();
+    let mut session = Session::purgd(&demo, "trash delete", 80, 23);
+    session.wait_for("Keep them");
+    session.press("\x1b[D\r");
+    let (_, left) = session.end();
+    assert!(
+        left.len() == 1 && left[0].starts_with("✓  Deleted "),
+        "{left:#?}"
+    );
 }
 
 #[test]

@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use purgd_core::clean::Step;
 use purgd_core::engine::{Engine, Failure, Group, Reason};
 use purgd_core::platform::Home;
+use purgd_core::store::Status;
 use purgd_fixtures::Fixture;
 
 const DAY: i64 = 24 * 60 * 60;
@@ -441,7 +442,7 @@ fn it_moves_only_after_a_look_and_comes_back() {
     assert!(!path.exists());
     let trash = engine.trash().unwrap();
     assert_eq!(trash[0].name.as_deref(), Some("Old installer"));
-    engine.restore(&[&trash[0]]).unwrap();
+    engine.restore(&[&trash[0]], &mut |_| {}).unwrap();
     assert_eq!(fs::metadata(&path).unwrap().len(), LARGE as u64);
 
     // Another file with that name since the scan.
@@ -451,4 +452,42 @@ fn it_moves_only_after_a_look_and_comes_back() {
     let why = Failure::new("It's something else now.", "Scan again.");
     assert_eq!(actions[0].result.to_string(), why.to_string());
     assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+}
+
+/// A list on the screen follows this.
+#[test]
+fn each_item_from_the_trash_is_reported_before_the_next() {
+    let fixture = Fixture::new();
+    for name in ["a", "b", "c"] {
+        write(&fixture, &format!("Downloads/{name}.deb"), DEB);
+    }
+    let engine = engine(&fixture);
+    let found = engine.scan(&|_| {}).unwrap();
+    let all: HashSet<_> = (0..found.report().items.len()).collect();
+    let plan = found.plan(&all, &all);
+    engine.clean(&plan, &mut |_| {}).unwrap();
+    let trash = engine.trash().unwrap();
+    assert_eq!(trash.len(), 3);
+    // The second one can't go back, as something else is there now.
+    fs::write(&trash[1].path, "new").unwrap();
+
+    let items: Vec<_> = trash.iter().collect();
+    let mut seen = Vec::new();
+    let results = engine.restore(&items, &mut |action| {
+        let next = items.get(seen.len() + 1);
+        assert!(next.is_none_or(|next| next.path == trash[1].path || !next.path.exists()));
+        assert_eq!(action.path, items[seen.len()].path);
+        assert_eq!(action.result == Status::Done, seen.len() != 1);
+        seen.push(action.path.clone());
+    });
+    assert_eq!((results.unwrap().len(), seen.len()), (3, 3));
+
+    let mut deleted = 0;
+    let left = engine.trash().unwrap();
+    let left: Vec<_> = left.iter().collect();
+    engine.delete(&left, &mut |_| deleted += 1).unwrap();
+    assert_eq!(
+        (left.len(), deleted, engine.trash().unwrap().len()),
+        (1, 1, 0)
+    );
 }

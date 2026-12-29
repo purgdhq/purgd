@@ -75,16 +75,16 @@ fn no_log_yet() {
         found.unwrap()
     });
     // Only deleting may go ahead.
-    let error = engine.restore(&[c]).unwrap_err();
+    let error = engine.restore(&[c], &mut |_| {}).unwrap_err();
     assert!(error.error.contains("The disk is full"), "{error:?}");
 
-    let done = engine.delete(&[a]).unwrap();
+    let done = engine.delete(&[a], &mut |_| {}).unwrap();
     assert_eq!((&done[0].result, done[0].bytes), (&Status::Done, 8192));
     let unlogged = done[0].unlogged.as_ref().unwrap();
     assert!(unlogged.contains("The disk is full"), "{unlogged}");
 
     // There is room after the first, so both are logged.
-    let done = engine.delete(&[b, c]).unwrap();
+    let done = engine.delete(&[b, c], &mut |_| {}).unwrap();
     assert!(
         done.iter()
             .all(|one| one.result == Status::Done && one.unlogged.is_none())
@@ -121,13 +121,13 @@ fn a_log_is_there() {
         .find(|item| item.path == Path::new("/a"))
         .unwrap();
     assert_eq!(a.name.as_deref(), Some("pip cache"));
-    let done = engine.delete(&[a]).unwrap();
+    let done = engine.delete(&[a], &mut |_| {}).unwrap();
     assert!(done[0].result == Status::Done && done[0].unlogged.is_some());
     let b = items
         .iter()
         .find(|item| item.path == Path::new("/b"))
         .unwrap();
-    let done = engine.delete(&[b]).unwrap();
+    let done = engine.delete(&[b], &mut |_| {}).unwrap();
     assert!(done[0].result == Status::Done && done[0].unlogged.is_none());
     assert_eq!(deleted(&engine), ["/b", "pip cache"]);
 }

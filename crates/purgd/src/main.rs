@@ -5,6 +5,7 @@ mod explain;
 mod hidden;
 mod history;
 mod keys;
+mod moves;
 #[cfg(test)]
 mod pty_tests;
 mod rules;

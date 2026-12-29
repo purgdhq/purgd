@@ -1,8 +1,5 @@
-use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::Args;
@@ -15,11 +12,12 @@ use serde_json::json;
 use crate::Outcome;
 use crate::explain::comparing;
 use crate::keys::Key;
+use crate::moves::{Moves, State};
 use crate::rules::mistake;
 use crate::scan::{all_tidy, go_on, look, of, unchecked};
 use crate::screen::{
-    FEW, Line, Pick, Screen, Span, Style, around, bold, column, count, cut, dim, green, label,
-    picking, plain, red, shorten, size, turn, yellow,
+    FEW, Line, Pick, Screen, Span, Style, bold, column, count, cut, dim, green, label, picking,
+    plain, red, shorten, size, turn, yellow,
 };
 use crate::steps;
 
@@ -42,25 +40,7 @@ struct View<'v> {
     ready: Vec<(usize, u64)>,
     left: Vec<(usize, Reason)>,
     is_all: bool,
-}
-
-/// What happens to the items of the plan after a yes.
-struct Moves {
     is_asked: bool,
-    /// One for each of `View::ready`.
-    states: Mutex<Vec<State>>,
-    /// The places of what moves in `View::ready`, in the order in which it moves.
-    order: Vec<usize>,
-    /// The rows on the screen. They only change to show the next item.
-    shown: Cell<Range<usize>>,
-}
-
-#[derive(Clone)]
-enum State {
-    NotChosen,
-    Waiting,
-    Moved,
-    Failed(Reason),
 }
 
 pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome {
@@ -111,6 +91,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         ready: Vec::new(),
         left: Vec::new(),
         is_all,
+        is_asked: !args.yes,
     };
     let reasons = chosen.into_iter();
     let mut reasons: Vec<_> = reasons
@@ -148,7 +129,6 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
     let ready = view.ready.iter();
     let is_on = ready.map(|(item, _)| !is_all || report.items[*item].group == Group::Safe);
     let mut pick = Pick::new(is_on.collect(), !args.yes && screen.can_ask);
-    let is_asked = !args.yes;
     if !args.yes {
         if is_all {
             let others = review.iter().filter(|i| !confirmed.contains(i));
@@ -170,10 +150,11 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
     }
     let picked = pick.ticked(&view.ready).map(|(item, _)| *item).collect();
     let plan = found.plan(&picked, &confirmed);
-    let moves = view.moves(&plan, &pick, is_asked, screen);
+    let moves = view.moves(&plan, &pick, screen);
     let has_list = screen.has_room_for_more();
     let picture = |sign: Span, screen: &Screen| {
-        let progress = moves.progress(sign, screen);
+        let note = ", each checked again first";
+        let progress = moves.progress(sign, "Moving to the Trash", note, screen);
         match has_list {
             true => view.moving(&pick, &moves, screen, progress),
             false => vec![progress],
@@ -185,15 +166,12 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
     let results = screen.during(&engine.stop, &picture, || {
         engine.clean(&plan, &mut |action| {
             if let Some(i) = places.get(&*action.path) {
-                moves.states.lock().unwrap()[*i] = match &action.result {
-                    Status::Failed(why) => State::Failed(why.clone().into()),
-                    _ => State::Moved,
-                };
+                moves.set(*i, action);
             }
         })
     })?;
     let list = has_list.then_some((&pick, &moves));
-    view.finish(&plan, &results, is_asked, list, screen)
+    view.finish(&plan, &results, list, screen)
 }
 
 fn press(pick: &mut Pick, key: Key) -> Option<bool> {
@@ -202,60 +180,6 @@ fn press(pick: &mut Pick, key: Key) -> Option<bool> {
         true if pick.button == 1 => Some(false),
         true => pick.is_on.contains(&true).then_some(true),
         false => None,
-    }
-}
-
-impl Moves {
-    fn progress(&self, sign: Span, screen: &Screen) -> Line {
-        let states = self.states.lock().unwrap();
-        let waiting = self.order.iter();
-        let waiting = waiting.filter(|i| matches!(states[**i], State::Waiting));
-        let all = self.order.len();
-        let done = all - waiting.count();
-        // One mark for each, as long as that fits.
-        let cells = all.min(20);
-        let full = done * cells / all.max(1);
-        let marks = [green("▪".repeat(full)), dim("▫".repeat(cells - full))];
-        let text = format!("{done} of {all}");
-        let long = dim(format!("  {text}, each checked again first"));
-        let details = [
-            [&marks[..], &[long]].concat(),
-            [&marks[..], &[dim(format!("  {text}"))]].concat(),
-            vec![dim(text)],
-        ];
-        let start = vec![sign, plain("  Moving to the Trash  ")];
-        [start, screen.first_that_fits(&details, 24)].concat()
-    }
-
-    /// Moves the rows on the screen no further than needed for the next item.
-    fn follow(&self, room: usize, at: usize, length: usize) -> (usize, String) {
-        let states = self.states.lock().unwrap();
-        let mut order = self.order.iter();
-        let next = order.find(|i| matches!(states[**i], State::Waiting));
-        let shown = self.shown.take();
-        let first = match shown.is_empty() {
-            true => around(at, length, room),
-            false => shown.start.min(length - room),
-        };
-        let first = match next {
-            Some(next) => first.clamp((next + 1).saturating_sub(room), *next),
-            None => first,
-        };
-        self.shown.set(first..first + room);
-        (first, format!("{} more not shown", length - room))
-    }
-
-    /// What failed, but isn't in a row on the screen.
-    fn out_of_view(&self, view: &View) -> Vec<(usize, Reason)> {
-        let (states, shown) = (self.states.lock().unwrap(), self.shown.take());
-        // Empty if all of them fit.
-        let is_hidden = |i: &usize| !shown.is_empty() && !shown.contains(i);
-        let failed = states.iter().enumerate().filter(|(i, _)| is_hidden(i));
-        let failed = failed.filter_map(|(i, state)| match state {
-            State::Failed(why) => Some((view.ready[i].0, why.clone())),
-            _ => None,
-        });
-        failed.collect()
     }
 }
 
@@ -336,19 +260,16 @@ impl View<'_> {
             head = self.head(pick, screen, "");
             head.resize(height, Vec::new());
         }
-        let states = moves.map(|moves| moves.states.lock().unwrap().clone());
+        let states = moves.map(Moves::states);
         let (mut starts, mut notes) = (Vec::new(), Vec::new());
         for (i, (item, bytes)) in self.ready.iter().enumerate() {
             let state = states.as_ref().map(|states| &states[i]);
-            // Each sign is another one, not only another colour.
             let mark = match state {
-                Some(State::Moved) => green(" ✓ "),
-                Some(State::Failed(_)) => red(" ✕ "),
-                Some(State::NotChosen) => dim("[ ]"),
-                None if !pick.is_on[i] => dim("[ ]"),
-                Some(State::Waiting) | None => green("[✓]"),
+                Some(state) => state.sign(),
+                None if pick.is_on[i] => State::Waiting.sign(),
+                None => State::NotChosen.sign(),
             };
-            let is_dim = matches!(state, Some(State::Moved | State::NotChosen));
+            let is_dim = matches!(state, Some(State::Done | State::NotChosen));
             let shade = |span: Span| if is_dim { dim(span.1) } else { span };
             let here = match state {
                 Some(_) => plain("  "),
@@ -426,7 +347,7 @@ impl View<'_> {
     /// With `last` where the question was.
     fn moving(&self, pick: &Pick, moves: &Moves, screen: &Screen, last: Line) -> Vec<Line> {
         // As high as before, so that the same rows fit.
-        let question = match moves.is_asked {
+        let question = match self.is_asked {
             true => self.question(pick, screen),
             false => vec![Vec::new(); 2],
         };
@@ -437,7 +358,7 @@ impl View<'_> {
         lines
     }
 
-    fn moves(&self, plan: &Plan, pick: &Pick, is_asked: bool, screen: &Screen) -> Moves {
+    fn moves(&self, plan: &Plan, pick: &Pick, screen: &Screen) -> Moves {
         let ready = self.ready.iter().zip(&pick.is_on);
         let states = ready.map(|((item, _), is_on)| match is_on {
             false => State::NotChosen,
@@ -453,12 +374,7 @@ impl View<'_> {
             let mut ready = self.ready.iter();
             ready.position(|(item, _)| self.report.items[*item].finding.path == planned.path)
         });
-        Moves {
-            is_asked,
-            states: Mutex::new(states.collect()),
-            order: order.collect(),
-            shown: Cell::default(),
-        }
+        Moves::new(states.collect(), order.collect())
     }
 
     fn picture(&self, pick: &Pick, screen: &Screen) -> Vec<Line> {
@@ -542,7 +458,6 @@ impl View<'_> {
         &self,
         plan: &Plan,
         results: &[Action],
-        is_asked: bool,
         list: Option<(&Pick, &Moves)>,
         screen: &mut Screen,
     ) -> Outcome {
@@ -552,7 +467,7 @@ impl View<'_> {
             results.iter().partition(|a| a.result == Status::Done);
         let moved: HashSet<_> = done.iter().filter_map(|action| at(&action.path)).collect();
         // The question already said what isn't included.
-        let mut left = match is_asked {
+        let mut left = match self.is_asked {
             true => Vec::new(),
             false => self.left.clone(),
         };
@@ -585,7 +500,8 @@ impl View<'_> {
         let sign = match list {
             Some((pick, moves)) => {
                 screen.record(&self.moving(pick, moves, screen, result));
-                left = moves.out_of_view(self);
+                let hidden = moves.out_of_view().into_iter();
+                left = hidden.map(|(i, why)| (self.ready[i].0, why)).collect();
                 red("✕  ")
             }
             None => {
@@ -631,22 +547,21 @@ mod tests {
             ready: vec![(npm.0, npm.1 - 1_000_000), pip],
             left: Vec::new(),
             is_all: true,
+            is_asked: true,
         };
         let pick = Pick::new(vec![true; 2], true);
         let shown = view.picture(&pick, &screen);
         screen.print_all(shown);
         let plan = found.plan(&items.into(), &HashSet::new());
         let results = demo.engine.clean(&plan, &mut |_| {}).unwrap();
-        view.finish(&plan, &results, true, None, &mut screen)
-            .unwrap();
+        view.finish(&plan, &results, None, &mut screen).unwrap();
         // 3 MB and 2 MB, less the million that is shared.
         let text = without_codes(&String::from_utf8(output.0.take()).unwrap());
         assert!(text.contains("Move 2 items, 4 MB, to the Trash?"), "{text}");
         assert!(text.contains("Moved 4 MB, 2 items, to the Trash"), "{text}");
 
         screen.options.json = true;
-        view.finish(&plan, &results, true, None, &mut screen)
-            .unwrap();
+        view.finish(&plan, &results, None, &mut screen).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&output.0.take()).unwrap();
         assert_eq!(json["moved_bytes"], npm.1 + pip.1 - 1_000_000);
     }
@@ -669,22 +584,18 @@ mod tests {
             ready: ready.into(),
             left: Vec::new(),
             is_all: true,
+            is_asked: true,
         };
         let mut pick = Pick::new(vec![true; 4], true);
         pick.is_on[3] = false;
         let why = "In use by a program with a name that is long. Close it, then run it again.";
         let states = vec![
             State::Waiting,
-            State::Moved,
+            State::Done,
             State::Failed(Failure::new(why, "").into()),
             State::NotChosen,
         ];
-        let moves = Moves {
-            is_asked: true,
-            states: Mutex::new(states),
-            order: vec![2, 1, 0],
-            shown: Cell::default(),
-        };
+        let moves = Moves::new(states, vec![2, 1, 0]);
         let text = |line: &Line| line.iter().map(|span| &*span.1).collect::<String>();
         for columns in [40, 60, 80, 100] {
             screen = Screen::new(Box::new(Output::default()), columns, true);
@@ -733,12 +644,7 @@ mod tests {
         picks.at = Some(9);
         for columns in [40, 60, 80, 100] {
             screen = Screen::new(Box::new(Output::default()), columns, true);
-            let long_moves = Moves {
-                is_asked: true,
-                states: Mutex::new(vec![State::Waiting; 20]),
-                order: vec![9],
-                shown: Cell::default(),
-            };
+            let long_moves = Moves::new(vec![State::Waiting; 20], vec![9]);
             let before = long.picture(&picks, &screen);
             let after = long.moving(&picks, &long_moves, &screen, Vec::new());
             let rows = |lines: &[Line]| {
@@ -752,24 +658,5 @@ mod tests {
             assert!(after[end].contains("more not shown"), "{after:#?}");
             assert_eq!(before[3..end], after[3..end], "{columns}");
         }
-        // Two of the four fit. The next one is always there, and the others stay if they can.
-        let follow = || moves.follow(2, 3, 4);
-        assert_eq!(follow(), (0, "2 more not shown".to_owned()));
-        moves.shown.set(1..3);
-        *moves.states.lock().unwrap() = vec![State::Waiting; 4];
-        assert_eq!(follow().0, 1);
-        moves.states.lock().unwrap()[2] = State::Moved;
-        assert_eq!(follow().0, 1);
-        moves.states.lock().unwrap()[1] = State::Moved;
-        assert_eq!(follow().0, 0);
-        assert_eq!(moves.shown.take(), 0..2);
-        let progress = |columns| {
-            let screen = Screen::new(Box::new(Output::default()), columns, true);
-            let line = moves.progress(green("⠋"), &screen);
-            line.iter().map(|span| &*span.1).collect::<String>()
-        };
-        assert_eq!(progress(34), "⠋  Moving to the Trash  2 of 3");
-        assert_eq!(progress(40), "⠋  Moving to the Trash  ▪▪▫  2 of 3");
-        assert!(progress(100).ends_with("▪▪▫  2 of 3, each checked again first"));
     }
 }

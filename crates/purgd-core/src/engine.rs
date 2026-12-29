@@ -146,6 +146,13 @@ pub struct Trashed {
     item: TrashItem,
 }
 
+impl Trashed {
+    /// In a list from another time.
+    pub fn is_same(&self, other: &Self) -> bool {
+        (&self.item.name, self.item.id) == (&other.item.name, other.item.id)
+    }
+}
+
 #[derive(Serialize)]
 pub struct History {
     /// Local time, like `when` below.
@@ -435,16 +442,29 @@ impl Engine {
     }
 
     /// Moves these back to where they were.
-    pub fn restore(&self, items: &[&Trashed]) -> Result<Vec<Action>> {
-        self.each(What::Restore, items)
+    pub fn restore(
+        &self,
+        items: &[&Trashed],
+        on_item: &mut dyn FnMut(&Action),
+    ) -> Result<Vec<Action>> {
+        self.each(What::Restore, items, on_item)
     }
 
     /// Deletes these for good. The caller must have shown exactly these to the user, who said yes.
-    pub fn delete(&self, items: &[&Trashed]) -> Result<Vec<Action>> {
-        self.each(What::Delete, items)
+    pub fn delete(
+        &self,
+        items: &[&Trashed],
+        on_item: &mut dyn FnMut(&Action),
+    ) -> Result<Vec<Action>> {
+        self.each(What::Delete, items, on_item)
     }
 
-    fn each(&self, what: What, items: &[&Trashed]) -> Result<Vec<Action>> {
+    fn each(
+        &self,
+        what: What,
+        items: &[&Trashed],
+        on_item: &mut dyn FnMut(&Action),
+    ) -> Result<Vec<Action>> {
         let (mut store, mut is_real) = match what {
             What::Delete => self.store_or_memory()?,
             _ => (self.store()?, true),
@@ -461,6 +481,7 @@ impl Engine {
             };
             let result = result.map_err(Failure::from);
             all.push(done(what, &item.path, item.bytes, &result));
+            on_item(&all[all.len() - 1]);
             if is_real {
                 continue;
             }

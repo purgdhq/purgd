@@ -427,7 +427,7 @@ fn the_other_one_is_checked_again_right_before_the_move() {
             assert_eq!(fs::read(&other).unwrap(), text(b"a"));
             let trash = engine.trash().unwrap();
             assert_eq!(trash[0].name.as_deref(), Some("Exact copy"));
-            engine.restore(&[&trash[0]]).unwrap();
+            engine.restore(&[&trash[0]], &mut |_| {}).unwrap();
             assert_eq!(fs::read(&copy).unwrap(), text(b"a"));
         }
     }

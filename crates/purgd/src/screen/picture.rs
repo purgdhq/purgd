@@ -279,6 +279,14 @@ impl Screen {
     }
 }
 
+/// The picture after a yes: `last` is where the question was, which had `height` lines at the end.
+/// The list was laid out with it, so the same rows fit.
+pub fn after_question(mut lines: Vec<Line>, height: usize, last: Vec<Line>) -> Vec<Line> {
+    lines.truncate(lines.len() - height);
+    lines.extend(last);
+    lines
+}
+
 /// The first of the `room` entries around the one `at` which the user is.
 pub fn around(at: usize, length: usize, room: usize) -> usize {
     at.saturating_sub(room / 2).min(length.saturating_sub(room))

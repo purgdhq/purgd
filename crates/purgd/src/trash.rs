@@ -10,7 +10,7 @@ use crate::Outcome;
 use crate::keys::Key;
 use crate::moves::{Moves, State};
 use crate::scan::end_if_stopped;
-use crate::screen::picture::{Pick, picking, turn};
+use crate::screen::picture::{Pick, after_question, picking, turn};
 use crate::screen::{Line, Screen, Span, Style, alarm, bold, dim, green, label, plain, red};
 use crate::text::{ago, count, cut, shorten, size, split, width_of};
 
@@ -507,16 +507,13 @@ impl<'w> Work<'w> {
 
     /// The list of the question, with `last` where that was.
     fn deleting(&self, pick: &Pick, last: Line, screen: &Screen) -> Vec<Line> {
-        // As high as before, so that the same rows fit.
-        let mut below = vec![Vec::new(); question(&self.items, pick, screen).len()];
-        let height = below.len();
-        below[0] = last;
+        let question = question(&self.items, pick, screen);
+        let height = question.len();
         let (at, length) = (pick.at.unwrap_or(0), self.items.len());
         let follow = |room| self.moves.follow(room, at, length);
         let states = self.moves.states();
-        let mut lines = listed(&self.items, pick, Some(&states), below, &follow, screen);
-        lines.truncate(lines.len() + 1 - height);
-        lines
+        let lines = listed(&self.items, pick, Some(&states), question, &follow, screen);
+        after_question(lines, height, vec![last])
     }
 }
 

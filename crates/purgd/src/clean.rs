@@ -14,7 +14,7 @@ use crate::keys::Key;
 use crate::moves::{Moves, State};
 use crate::rules::mistake;
 use crate::scan::{advise_look, all_tidy, end_if_stopped, scan_in_steps, unchecked};
-use crate::screen::picture::{Pick, picking, turn};
+use crate::screen::picture::{Pick, after_question, picking, turn};
 use crate::screen::{
     FEW, Line, Screen, Span, Style, bold, column, dim, green, label, plain, red, yellow,
 };
@@ -327,16 +327,13 @@ impl Cleaning<'_> {
 
     /// With `last` where the question was.
     fn moving(&self, pick: &Pick, moves: &Moves, screen: &Screen, last: Line) -> Vec<Line> {
-        // As high as before, so that the same rows fit.
         let question = match self.is_asked {
             true => self.question(pick, screen),
             false => vec![Vec::new(); 2],
         };
         let height = question.len();
-        let mut lines = self.plan(pick, Some(moves), screen, question);
-        lines.truncate(lines.len() - height);
-        lines.extend([Vec::new(), last]);
-        lines
+        let lines = self.plan(pick, Some(moves), screen, question);
+        after_question(lines, height, vec![Vec::new(), last])
     }
 
     fn moves(&self, plan: &Plan, pick: &Pick, screen: &Screen) -> Moves {

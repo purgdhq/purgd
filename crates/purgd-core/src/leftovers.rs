@@ -2,7 +2,7 @@
 //! command that removes them. No command is run.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -113,24 +113,7 @@ fn filled(entry: &Entry, texts: &[(&str, &str)]) -> Entry {
 }
 
 fn finding(entry: Entry, path: PathBuf, id: FileId, freed: u64, newest: i64) -> Finding<'static> {
-    Finding {
-        about: None,
-        path,
-        id,
-        source: Source::Leftover,
-        verdict: entry.verdict(),
-        clean: Some(entry.clean),
-        entry: Cow::Owned(entry),
-        reason: None,
-        may_be_copy_of: None,
-        freed,
-        newest,
-        shared: 0,
-        size_incomplete: false,
-        outer: None,
-        holds_protected: false,
-        in_use: BTreeSet::new(),
-    }
+    Finding::new(Source::Leftover, Cow::Owned(entry), path, id, freed, newest)
 }
 
 struct Inside {

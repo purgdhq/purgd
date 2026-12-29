@@ -128,7 +128,36 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Assess
     Assessment { findings, shared }
 }
 
-impl Finding<'_> {
+impl<'a> Finding<'a> {
+    /// One that a scan of the folders alone doesn't find.
+    pub(crate) fn new(
+        source: Source,
+        entry: Cow<'a, Entry>,
+        path: PathBuf,
+        id: FileId,
+        freed: u64,
+        newest: i64,
+    ) -> Self {
+        Self {
+            about: None,
+            path,
+            id,
+            source,
+            verdict: entry.verdict(),
+            clean: Some(entry.clean),
+            entry,
+            reason: None,
+            may_be_copy_of: None,
+            freed,
+            newest,
+            shared: 0,
+            size_incomplete: false,
+            outer: None,
+            holds_protected: false,
+            in_use: BTreeSet::new(),
+        }
+    }
+
     /// The place in every list: the largest first. The path decides between equal ones, as each
     /// filesystem lists its files in another order.
     pub fn place(&self) -> (Reverse<u64>, &Path) {
@@ -181,26 +210,16 @@ impl<'a> Assessor<'a, '_> {
             let outer = &mut self.findings[outer];
             outer.freed = outer.freed.saturating_sub(totals.disk);
         }
+        let id = match about {
+            About::Folder(i) => self.scan.folders[i as usize].id,
+            About::File(i) => self.scan.large_files[i].id,
+        };
         self.findings.push(Finding {
             about: Some(about),
-            path,
-            id: match about {
-                About::Folder(i) => self.scan.folders[i as usize].id,
-                About::File(i) => self.scan.large_files[i].id,
-            },
-            source,
-            verdict: entry.verdict(),
-            entry,
-            reason: None,
-            may_be_copy_of: None,
-            clean: None,
-            freed: totals.disk,
-            newest: totals.newest,
-            shared: 0,
-            size_incomplete: false,
             outer,
-            holds_protected: false,
-            in_use: BTreeSet::new(),
+            // Not known before what is inside.
+            clean: None,
+            ..Finding::new(source, entry, path, id, totals.disk, totals.newest)
         });
         Some(self.findings.len() - 1)
     }

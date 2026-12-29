@@ -185,23 +185,11 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
         };
         let size = download.meta.blocks() * 512;
         findings[outer].freed = findings[outer].freed.saturating_sub(size);
+        let (path, id) = (download.path, id_of(&download.meta));
         findings.push(Finding {
-            about: None,
-            path: download.path,
-            id: id_of(&download.meta),
-            source: Source::Download,
-            verdict: entry.verdict(),
-            clean: Some(entry.clean),
-            entry,
             may_be_copy_of: copy_of,
-            reason: None,
-            freed: size,
-            newest,
-            shared: 0,
-            size_incomplete: false,
             outer: Some(outer),
-            holds_protected: false,
-            in_use: BTreeSet::new(),
+            ..Finding::new(Source::Download, entry, path, id, size, newest)
         });
     }
     LeftOut {

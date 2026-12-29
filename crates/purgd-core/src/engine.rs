@@ -1,5 +1,6 @@
 //! One door in: everything that the CLI and the app can do.
 
+mod card;
 mod choice;
 mod find;
 mod history;
@@ -13,16 +14,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-pub use self::choice::Choice;
+pub use self::card::{Details, HiddenInside, Inside};
+pub use self::choice::{Choice, Order};
 pub use self::find::find;
 pub use self::history::{History, Run};
-pub use self::parts::Part;
-pub use self::report::{Details, Group, Inside, Item, Report, Rule, Sum};
+pub use self::parts::{Part, Picked};
+pub use self::report::{Group, Item, Report, Rule, Sum};
 pub use self::scan::Progress;
 pub use self::trash::Trashed;
 use crate::assess::Assessment;
 use crate::catalog::{Catalog, RulesError};
-use crate::clean::{self, Plan};
+use crate::clean::{self, Checks, Plan, Watch};
 use crate::downloads::InUse;
 use crate::downloads::copies;
 pub use crate::failure::{Failure, Reason, quote};
@@ -30,7 +32,7 @@ use crate::hidden::Hidden;
 use crate::platform::{Family, Home, Mount, MountKind, OpenFiles, Space, mount_holding, space};
 use crate::store::{Action, Store, StoreError};
 use crate::trash::Trash;
-use crate::walker::{Scan, now};
+use crate::walker::{Scan, clock, now};
 
 /// The home, the drives and the rules that all work is done with. Does the work of every command.
 pub struct Engine {
@@ -41,6 +43,8 @@ pub struct Engine {
     pub space: fn(&Path) -> Option<Space>,
     /// In seconds since 1970. Tests can't make a file that arrived long ago.
     pub now: fn() -> i64,
+    /// In nanoseconds since 1970. Tests can't change the clock.
+    pub clock: fn() -> i64,
     mounts: Vec<Mount>,
     catalog: Catalog,
     /// Set this to stop early, from anywhere. What was started is finished first.
@@ -55,8 +59,12 @@ pub struct Found<'a> {
     /// When the scan was that found these places. They were all looked at again.
     pub saved: Option<i64>,
     scan: Scan,
+    /// By [`Engine::clock`].
+    began: i64,
     bytes: u64,
     assessment: Assessment<'a>,
+    /// How many folders without a row there are, next to those that have one.
+    smaller: usize,
     open: OpenFiles,
     hidden: Hidden,
     not_compared: BTreeSet<String>,
@@ -77,6 +85,7 @@ impl Engine {
             root: "/".into(),
             space,
             now,
+            clock,
             mounts,
             catalog,
             stop,
@@ -156,31 +165,54 @@ impl Found<'_> {
 
     /// What cleaning these would do. Leaves out what a program uses right now.
     pub fn plan(&self, items: &HashSet<usize>, confirmed: &HashSet<usize>) -> Plan {
-        let catalog = &self.engine.catalog;
-        clean::plan(&self.assessment, catalog, &self.open, items, confirmed)
+        self.plan_with_parts(items, confirmed, &[], &|| {})
     }
 
-    /// The same, and only some `parts` of other items, each with the number of its item.
+    /// The same, and `parts` that the user ticked by hand. What goes whole takes all its parts
+    /// along. `on_file` is called for each file that is checked. After a stop the plan is worth
+    /// nothing.
     pub fn plan_with_parts(
         &self,
         items: &HashSet<usize>,
         confirmed: &HashSet<usize>,
-        parts: &[(usize, &Part)],
+        parts: &[Picked],
+        on_file: &dyn Fn(),
     ) -> Plan {
-        let mut plan = self.plan(items, confirmed);
-        // Of an item that goes whole, a part can't go again.
-        let parts = parts.iter().filter(|(item, _)| !items.contains(item));
-        for (item, part) in parts {
-            let is_confirmed = confirmed.contains(item);
-            plan.add(
-                &part.finding,
-                &self.engine.catalog,
-                &self.open,
-                is_confirmed,
-                part.seen,
-            );
+        let checks = self.checks(on_file);
+        let mut plan = clean::plan(&self.assessment, checks, items, confirmed);
+        let mut parts: Vec<_> = parts.iter().collect();
+        // Outer ones before those inside them.
+        parts.sort_by_key(|picked| &picked.part.finding.path);
+        for Picked { part, was_seen } in parts {
+            let going: HashSet<&Path> = plan.ready().map(|item| &*item.path).collect();
+            if part
+                .finding
+                .path
+                .ancestors()
+                .any(|path| going.contains(path))
+            {
+                continue;
+            }
+            let findings = self.assessment.findings.iter();
+            let mut inside =
+                findings.filter(|finding| finding.path.starts_with(&part.finding.path));
+            let inner = inside.find(|finding| !going.contains(&*finding.path));
+            let inner = inner.map(|finding| finding.path.clone());
+            let is_confirmed = *was_seen || !part.needs_look;
+            plan.add(&part.finding, checks, is_confirmed, inner.as_deref());
         }
         plan
+    }
+
+    fn checks<'c>(&'c self, on_file: &'c dyn Fn()) -> Checks<'c> {
+        let Engine { catalog, stop, .. } = self.engine;
+        let open = &self.open;
+        let watch = Watch { stop, on_file };
+        Checks {
+            catalog,
+            open,
+            watch,
+        }
     }
 
     /// The space that is free again if only these move, each with its bytes in the plan.

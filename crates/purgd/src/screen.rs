@@ -1,6 +1,7 @@
 //! What purgd writes: styles, lines, and how they fit the window.
 
 pub mod picture;
+pub mod rows;
 
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal, Write};

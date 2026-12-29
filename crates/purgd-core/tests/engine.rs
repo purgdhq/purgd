@@ -103,7 +103,7 @@ fn a_clean_contains_what_is_safe_or_what_was_named() {
         .file("me/dev/app/target/a", 5_000_000, now)
         .file("me/dev/other/Cargo.toml", 10, now)
         .file("me/dev/other/target/a", 4_000_000, now)
-        .file("me/Documents/a", 9_000_000, now);
+        .file("me/Documents/a", 90_000, now);
     let engine = common::engine(&fixture);
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
@@ -117,7 +117,7 @@ fn a_clean_contains_what_is_safe_or_what_was_named() {
     let choice = report.choose(&[], true);
     assert_eq!(
         (choice.is_all, &*choice.items),
-        (true, &[npm, pip, app, other][..])
+        (true, &[app, other, npm, pip][..])
     );
     assert_eq!(choice.ticked, [npm, pip].into());
     // With --yes only what is Safe moves.
@@ -127,7 +127,7 @@ fn a_clean_contains_what_is_safe_or_what_was_named() {
     let choice = report.choose(&[pip, other, npm, pip], true);
     assert_eq!(
         (choice.is_all, &*choice.items),
-        (false, &[npm, pip, other][..])
+        (false, &[other, npm, pip][..])
     );
     // Naming one is not looking at it.
     assert_eq!(choice.ticked, [npm, pip].into());

@@ -35,7 +35,6 @@ pub fn scan_now<'e>(
     let progress = |progress| {
         let mut state = state.lock().unwrap();
         match progress {
-            Progress::Programs(_) => {}
             Progress::Scanning { bytes, files } => {
                 // Reports can overtake each other.
                 state.bytes = bytes.max(state.bytes);
@@ -85,8 +84,7 @@ pub fn last_scan<'e>(
 
 pub struct One<'e> {
     pub found: Found<'e>,
-    /// `None` if there is no item at this path.
-    pub item: Option<usize>,
+    pub item: usize,
     /// If not, its place was known.
     pub is_scanned: bool,
 }
@@ -103,7 +101,7 @@ pub fn find_one<'e>(
     let known = screen.working(&engine.stop, &checking, || engine.known(text))?;
     end_if_stopped(engine)?;
     if let Some(found) = known {
-        let item = found.report().look_up(text, &home)?;
+        let item = found.report().find(text, &home)?;
         let is_scanned = false;
         return Ok(One {
             found,
@@ -114,7 +112,7 @@ pub fn find_one<'e>(
     let found = last_scan(engine, screen, None, false)?;
     let item = found.report().look_up(text, &home)?;
     let is_scanned = true;
-    if item.is_some() {
+    if let Some(item) = item {
         return Ok(One {
             found,
             item,
@@ -126,7 +124,7 @@ pub fn find_one<'e>(
         Some(_) => scan_now(engine, screen, None)?,
         None => found,
     };
-    let item = Some(found.report().find(text, &home)?);
+    let item = found.report().find(text, &home)?;
     Ok(One {
         found,
         item,
@@ -228,7 +226,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
         let choice = report.choose(&[], true);
         let (items, ticked) = (&choice.items, &choice.ticked);
         let mut list = List::new(&found, &report, items, ticked, folder.is_some());
-        list = list.below(head.clone());
+        list = list.below(head.clone()).with_rest();
         let can_pick = screen.can_ask && engine.rules_error().is_none() && !items.is_empty();
         if !can_pick {
             screen.print_all(head);
@@ -333,7 +331,7 @@ fn advise(engine: &Engine, found: &Found, report: &Report, screen: &mut Screen) 
 /// For when nothing is offered. In one folder purgd may not know any of the files.
 pub fn all_tidy(found: &Found, report: &Report) -> Line {
     let is_everything = found.folder.as_os_str().is_empty();
-    let has_own_files = !report.in_group(Group::Yours).is_empty();
+    let has_own_files = !report.in_group(Group::Unknown).is_empty();
     let text = match (is_everything, has_own_files) {
         (true, _) => "All tidy.",
         // Those can be ticked in the list.
@@ -355,6 +353,11 @@ fn sums(report: &Report) -> Vec<Line> {
         vec![plain("   "), name.left(16), bytes.right(8), items.right(11)]
     });
     let mut lines: Vec<_> = lines.collect();
+    if report.unknown.items > 0 {
+        let bytes = bold(size(report.unknown.bytes)).right(8);
+        let decide = dim("   purgd can't tell, you decide");
+        lines.push(vec![plain("   "), plain("Unknown").left(16), bytes, decide]);
+    }
     if report.trash_bytes >= SMALL {
         let trash = size(report.trash_bytes);
         let text = format!("   {trash} is in the Trash. To free it: purgd trash");

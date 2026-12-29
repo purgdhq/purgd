@@ -1,0 +1,190 @@
+//! What a card says about one item or part.
+
+use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use serde::Serialize;
+
+use super::{Found, Group, Item, Part, Reason, Result};
+use crate::assess::{Finding, Source};
+use crate::catalog::Clean;
+use crate::clean::{CANNOT_READ, NEVER_WHOLE, Watch, check_unused};
+use crate::platform::on_disk;
+
+/// What takes a look at the disk to know.
+#[derive(Default, Serialize)]
+pub struct Details {
+    /// Why it can't go, whatever the user does.
+    pub why_not: Option<String>,
+    /// Why it can't be cleaned right now.
+    pub in_use: Option<String>,
+    pub shared_with: Vec<String>,
+    /// Every byte was compared.
+    pub exact_copy_of: Option<String>,
+    /// What is directly inside, largest first. Not for what has to stay.
+    pub inside: Vec<Inside>,
+    /// Only for what purgd doesn't know.
+    pub hidden_inside: HiddenInside,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Inside {
+    pub name: String,
+    pub bytes: u64,
+    pub changed: i64,
+}
+
+/// What a file manager doesn't show, so that the user knows it goes too.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct HiddenInside {
+    /// The largest, at most three.
+    pub names: Vec<String>,
+    /// How many others there are.
+    pub more: usize,
+    /// Work that was never pushed can be only here.
+    pub has_git: bool,
+}
+
+/// As the scan saw it, since there can be millions of files in what purgd doesn't know.
+fn seen_in_use(finding: &Finding) -> Option<String> {
+    let programs = finding.in_use.iter().cloned();
+    let programs: Vec<_> = programs.collect();
+    (!programs.is_empty()).then(|| Reason::InUse(programs).to_string())
+}
+
+impl Found<'_> {
+    /// Fails if it seemed to be a copy and isn't. `progress` is the one of [`compare`](Self::compare).
+    pub fn explain(&self, item: &Item, progress: &dyn Fn(u64)) -> Result<Details> {
+        self.compare(item, progress)?;
+        let (findings, finding) = (&self.assessment.findings, item.finding);
+        let place = findings.iter().position(|other| other.path == finding.path);
+        let others = place.map_or(Vec::new(), |place| self.assessment.shared_with(place));
+        let others = others.into_iter().map(|other| match other {
+            Some(other) => findings[other].path.display().to_string(),
+            None => "other folders".to_owned(),
+        });
+        let mut details = Details {
+            why_not: self.why_not(item),
+            exact_copy_of: finding
+                .may_be_copy_of
+                .as_ref()
+                .map(|path| path.display().to_string()),
+            shared_with: others.collect(),
+            ..Details::default()
+        };
+        if finding.source == Source::Unknown {
+            details.in_use = seen_in_use(finding);
+            details.hidden_inside = self.hidden_inside(&finding.path)?;
+        } else if !matches!(item.group, Group::Kept | Group::System) {
+            let watch = Watch {
+                stop: &self.engine.stop,
+                on_file: &|| {},
+            };
+            let used = check_unused(&finding.path, &self.open, watch).err();
+            details.in_use = used.map(|reason| reason.to_string());
+        }
+        if !matches!(item.group, Group::Kept | Group::System) {
+            details.inside = self.inside(&finding.path).unwrap_or_default();
+        }
+        Ok(details)
+    }
+
+    /// The same for something inside an item.
+    pub fn explain_part(&self, part: &Part) -> Result<Details> {
+        let finding = &part.finding;
+        let mut details = Details {
+            why_not: finding
+                .reason
+                .clone()
+                .filter(|_| part.cannot_move.is_some()),
+            in_use: seen_in_use(finding),
+            ..Details::default()
+        };
+        // Of what is private only the size is known.
+        if part.opens {
+            details.hidden_inside = self.hidden_inside(&part.finding.path)?;
+            details.inside = self.inside(&part.finding.path)?;
+        }
+        Ok(details)
+    }
+
+    fn why_not(&self, item: &Item) -> Option<String> {
+        item.cannot_move?;
+        let finding = item.finding;
+        if item.group == Group::Unknown {
+            return self.lock(finding).map(|lock| lock.why);
+        }
+        let why = finding.reason.as_deref();
+        let why = why.unwrap_or(match finding.entry.clean {
+            Clean::NeverWhole => NEVER_WHOLE,
+            _ => CANNOT_READ,
+        });
+        Some(why.to_owned())
+    }
+
+    /// What is directly inside, largest first.
+    fn inside(&self, folder: &Path) -> Result<Vec<Inside>> {
+        self.with_folder(folder, |found, at| {
+            let folders = found.scan.folders.iter();
+            let folders = folders.filter(|inner| inner.parent == Some(at));
+            let folders: HashMap<_, _> =
+                folders.map(|inner| (&*inner.name, inner.totals)).collect();
+            let entries = fs::read_dir(folder)?.flatten();
+            let inside = entries.filter_map(|entry| {
+                let (meta, name) = (entry.metadata().ok()?, entry.file_name());
+                let totals = folders.get(&*name);
+                Some(Inside {
+                    bytes: totals.map_or(on_disk(&meta), |totals| totals.disk),
+                    changed: totals.map_or(meta.mtime(), |totals| totals.newest),
+                    name: name.to_string_lossy().into_owned(),
+                })
+            });
+            let mut inside: Vec<_> = inside.collect();
+            inside.sort_by_cached_key(|inner| (Reverse(inner.bytes), inner.name.clone()));
+            Ok(inside)
+        })
+    }
+
+    /// Folders at any depth, and files right inside.
+    fn hidden_inside(&self, folder: &Path) -> Result<HiddenInside> {
+        if !fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
+            return Ok(HiddenInside::default());
+        }
+        let is_hidden = |name: &OsStr| name.as_encoded_bytes().starts_with(b".");
+        self.with_folder(folder, |found, at| {
+            let mut sizes: HashMap<OsString, u64> = HashMap::new();
+            let folders = &found.scan.folders;
+            // Whether it is inside, but not in something hidden.
+            let mut is_shown: Vec<bool> = Vec::with_capacity(folders.len());
+            for (i, inner) in (0..).zip(folders) {
+                let is_inside = inner.parent.is_some_and(|parent| is_shown[parent as usize]);
+                let hides = is_inside && is_hidden(&inner.name);
+                if hides {
+                    *sizes.entry(inner.name.to_os_string()).or_default() += inner.totals.disk;
+                }
+                is_shown.push(i == at || is_inside && !hides);
+            }
+            for entry in fs::read_dir(folder)?.flatten() {
+                let (name, meta) = (entry.file_name(), entry.metadata()?);
+                if is_hidden(&name) && !meta.is_dir() {
+                    *sizes.entry(name).or_default() += on_disk(&meta);
+                }
+            }
+            let has_git = sizes.contains_key(OsStr::new(".git"));
+            let mut names: Vec<_> = sizes.into_iter().collect();
+            names.sort_by(|(one, a), (other, b)| (b, one).cmp(&(a, other)));
+            let shown = names.iter().take(3);
+            Ok(HiddenInside {
+                names: shown
+                    .map(|(name, _)| name.to_string_lossy().into_owned())
+                    .collect(),
+                more: names.len().saturating_sub(3),
+                has_git,
+            })
+        })
+    }
+}

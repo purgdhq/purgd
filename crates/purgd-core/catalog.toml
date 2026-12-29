@@ -15,10 +15,16 @@
 #             the name in `path` count, and in them what is `known`, or else all.
 # clean       trash (the default), tool with a tool-command for the user to run, or
 #             never-whole: only what is inside can be cleaned, not the folder itself.
-# parts       What the files and folders right inside are, such as files or apps. Then each can go
-#             alone. Only where the app does well without any one of them.
+# in-parts    Each thing right inside can go alone. Only where the app does well without any one of
+#             them. Left out, it only goes whole.
 # tick-in-list  For build output that can be made again: it needs no look, but a tick.
 # families    Only on these distros: apt, dnf, pacman. All, if left out.
+
+# Where apps keep their settings and data, each in a folder of its own, also where the user moved
+# them. What purgd doesn't know in there never goes.
+app-places = [
+    "~/.config", "~/.local/share", "~/.local/state", "~/.cache", "~/.var/app", "~/snap",
+]
 
 # Folders with keys, passwords and browser profiles: always protected, and only
 # their size is looked at. These are the places where programs keep their settings
@@ -986,7 +992,7 @@ verdict = "safe-if"
 what = "Pictures, videos and files from your chats"
 if-removed = "Downloaded again when you open them"
 comes-back = true
-parts = "files"
+in-parts = true
 condition = "Only when Telegram isn't running"
 
 [[entry]]
@@ -1242,7 +1248,7 @@ verdict = "safe"
 what = "Extensions that VS Code downloaded and has already installed"
 if-removed = "Downloaded again when needed"
 comes-back = true
-parts = "extensions"
+in-parts = true
 
 [[entry]]
 name = "VS Code project data"
@@ -1268,7 +1274,7 @@ verdict = "safe-if"
 what = "Indexes and caches of IntelliJ, PyCharm and others"
 if-removed = "Projects are indexed again, which takes a while"
 comes-back = true
-parts = "apps"
+in-parts = true
 condition = "Only when no JetBrains program is running"
 
 # ---- AI models ----

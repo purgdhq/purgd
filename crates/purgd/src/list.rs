@@ -1,52 +1,56 @@
-//! The list of what can go, which `scan` and `clean` share: its keys, and what they do.
+//! The list of what takes space, which `scan` and `clean` share: its keys, and what they do.
 
-mod entry;
 mod moving;
 mod page;
 mod table;
+mod tree;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use purgd_core::catalog::Clean;
 use purgd_core::clean::Plan;
-use purgd_core::engine::{Details, Engine, Failure, Found, Group, Item, Reason, Report};
+use purgd_core::engine::{
+    Details, Engine, Failure, Found, Group, Order, Picked, Reason, Report, Sum,
+};
 
-use self::entry::{Entry, Tick};
+use self::moving::Going;
 pub use self::moving::{as_json, reason};
+use self::tree::{Tree, What};
+use crate::Outcome;
 use crate::explain::comparing;
 use crate::keys::Key;
+use crate::scan::{end_if_stopped, in_progress};
 use crate::screen::picture::turn;
-use crate::screen::{Line, Screen, Span, plain};
+use crate::screen::{Line, Screen, Span, dim};
+use crate::text::count;
 
 pub struct List<'v> {
-    found: &'v Found<'v>,
-    report: &'v Report<'v>,
-    /// Above the list. A low window only has the first two lines.
+    tree: Tree<'v>,
+    /// Above the list. Only the first two lines stay when the list goes.
     head: Vec<Line>,
-    /// Between the list and the keys, until something moves.
+    /// Above the question.
     note: Option<Line>,
-    entries: Vec<Entry>,
-    /// The names are paths in a folder, so what they are has its own column.
+    /// The names are paths in a folder, so what they are is in the line below the list.
     is_folder: bool,
+    /// What has no row. Not if the user named the items.
+    rest: Option<Sum>,
+    order: Order,
     /// Among the rows.
     at: usize,
-    button: usize,
-    view: View<'v>,
-    /// Those that the user looked at just now.
-    opened: HashSet<usize>,
-    /// Of what is ticked, once that was checked.
-    plan: Option<Plan>,
+    view: View,
+    /// What was ticked and can't go, until the next key.
+    refused: Vec<(PathBuf, Reason)>,
     /// What the user named and can't go.
     left: Vec<(PathBuf, Reason)>,
     /// If so, the second line of the head says that it can be scanned again.
     is_plan: bool,
 }
 
-enum View<'v> {
+enum View {
     List,
-    Card(Result<Details<'v>, Failure>),
-    Question,
+    Card(Result<Details, Failure>),
+    Question(Going),
 }
 
 /// How the user left the list.
@@ -60,13 +64,15 @@ pub enum End {
 enum Press {
     Leave,
     ScanAgain,
-    /// This is a possible copy, and comparing takes a while.
-    Compare(usize),
+    /// These can take a while.
+    Explain,
+    Open,
     Check,
     Move,
 }
 
 impl<'v> List<'v> {
+    /// `items` are those of a choice, with the ones that start `ticked`.
     pub fn new(
         found: &'v Found<'v>,
         report: &'v Report<'v>,
@@ -74,27 +80,31 @@ impl<'v> List<'v> {
         ticked: &HashSet<usize>,
         is_folder: bool,
     ) -> Self {
-        let items = items.iter();
-        let entries = items.map(|item| Entry::new(*item, ticked.contains(item), found, report));
-        Self {
-            found,
-            report,
+        let mut list = Self {
+            tree: Tree::new(found, report, items, ticked),
             head: Vec::new(),
             note: None,
-            entries: entries.collect(),
             is_folder,
+            rest: None,
+            order: Order::Largest,
             at: 0,
-            button: 0,
             view: View::List,
-            opened: HashSet::new(),
-            plan: None,
+            refused: Vec::new(),
             left: Vec::new(),
             is_plan: false,
-        }
+        };
+        list.look_here();
+        list
     }
 
     pub fn below(self, head: Vec<Line>) -> Self {
         Self { head, ..self }
+    }
+
+    /// Says how much has no row.
+    pub fn with_rest(self) -> Self {
+        let rest = self.tree.report.smaller;
+        Self { rest, ..self }
     }
 
     pub fn with(self, note: Option<Line>, left: Vec<(PathBuf, Reason)>) -> Self {
@@ -102,46 +112,23 @@ impl<'v> List<'v> {
     }
 
     pub fn for_plan(self) -> Self {
-        Self {
-            is_plan: true,
-            ..self
+        let is_plan = true;
+        Self { is_plan, ..self }
+    }
+
+    fn here(&self) -> usize {
+        self.tree.rows()[self.at]
+    }
+
+    /// For the line below the list.
+    fn look_here(&mut self) {
+        if let Some(i) = self.tree.rows().get(self.at) {
+            self.tree.count_inside(*i);
         }
-    }
-
-    fn item(&self, entry: &Entry) -> &'v Item<'v> {
-        &self.report.items[entry.item]
-    }
-
-    /// Each with the number of its entry, and of its piece.
-    fn rows(&self) -> Vec<(usize, Option<usize>)> {
-        let rows = self.entries.iter().enumerate().flat_map(|(i, entry)| {
-            let pieces = if entry.is_open { entry.pieces.len() } else { 0 };
-            let pieces = (0..pieces).map(move |piece| (i, Some(piece)));
-            [(i, None)].into_iter().chain(pieces)
-        });
-        rows.collect()
-    }
-
-    fn here(&self) -> (usize, Option<usize>) {
-        self.rows()[self.at]
-    }
-
-    /// Safety rule 3. Some items have to be opened first, and some never go.
-    fn may_tick(&self, entry: &Entry, piece: Option<usize>) -> bool {
-        let item = self.item(entry);
-        if item.group == Group::Yours {
-            return piece.is_some_and(|piece| entry.pieces[piece].cannot_move().is_none());
-        }
-        let is_enough = || {
-            let ticked = [entry.item].into();
-            let confirmed = self.report.confirmed_by_tick(&ticked, &self.opened);
-            confirmed.contains(&entry.item)
-        };
-        item.finding.clean == Some(Clean::Trash) && (item.group == Group::Safe || is_enough())
     }
 
     pub fn is_ticked(&self) -> bool {
-        self.entries.iter().any(|entry| entry.tick() != Tick::None)
+        self.tree.ticked().next().is_some()
     }
 
     /// Until the user leaves or everything moved. If `is_asked`, it starts with the question.
@@ -151,54 +138,54 @@ impl<'v> List<'v> {
         engine: &Engine,
         screen: &mut Screen,
     ) -> Result<End, Failure> {
-        let mut press = is_asked.then_some(Press::Check);
-        loop {
-            let next = match press.take() {
-                Some(press) => Some(press),
+        let mut press = None;
+        if is_asked {
+            self.check(false, engine, screen)?;
+        }
+        while !screen.is_stopped {
+            press = match press {
                 None => screen.pick(self, &Self::picture, &Self::press),
+                press => press,
             };
-            match next {
+            match press.take() {
                 None | Some(Press::Leave) => return Ok(End::Left),
                 Some(Press::ScanAgain) => return Ok(End::ScanAgain),
-                Some(Press::Compare(item)) => self.compare(item, engine, screen),
-                Some(Press::Check) => self.check(engine, screen)?,
+                Some(Press::Explain) => self.explain(engine, screen),
+                Some(Press::Open) => self.open_row(engine, screen),
+                Some(Press::Check) => self.check(true, engine, screen)?,
                 Some(Press::Move) => {
-                    return Ok(End::Cleaned(self.clean(engine, screen)?));
+                    let View::Question(going) = &self.view else {
+                        continue;
+                    };
+                    return Ok(End::Cleaned(self.clean(going, engine, screen)?));
                 }
             }
-            if screen.is_stopped {
-                return Ok(End::Left);
-            }
         }
+        Ok(End::Left)
     }
 
     fn press(&mut self, key: Key) -> Option<Press> {
-        if !matches!(self.view, View::Question) {
-            // It was about what was ticked before.
-            self.plan = None;
-        }
-        match (&self.view, key) {
+        match (&mut self.view, key) {
             (_, Key::Char('q')) => return Some(Press::Leave),
-            (View::List | View::Question, Key::Char('r')) => return Some(Press::ScanAgain),
-            (View::List, Key::Escape) => return Some(Press::Leave),
-            (View::List, Key::Char('c')) if self.is_ticked() => return Some(Press::Check),
-            (View::List, _) => return self.press_in_list(key),
+            (View::List | View::Question(_), Key::Char('r')) => return Some(Press::ScanAgain),
+            (View::List, _) => {
+                // It was about what was ticked before.
+                self.refused.clear();
+                return self.press_in_list(key);
+            }
             (View::Card(Ok(_)), Key::Char(' ')) => {
-                let (entry, _) = self.here();
-                if self.may_tick(&self.entries[entry], None) {
-                    self.entries[entry].turn();
+                let i = self.here();
+                if self.tree.goes_with(i).is_some() || self.tree.may_tick(i) {
+                    self.tree.turn(i);
                     self.view = View::List;
                 }
             }
             (View::Card(_), Key::Escape | Key::Enter | Key::Left) => self.view = View::List,
             (View::Card(_), _) => {}
-            (View::Question, Key::Up | Key::Down) => {
-                self.view = View::List;
-                self.go(key);
-            }
-            (View::Question, Key::Escape) => self.view = View::List,
-            (View::Question, _) => match turn(&mut self.button, 2, key) {
-                true if self.button == 0 => return Some(Press::Move),
+            (View::Question(going), Key::Up | Key::Down) => going.moves.scroll(key == Key::Down),
+            (View::Question(_), Key::Escape) => self.view = View::List,
+            (View::Question(going), _) => match turn(&mut going.button, 2, key) {
+                true if going.button == 0 => return Some(Press::Move),
                 true => self.view = View::List,
                 false => {}
             },
@@ -206,106 +193,171 @@ impl<'v> List<'v> {
         None
     }
 
-    fn go(&mut self, key: Key) {
-        self.at = match key {
-            Key::Up => self.at.saturating_sub(1),
-            _ => (self.at + 1).min(self.rows().len() - 1),
-        };
-    }
-
     fn press_in_list(&mut self, key: Key) -> Option<Press> {
-        let (i, piece) = self.here();
+        let i = self.here();
         match key {
-            Key::Up | Key::Down => self.go(key),
-            Key::Right => self.entries[i].is_open = !self.entries[i].pieces.is_empty(),
+            Key::Escape => return Some(Press::Leave),
+            Key::Char('c') if self.is_ticked() => return Some(Press::Check),
+            Key::Up => self.at = self.at.saturating_sub(1),
+            Key::Down => self.at = (self.at + 1).min(self.tree.rows().len() - 1),
+            Key::Right => return self.open_or_wait(i),
             Key::Left => {
-                self.entries[i].is_open = false;
-                self.at = self.rows().iter().position(|row| *row == (i, None))?;
+                let open = if self.tree.node(i).is_open {
+                    Some(i)
+                } else {
+                    self.tree.outer(i)
+                };
+                let open = open?;
+                self.tree.open(open, false);
+                self.at = self.tree.rows().iter().position(|row| *row == open)?;
             }
-            Key::Enter => return self.explain(i),
-            Key::Char(' ') if !self.may_tick(&self.entries[i], piece) => {
-                let entry = &mut self.entries[i];
-                match (self.report.items[entry.item].group, piece) {
-                    (Group::Yours, Some(_)) => {}
-                    (Group::Yours, None) if !entry.pieces.is_empty() => entry.is_open = true,
-                    _ => return self.explain(i),
-                }
+            Key::Enter => return Some(Press::Explain),
+            Key::Char(' ') if self.tree.goes_with(i).is_some() || self.tree.may_tick(i) => {
+                self.tree.turn(i);
             }
-            Key::Char(' ') => match piece {
-                Some(piece) => self.entries[i].pieces[piece].is_on ^= true,
-                None => self.entries[i].turn(),
-            },
+            // Such as Downloads: only what is inside can be ticked.
+            Key::Char(' ') if !self.tree.can_tick(i) && self.tree.node(i).opens => {
+                return self.open_or_wait(i);
+            }
+            Key::Char(' ') => return Some(Press::Explain),
+            Key::Char('s') => {
+                self.order = match self.order {
+                    Order::Largest => Order::Safest,
+                    Order::Safest => Order::Oldest,
+                    Order::Oldest => Order::Largest,
+                };
+                self.tree.sort(self.order);
+                self.at = 0;
+            }
             _ => {}
         }
+        self.look_here();
         None
     }
 
-    fn explain(&mut self, entry: usize) -> Option<Press> {
-        let item = self.entries[entry].item;
-        if self.report.items[item].finding.may_be_copy_of.is_some() {
-            return Some(Press::Compare(item));
+    fn open_or_wait(&mut self, i: usize) -> Option<Press> {
+        if self.tree.needs_parts(i) {
+            return Some(Press::Open);
         }
-        let details = self.found.explain(&self.report.items[item], &|_| {});
-        self.show_card(item, details);
+        self.tree.open(i, self.tree.node(i).opens);
         None
     }
 
-    fn compare(&mut self, item: usize, engine: &Engine, screen: &mut Screen) {
-        let (found, about) = (self.found, &self.report.items[item]);
-        let details = comparing(engine, screen, about, |progress| {
-            found.explain(about, progress)
+    /// There can be millions of files in it.
+    fn open_row(&mut self, engine: &Engine, screen: &mut Screen) {
+        let i = self.here();
+        let list = &*self;
+        let picture =
+            |sign: Span, screen: &Screen| list.page(Some(sign), list.keys(screen), screen);
+        let parts = screen.during(&engine.stop, &picture, || match &list.tree.node(i).what {
+            What::Item(item) => list.tree.found.parts(&list.tree.report.items[*item]),
+            What::Part(part) => list.tree.found.parts_in(part),
         });
-        self.show_card(item, details);
+        match parts {
+            Ok(parts) => {
+                self.tree.add_parts(i, parts);
+                self.tree.open(i, true);
+            }
+            Err(why) => self.view = View::Card(Err(why)),
+        }
     }
 
-    fn show_card(&mut self, item: usize, details: Result<Details<'v>, Failure>) {
-        let about = &self.report.items[item];
-        if details.is_ok() && about.group == Group::Review {
-            self.opened.insert(item);
-            // Only for the next time. Without it they look once more.
-            let _ = self.found.review(about);
+    fn explain(&mut self, engine: &Engine, screen: &mut Screen) {
+        let (i, found) = (self.here(), self.tree.found);
+        let details = match &self.tree.node(i).what {
+            What::Part(part) => found.explain_part(part),
+            What::Item(item) => {
+                let item = &self.tree.report.items[*item];
+                let details = comparing(engine, screen, item, |progress| {
+                    found.explain(item, progress)
+                });
+                if details.is_ok() && item.group == Group::Review {
+                    // Only for the next time. Without it they look once more.
+                    let _ = found.review(item);
+                }
+                details
+            }
+        };
+        if details.is_ok() {
+            self.tree.set_seen(i);
         }
         self.view = View::Card(details);
     }
 
-    /// Plans what is ticked. The question is only there if some of that can go.
-    pub fn check(&mut self, engine: &Engine, screen: &mut Screen) -> Result<(), Failure> {
-        self.view = View::List;
-        let list = &*self;
-        let has_list = screen.can_ask || screen.has_room_for_more();
-        let picture = |sign: Span, screen: &Screen| {
-            let below = vec![Vec::new(), vec![sign, plain("  Checking what is in use")]];
-            match has_list {
-                true => list.page(None, below, screen),
-                false => below,
-            }
+    /// The question is only there if some of what is ticked can go.
+    fn check(
+        &mut self,
+        has_list: bool,
+        engine: &Engine,
+        screen: &mut Screen,
+    ) -> Result<(), Failure> {
+        let going = self.checked(has_list, engine, screen)?;
+        self.view = match going.is_empty() {
+            true => View::List,
+            false => View::Question(going),
         };
-        let plan = screen.during(&engine.stop, &picture, || Ok::<_, Failure>(list.plan()))?;
-        let has_some = plan.ready().next().is_some();
-        self.plan = Some(plan);
-        self.button = 0;
-        if has_some {
-            self.view = View::Question;
-        }
         Ok(())
     }
 
-    fn plan(&self) -> Plan {
-        let whole = self.entries.iter();
-        let whole = whole.filter(|entry| entry.tick() == Tick::All);
-        let whole: HashSet<_> = whole.map(|entry| entry.item).collect();
-        let some = self.entries.iter();
-        let some: Vec<_> = some.filter(|entry| entry.tick() == Tick::Some).collect();
-        let ticked = some.iter().map(|entry| entry.item).chain(whole.clone());
-        let confirmed = self
-            .report
-            .confirmed_by_tick(&ticked.collect(), &self.opened);
-        let parts = some.iter().flat_map(|entry| {
-            let pieces = entry.pieces.iter().filter(|piece| piece.is_on);
-            let parts = pieces.flat_map(|piece| &piece.parts);
-            parts.map(|part| (entry.item, part))
-        });
-        let parts: Vec<_> = parts.collect();
-        self.found.plan_with_parts(&whole, &confirmed, &parts)
+    /// Plans what is ticked, and keeps what of it can't go.
+    fn checked(
+        &mut self,
+        has_list: bool,
+        engine: &Engine,
+        screen: &mut Screen,
+    ) -> Result<Going, Failure> {
+        let (list, files) = (&*self, AtomicUsize::new(0));
+        let picture = |sign: Span, screen: &Screen| {
+            let files = dim(count(files.load(Ordering::Relaxed), "file"));
+            let progress = in_progress(sign, "Checking what can go", &[vec![files]], screen);
+            match has_list {
+                // Without its empty lines, as many as the keys had.
+                true => list.page(
+                    None,
+                    progress
+                        .into_iter()
+                        .filter(|line| !line.is_empty())
+                        .collect(),
+                    screen,
+                ),
+                false if screen.has_room_for_more() => [list.head(screen), progress].concat(),
+                false => progress,
+            }
+        };
+        let on_file = || {
+            files.fetch_add(1, Ordering::Relaxed);
+        };
+        let plan = screen.during(&engine.stop, &picture, || {
+            Ok::<_, Failure>(list.plan(&on_file))
+        })?;
+        let (going, refused) = self.going(plan, screen);
+        self.refused = refused;
+        Ok(going)
+    }
+
+    /// Without a question. Returns whether everything moved.
+    pub fn clean_now(&mut self, engine: &Engine, screen: &mut Screen) -> Outcome {
+        let going = self.checked(false, engine, screen)?;
+        end_if_stopped(engine)?;
+        self.clean(&going, engine, screen)
+    }
+
+    fn plan(&self, on_file: &dyn Fn()) -> Plan {
+        let (mut whole, mut parts) = (HashSet::new(), Vec::new());
+        for i in self.tree.ticked() {
+            let node = self.tree.node(i);
+            match &node.what {
+                What::Item(item) => {
+                    whole.insert(*item);
+                }
+                What::Part(part) => parts.push(Picked {
+                    part,
+                    was_seen: node.was_seen,
+                }),
+            }
+        }
+        let confirmed = self.tree.confirmed(whole.iter().copied());
+        let found = self.tree.found;
+        found.plan_with_parts(&whole, &confirmed, &parts, on_file)
     }
 }

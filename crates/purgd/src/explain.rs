@@ -1,9 +1,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use purgd_core::assess::Finding;
 use purgd_core::catalog::{Clean, Verdict};
-use purgd_core::clean::{CANNOT_READ, NEVER_WHOLE};
 use purgd_core::engine::{Details, Engine, Failure, Group, Item, Report, quote};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::Outcome;
 use crate::clean::from_scan;
@@ -22,78 +22,67 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: Option<&str>) -> Outc
         Some(text) => text,
     };
     let One { found, item, .. } = find_one(engine, screen, text)?;
-    let report = found.report();
-    let at = match item {
-        Some(at) => at,
-        None => return Err(not_one(engine, &report, text, screen)?),
-    };
+    let (at, report) = (item, found.report());
     let item = &report.items[at];
+    let (group, finding) = (item.group, item.finding);
     let details = comparing(engine, screen, item, |progress| {
         found.explain(item, progress)
     })?;
     if screen.options.json {
-        screen.json(&json!(details));
+        let mut all = json!(item);
+        if let (Some(all), Value::Object(details)) = (all.as_object_mut(), json!(details)) {
+            all.extend(details);
+        }
+        screen.json(&all);
         return Ok(true);
     }
-    let card = screen.page(&card(&details, screen));
+    let card = screen.page(&card(
+        finding.exact_name(),
+        group,
+        finding,
+        &details,
+        screen,
+    ));
     screen.print_all(card);
-    if item.group == Group::Review && screen.can_ask {
+    if group == Group::Review && screen.can_ask {
         // Somebody saw it, so they can tick it. Without a database they look once more.
         let _ = found.review(item);
     }
     let short = quote(&report.short(at, &screen.home));
-    offer(&details, &short, screen);
+    offer(item, &details, &short, screen);
     Ok(true)
 }
 
-/// Why this path isn't an item.
-fn not_one(
-    engine: &Engine,
-    report: &Report,
-    text: &str,
+/// All about one item, or about something in it, here and in a list.
+pub fn card(
+    name: &str,
+    group: Group,
+    finding: &Finding,
+    details: &Details,
     screen: &Screen,
-) -> Result<Failure, Failure> {
-    let folder = engine.path_of(text)?.filter(|path| path.is_dir());
-    let inside = report.choose(&[], true).items.len();
-    let Some(folder) = folder.filter(|_| inside > 0) else {
-        report.find(text, &screen.home)?;
-        return Ok(Failure::new(format!("{text} isn't an item."), ""));
-    };
-    let folder = screen.tidy(&folder);
-    let items = count(inside, "item");
-    let command = format!("purgd scan {}", quote(&folder));
-    Ok(Failure::with_command(
-        format!("{folder} is a folder with {items} in it."),
-        "See what is in there.",
-        command,
-    ))
-}
-
-/// All about one item, here and in a list.
-pub fn card(details: &Details, screen: &Screen) -> Vec<Vec<Line>> {
-    let Item { group, finding, .. } = details.item;
+) -> Vec<Vec<Line>> {
     let state = match group {
         Group::Safe => green("●  Safe"),
-        Group::Review | Group::Yours => yellow("●  Needs a look"),
+        Group::Review => yellow("●  Needs a look"),
+        Group::Unknown => plain("●  Unknown"),
         Group::Immovable => yellow("●  Can't be moved"),
         Group::Kept => dim("●  Kept"),
         Group::System => dim("●  System"),
     };
-    // Every byte of a copy was compared.
-    let head = head(finding.exact_name(), state, finding.freed, screen);
-    let inside = match matches!(group, Group::Review | Group::Yours | Group::Immovable)
+    let head = head(name, state, finding.freed, screen);
+    let inside = match matches!(group, Group::Review | Group::Unknown | Group::Immovable)
         || screen.options.verbose
     {
         true => inside(details, screen),
         false => Vec::new(),
     };
-    let about = about(details, screen);
-    vec![vec![head], about, shared(details, screen), inside]
+    let about = about(group, finding, details, screen);
+    vec![vec![head], about, shared(finding, details, screen), inside]
 }
 
 /// What can be done with it.
-fn offer(details: &Details, short: &str, screen: &mut Screen) {
-    let Item { group, finding, .. } = details.item;
+fn offer(item: &Item, details: &Details, short: &str, screen: &mut Screen) {
+    let Item { group, finding, .. } = item;
     let clean = format!("purgd clean {short}");
     match (group, finding.clean, &finding.entry.tool_command) {
         (_, Some(Clean::Tool), Some(command)) => {
@@ -105,12 +94,14 @@ fn offer(details: &Details, short: &str, screen: &mut Screen) {
             };
             screen.advise(title, command);
         }
-        (Group::Yours | Group::Immovable, _, _) if finding.entry.clean == Clean::NeverWhole => {
+        (Group::Unknown | Group::Immovable, _, _) if finding.entry.clean == Clean::NeverWhole => {
             let title = "Never cleaned whole. Want to offer old files?";
             screen.advise(look_first(title), "purgd rules");
         }
         // It says already what to do first.
         (Group::Safe | Group::Review, Some(_), _) if details.in_use.is_some() => {}
+        // It says what moving it means, and that is for the user to decide.
+        (Group::Unknown, Some(_), _) => {}
         (Group::Safe, Some(_), _) => screen.advise_free(next, finding.freed, &clean),
         (Group::Review, Some(_), _) => screen.advise_free(look_first, finding.freed, &clean),
         _ => screen.end([plain("   purgd leaves this alone.")]),
@@ -253,8 +244,7 @@ pub fn unchecked(report: &Report, screen: &Screen) -> Vec<Line> {
     vec![vec![dim(text)]]
 }
 
-fn about(details: &Details, screen: &Screen) -> Vec<Line> {
-    let Item { group, finding, .. } = details.item;
+fn about(group: Group, finding: &Finding, details: &Details, screen: &Screen) -> Vec<Line> {
     let entry = &finding.entry;
     let mut about = Vec::new();
     // A user's rule doesn't have to say this.
@@ -265,16 +255,9 @@ fn about(details: &Details, screen: &Screen) -> Vec<Line> {
         let text = format!("{}, every byte compared", screen.tidy(other));
         about.push(fact("The same as", text));
     }
-    if *group == Group::Immovable {
-        let why = finding
-            .reason
-            .as_deref()
-            .unwrap_or(match finding.entry.clean {
-                Clean::NeverWhole => NEVER_WHOLE,
-                _ => CANNOT_READ,
-            });
+    if let Some(why) = &details.why_not {
         about.push(fact("Why not", sentence(why)));
-    } else if finding.verdict == Verdict::Review {
+    } else if group == Group::Review {
         let why = finding.reason.as_deref().or(entry.condition.as_deref());
         let why = why.unwrap_or("Only you know whether you still need it.");
         about.push(fact("Why ask", sentence(why)));
@@ -284,6 +267,17 @@ fn about(details: &Details, screen: &Screen) -> Vec<Line> {
     }
     about.push(fact("Where", screen.tidy(&finding.path)));
     about.push(fact("Last changed", ago(finding.newest)));
+    let hidden = &details.hidden_inside;
+    if !hidden.names.is_empty() {
+        let mut names = hidden.names.clone();
+        if hidden.more > 0 {
+            names.push(format!("{} more", hidden.more));
+        }
+        about.push(fact("Hidden inside", names.join(", ")));
+    }
+    if hidden.has_git {
+        about.push(more("Work that was never pushed is only here.".to_owned()));
+    }
     if let Some(programs) = &details.in_use {
         about.push(vec![
             dim("Right now").left(FACT),
@@ -317,8 +311,7 @@ pub fn comparing<T: Send>(
     })
 }
 
-fn shared(details: &Details, screen: &Screen) -> Vec<Line> {
-    let finding = details.item.finding;
+fn shared(finding: &Finding, details: &Details, screen: &Screen) -> Vec<Line> {
     if finding.shared == 0 {
         return Vec::new();
     }

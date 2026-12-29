@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use common::{engine, home};
 use purgd_core::clean::{Plan, Step};
-use purgd_core::engine::{Engine, Found, Group, Part};
+use purgd_core::engine::{Engine, Found, Group, Part, Picked};
 use purgd_core::store::{Action, Status};
 use purgd_fixtures::Fixture;
 
@@ -31,8 +31,8 @@ fn full() -> Fixture {
 fn downloads(found: &Found, engine: &Engine) -> (usize, Vec<Part>) {
     let report = found.report();
     let at = report.find("downloads", &engine.home.path).unwrap();
-    assert_eq!(report.items[at].group, Group::Yours);
-    (at, found.parts(&report.items[at]))
+    assert_eq!(report.items[at].group, Group::Unknown);
+    (at, found.parts(&report.items[at]).unwrap())
 }
 
 fn names(parts: &[Part]) -> Vec<(&str, Option<&str>)> {
@@ -40,10 +40,11 @@ fn names(parts: &[Part]) -> Vec<(&str, Option<&str>)> {
     parts.map(|part| (&*part.name, part.cannot_move)).collect()
 }
 
-/// As if every one of them was ticked, also those that can't be.
-fn plan_all(found: &Found, at: usize, parts: &[Part]) -> Plan {
-    let parts: Vec<_> = parts.iter().map(|part| (at, part)).collect();
-    found.plan_with_parts(&HashSet::new(), &[at].into(), &parts)
+/// As if every one of them was seen and ticked, also those that can't be.
+fn plan_all(found: &Found, parts: &[Part]) -> Plan {
+    let was_seen = true;
+    let parts: Vec<_> = parts.iter().map(|part| Picked { part, was_seen }).collect();
+    found.plan_with_parts(&HashSet::new(), &HashSet::new(), &parts, &|| {})
 }
 
 fn moved(engine: &Engine, plan: &Plan) -> Vec<PathBuf> {
@@ -68,11 +69,27 @@ fn it_never_goes_whole_and_nothing_is_ticked_at_the_start() {
     let plan = found.plan(&[at].into(), &[at].into());
     assert_eq!(plan.ready().count(), 0, "{plan:#?}");
     assert!(moved(&engine, &plan).is_empty());
-    // And without a tick, none of its files.
-    let (at, parts) = downloads(&found, &engine);
-    let parts: Vec<_> = parts.iter().map(|part| (at, part)).collect();
-    let plan = found.plan_with_parts(&HashSet::new(), &HashSet::new(), &parts);
-    assert_eq!(plan.ready().count(), 0, "{plan:#?}");
+}
+
+/// Safety rule 3. The name explains a file, but not what is in a folder.
+#[test]
+fn a_tick_is_enough_for_a_file_but_not_for_a_folder() {
+    let fixture = full();
+    let engine = engine(&fixture);
+    let found = engine.scan(&|_| {}).unwrap();
+    let (_, parts) = downloads(&found, &engine);
+    let picked = parts.iter().map(|part| Picked {
+        part,
+        was_seen: false,
+    });
+    let picked: Vec<_> = picked.collect();
+    let plan = found.plan_with_parts(&HashSet::new(), &HashSet::new(), &picked, &|| {});
+    let folder = home(&fixture).join("Downloads");
+    assert_eq!(
+        moved(&engine, &plan),
+        ["talk.pdf", "note"].map(|name| folder.join(name))
+    );
+    assert!(folder.join("photos/1.jpg").exists());
 }
 
 #[test]
@@ -88,11 +105,11 @@ fn every_byte_is_there_once() {
     let film = report.find("~/Downloads/film", &engine.home.path);
     assert_eq!(report.items[film.unwrap()].group, Group::Review);
     assert_eq!(report.review.items, 1);
-    let sum: u64 = parts.iter().map(Part::bytes).sum();
+    let sum: u64 = parts.iter().map(|part| part.finding.freed).sum();
     let folder = common::disk(&home(&fixture).join("Downloads"));
     assert_eq!(sum, report.items[at].finding.freed - folder);
 
-    let plan = plan_all(&found, at, &parts);
+    let plan = plan_all(&found, &parts);
     assert_eq!(moved(&engine, &plan).len(), 3);
     let left = fs::read_dir(home(&fixture).join("Downloads")).unwrap();
     assert_eq!(left.count(), 1);
@@ -125,22 +142,23 @@ fn what_is_protected_unreadable_or_a_link_stays() {
     set("closed", 0o000);
     let engine = engine(&fixture);
     let found = engine.scan(&|_| {}).unwrap();
-    let (at, parts) = downloads(&found, &engine);
+    let (_, parts) = downloads(&found, &engine);
     let mut all = names(&parts);
     all.sort_unstable();
     let unread = Some("purgd can't read all of it");
     let expected = [
-        ("app", Some("something in it is listed on its own")),
+        ("app", None),
         ("closed", unread),
         ("deep", Some("something in it has to stay")),
         ("locked", unread),
-        ("mine.txt", Some("it has to stay")),
+        ("mine.txt", Some("something in it has to stay")),
         ("note", None),
         ("photos", None),
         ("talk.pdf", None),
     ];
     assert_eq!(all, expected);
-    let plan = plan_all(&found, at, &parts);
+    let plan = plan_all(&found, &parts);
+    // What purgd knows in it isn't ticked, and would move too.
     assert_eq!(plan.ready().count(), 3, "{plan:#?}");
     let mut done = moved(&engine, &plan);
     done.sort();
@@ -158,8 +176,8 @@ fn what_changed_since_the_list_stays() {
     let engine = engine(&fixture);
     let folder = home(&fixture).join("Downloads");
     let found = engine.scan(&|_| {}).unwrap();
-    let (at, parts) = downloads(&found, &engine);
-    let plan = plan_all(&found, at, &parts);
+    let (_, parts) = downloads(&found, &engine);
+    let plan = plan_all(&found, &parts);
     assert_eq!(plan.ready().count(), 3);
     // The same file with the same size, and one deep inside.
     let change = |path: &Path| {
@@ -170,7 +188,7 @@ fn what_changed_since_the_list_stays() {
     change(&folder.join("photos/2.jpg"));
     assert_eq!(moved(&engine, &plan), [folder.join("note")]);
     // With both, a file and its replacement, too.
-    let plan = plan_all(&found, at, &parts[..1]);
+    let plan = plan_all(&found, &parts[..1]);
     fs::remove_file(folder.join("talk.pdf")).unwrap();
     fs::write(folder.join("talk.pdf"), "other").unwrap();
     assert!(moved(&engine, &plan).is_empty() && folder.join("talk.pdf").exists());
@@ -185,13 +203,17 @@ fn of_two_equal_files_one_stays() {
     let engine = engine(&fixture);
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
-    let (at, parts) = downloads(&found, &engine);
+    let (_, parts) = downloads(&found, &engine);
     let copies = report.in_group(Group::Review);
     assert_eq!((copies.len(), parts.len()), (1, 1));
-    let confirmed = [at, copies[0]].into();
-    let plan = found.plan_with_parts(&[copies[0]].into(), &confirmed, &[(at, &parts[0])]);
+    let confirmed = [copies[0]].into();
+    let picked = Picked {
+        part: &parts[0],
+        was_seen: false,
+    };
+    let plan = found.plan_with_parts(&[copies[0]].into(), &confirmed, &[picked], &|| {});
     let ready: Vec<_> = plan.ready().map(|item| &*item.path).collect();
-    assert_eq!(ready, [parts[0].path()], "{plan:#?}");
+    assert_eq!(ready, [&*parts[0].finding.path], "{plan:#?}");
     let is_refused = |step: &Step| matches!(step, Step::Refused(_));
     assert!(plan.items.iter().any(|item| is_refused(&item.step)));
 }
@@ -205,7 +227,14 @@ fn space_with_another_name_is_not_promised() {
     let engine = engine(&fixture);
     let found = engine.scan(&|_| {}).unwrap();
     let (_, parts) = downloads(&found, &engine);
-    let bytes = |name: &str| parts.iter().find(|part| part.name == name).unwrap().bytes();
+    let bytes = |name: &str| {
+        parts
+            .iter()
+            .find(|part| part.name == name)
+            .unwrap()
+            .finding
+            .freed
+    };
     assert_eq!(bytes("talk.pdf"), 0);
     assert!(
         (MB..2 * MB).contains(&bytes("photos")),
@@ -226,5 +255,5 @@ fn a_rule_of_the_user_does_not_open_it() {
     let report = found.report();
     let at = report.find("~/Downloads", &engine.home.path).unwrap();
     assert_eq!(report.items[at].group, Group::Immovable);
-    assert!(found.parts(&report.items[at]).is_empty());
+    assert!(found.parts(&report.items[at]).unwrap().is_empty());
 }

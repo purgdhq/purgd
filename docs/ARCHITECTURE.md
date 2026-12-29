@@ -4,7 +4,7 @@ purgd is one engine with thin front ends: today the CLI, later a desktop app. Al
 
 ```
  purgd (CLI) ─┐
-              ├──▶ purgd-core::engine ──▶ platform · walker · catalog · assess · leftovers · dpkg · downloads · clean · trash · store
+              ├──▶ purgd-core::engine ──▶ platform · walker · catalog · assess · unknown · leftovers · dpkg · downloads · clean · trash · store
  desktop app ─┘       (one door in)
 ```
 
@@ -26,13 +26,14 @@ Planned, not there yet: `purgd-app`, the desktop app, and `purgd-helper`, the re
 | `walker` | *What is on the disk?* | A parallel walk of each system filesystem. Uses `lstat` only, never follows symlinks, and counts hardlinked files once. Checks each folder's identity when it opens it, against symlink swaps. Private folders (`walker/sensitive.rs`) are sized, never listed. |
 | `catalog` | *What is this folder?* | The built-in `catalog.toml` (data, one entry per known location) and the user's `rules.toml`. Patterns are in `catalog/pattern.rs`. Protected entries win everywhere. |
 | `assess` | *Is it safe?* | Turns a scan and the catalog into findings, each with a verdict and one exact size: the bytes freed if it alone is cleaned. Also gives the exact total for any selection. |
+| `unknown` | *What takes the rest of the space?* | Gives a row to each large folder or file that no entry is about, and says why one can't go: the home, main folders, the folders of apps, and whatever holds something Protected. It has no list of names, only the places that the catalog and the system name. |
 | `leftovers` | *What do other programs keep?* | What nothing uses any more: old Snap revisions, unused Flatpak runtimes (`leftovers/flatpak.rs`) and old kernels (`leftovers/kernels.rs`). Reads the files of snapd, flatpak and dpkg, runs nothing, and only names the command that removes them. |
 | `dpkg` | *Which version is this?* | The packages that Debian and Ubuntu have installed, what a `.deb` says about itself, and which of two versions is newer. |
 | `downloads` | *Which downloads aren't needed any more?* | Old installers and disk images (`downloads/packages.rs` for `.deb`), and copies of files that are elsewhere (`downloads/copies.rs`). [More below](#downloads). |
-| `clean` | *Remove it safely.* | Builds a plan (ready or refused, with reasons), then checks each item again at the moment it moves. On btrfs and XFS, space shared with other files isn't counted as freed (`clean/fiemap.rs`, the only `unsafe` in purgd). |
+| `clean` | *Remove it safely.* | Builds a plan (ready or refused, with reasons), then checks each item again at the moment it moves (`clean/look.rs`). On btrfs and XFS, space shared with other files isn't counted as freed (`clean/fiemap.rs`, the only `unsafe` in purgd). |
 | `trash` | *Remove it, but keep it.* | purgd's own freedesktop Trash: moves with `openat2` and `renameat2`, refuses symlinks anywhere in the path and other drives. Restore and permanent delete act only on items as they were listed. |
 | `store` | *What happened before?* | SQLite in `$XDG_DATA_HOME/purgd`: the totals of each scan, where the last one found something (never what), the action log (every move, restore and delete), and remembered reviews. Migrations are `store/N.sql`. |
-| `engine` | *One door in.* | The single API that front ends call: scan, explain, plan, clean, trash, history, rules. Results serialize to JSON for `--json`. |
+| `engine` | *One door in.* | The single API that front ends call: scan, explain, open a folder, plan, clean, trash, history, rules. Results serialize to JSON for `--json`. |
 
 ### Downloads
 
@@ -51,7 +52,7 @@ A `.deb` is compressed, and reading it ourselves would need more crates. So `dpk
 |---|---|
 | 1. Scanning never changes anything | `walker` (read-only), `store` is the only writer |
 | 2. Cleaning moves to the Trash | `trash`; permanent delete only for Trash items |
-| 3. Keep and Protected are never cleaned; Review needs confirming | `clean::plan` |
+| 3. Keep and Protected are never cleaned; Review and Unknown need confirming | `clean::plan`; `unknown` decides what never goes whole |
 | 4. Re-check at the moment of cleaning | `clean::apply`, then `trash` checks identity again at the final step |
 | 5. No symlinks, hardlinks once, one filesystem at a time | `walker`, `trash` (`openat2` with `RESOLVE_NO_SYMLINKS`) |
 | 6. Never list private folders | `walker/sensitive.rs`, `assess` |
@@ -66,7 +67,7 @@ Each rule has tests that try to break it: see `crates/purgd-core/tests/`.
 ## Tests
 
 - `crates/purgd-core/tests/*.rs`: one file per module, on fixture trees.
-- `crates/purgd/src/tests.rs`: what people see, as plain text, on a fixture home.
+- `crates/purgd/src/tests.rs`: what people see, as plain text, on a fixture home. `pty_tests.rs`: the same in a real terminal.
 - Some tests need root: those that mount something (mount boundaries, a drive mounted inside an item, shared and hidden space on real btrfs and XFS), and purgd as process 1. CI runs them with `sudo`; locally they skip themselves if they can't run.
 
 ## Adding things

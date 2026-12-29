@@ -389,8 +389,10 @@ XDG_PUBLICSHARE_DIR="/"
     }
     let downloads = r#"~/Meine "Downloads"/x"#;
     assert_eq!(verdict(&catalog, downloads), Verdict::Review);
-    // Moved elsewhere, turned off, not in the file, and never known.
-    for name in ["Documents", "Templates", "Public", "Music", "dev/x", ""] {
+    // Without a line, the usual place never goes whole.
+    assert_eq!(verdict(&catalog, "~/Music/x"), Verdict::Protected);
+    // Moved elsewhere, turned off, and never known.
+    for name in ["Documents", "Templates", "Public", "dev/x", ""] {
         assert!(catalog.find(&home().join(name)).is_none(), "{name}");
     }
 }

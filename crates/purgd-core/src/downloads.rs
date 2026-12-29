@@ -138,6 +138,14 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
     found.extend(old_installers(search, others, &may_be_used));
     found.sort_by(|one, other| one.path.cmp(&other.path));
     for found in found {
+        let mut rows = findings.iter_mut();
+        let row = rows.find(|row| row.source == Source::Unknown && row.path == found.path);
+        if let Some(row) = row {
+            // Now purgd knows it, and its space was taken off already.
+            let outer = row.outer;
+            *row = Finding { outer, ..found };
+            continue;
+        }
         findings[outer].freed = findings[outer].freed.saturating_sub(found.freed);
         findings.push(Finding {
             outer: Some(outer),

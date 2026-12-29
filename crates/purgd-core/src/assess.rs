@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, Verdict};
 use crate::platform::{FileId, OpenFiles};
+use crate::unknown;
+pub use crate::unknown::Rows;
 use crate::walker::{DAY, Scan, Totals};
 
 /// What a tool makes in a project that has the file `marker`. `.` is the folder that has it.
@@ -22,7 +24,7 @@ pub(crate) struct Build {
     entry: Entry,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum About {
     Folder(u32),
     /// Smaller files are not found on their own.
@@ -36,6 +38,8 @@ pub enum Source {
     Build,
     Leftover,
     Download,
+    /// No entry is about it. It has a row because it takes space.
+    Unknown,
 }
 
 /// In JSON only what helps a person decide.
@@ -68,6 +72,9 @@ pub struct Finding<'a> {
     pub freed: u64,
     #[serde(rename = "changed")]
     pub newest: i64,
+    /// See [`Totals::changed`].
+    #[serde(skip)]
+    pub last_change: i64,
     /// Space of files that also have names outside this finding, so it stays.
     #[serde(rename = "shared_bytes")]
     pub shared: u64,
@@ -95,15 +102,23 @@ type Shared = HashMap<Vec<Option<usize>>, u64>;
 struct Assessor<'a, 's> {
     scan: &'s Scan,
     catalog: &'a Catalog,
+    rows: &'s Rows,
     projects: HashMap<u32, &'s [&'static str]>,
     findings: Vec<Finding<'a>>,
 }
 
-pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Assessment<'a> {
+/// The `rows` are for what no entry is about.
+pub fn assess<'a>(
+    rows: &Rows,
+    scan: &Scan,
+    catalog: &'a Catalog,
+    open: &OpenFiles,
+) -> Assessment<'a> {
     let projects = scan.projects.iter().map(|p| (p.folder, &*p.markers));
     let mut assessor = Assessor {
         scan,
         catalog,
+        rows,
         projects: projects.collect(),
         findings: Vec::new(),
     };
@@ -119,6 +134,7 @@ pub fn assess<'a>(scan: &Scan, catalog: &'a Catalog, open: &OpenFiles) -> Assess
         let totals = Totals {
             disk: file.disk,
             newest: file.modified,
+            changed: file.changed,
             ..Totals::default()
         };
         let outer = around[file.folder as usize];
@@ -156,6 +172,7 @@ impl<'a> Finding<'a> {
             may_be_copy_of: None,
             freed,
             newest,
+            last_change: 0,
             shared: 0,
             size_incomplete: false,
             outer: None,
@@ -164,21 +181,15 @@ impl<'a> Finding<'a> {
         }
     }
 
-    /// The user's own files, which only go one by one.
-    pub(crate) fn is_own_downloads(&self) -> bool {
-        self.source == Source::BuiltIn && self.entry.is_downloads()
+    /// One of the user's own folders, such as Documents. What is inside goes one by one.
+    pub(crate) fn is_main_folder(&self) -> bool {
+        self.source == Source::BuiltIn && self.entry.is_main_folder()
     }
 
     /// The place in every list: the largest first. The path decides between equal ones, as each
     /// filesystem lists its files in another order.
     pub fn place(&self) -> (Reverse<u64>, &Path) {
         (Reverse(self.freed), &self.path)
-    }
-
-    /// The place in a plan: what is safe comes before what needs a look.
-    pub fn place_in_plan(&self) -> (bool, (Reverse<u64>, &Path)) {
-        let is_safe = matches!(self.verdict, Verdict::Safe | Verdict::SafeIf);
-        (!is_safe, self.place())
     }
 
     /// For a possible copy, only once every byte was compared.
@@ -194,7 +205,7 @@ impl Assessment<'_> {
     /// Leaves out what is not `wanted`, and sorts the others by path. Several threads read the
     /// folders, so without this the order is another one each time. Outer ones stay before those
     /// inside them.
-    pub(crate) fn arrange(&mut self, wanted: impl Fn(&Finding) -> bool) {
+    pub(crate) fn arrange(&mut self, mut wanted: impl FnMut(&Finding) -> bool) {
         let mut findings: Vec<_> = mem::take(&mut self.findings)
             .into_iter()
             .enumerate()
@@ -247,7 +258,8 @@ impl Assessment<'_> {
 impl<'a> Assessor<'a, '_> {
     /// Returns the innermost finding that it is in.
     fn look_at(&mut self, about: About, totals: Totals, outer: Option<usize>) -> Option<usize> {
-        let Some((path, source, entry)) = self.identify(about, totals, outer) else {
+        let known = self.identify(about, totals, outer);
+        let Some((path, source, entry)) = known.or_else(|| self.unknown(about, outer)) else {
             return outer;
         };
         if let Some(outer) = outer {
@@ -263,9 +275,39 @@ impl<'a> Assessor<'a, '_> {
             outer,
             // Not known before what is inside.
             clean: None,
+            last_change: totals.changed,
             ..Finding::new(source, entry, path, id, totals.disk, totals.newest)
         });
         Some(self.findings.len() - 1)
+    }
+
+    /// Inside something known it would only be a part of that. What is around the home says nothing
+    /// about the user's own files.
+    fn unknown(
+        &self,
+        about: About,
+        outer: Option<usize>,
+    ) -> Option<(PathBuf, Source, Cow<'a, Entry>)> {
+        let is_part = outer.is_some_and(|outer| {
+            let outer = &self.findings[outer];
+            let is_opened = outer.verdict.stays() || outer.is_main_folder();
+            let is_around_home = self.catalog.home.starts_with(&outer.path);
+            !(self.rows.in_what_stays && is_opened || is_around_home)
+        });
+        if is_part || !self.rows.about.contains(&about) {
+            return None;
+        }
+        let path = self.path(about);
+        let is_folder = matches!(about, About::Folder(_));
+        let entry = unknown::entry(&path, is_folder);
+        Some((path, Source::Unknown, Cow::Owned(entry)))
+    }
+
+    fn path(&self, about: About) -> PathBuf {
+        match about {
+            About::Folder(i) => self.scan.path(i),
+            About::File(i) => self.scan.large_files[i].path.clone(),
+        }
     }
 
     fn identify(
@@ -296,10 +338,7 @@ impl<'a> Assessor<'a, '_> {
             return None;
         }
 
-        let path = match about {
-            About::Folder(i) => scan.path(i),
-            About::File(i) => scan.large_files[i].path.clone(),
-        };
+        let path = self.path(about);
         let found = self.catalog.find_if(&path, &|entry, up| {
             let totals = match up {
                 0 => Some(totals),
@@ -429,6 +468,11 @@ impl<'a> Assessor<'a, '_> {
                     kept.extend(rules.iter().map(|rule| rule.name.clone()));
                 }
                 finding.clean = kept.is_empty().then_some(finding.entry.clean);
+            }
+            if finding.source == Source::Unknown && kept.is_empty() {
+                let lock = unknown::lock(&finding.path, self.catalog);
+                finding.clean = lock.is_none().then_some(Clean::Trash);
+                finding.reason = lock.map(|lock| lock.why);
             }
             if !finding.verdict.stays() && !kept.is_empty() {
                 finding.verdict = Verdict::Review;

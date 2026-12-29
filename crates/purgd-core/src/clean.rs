@@ -1,29 +1,37 @@
 //! Everything is checked again right before it moves, as the scan can be old by then.
 
 mod fiemap;
+mod look;
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs::{self, File, Metadata, OpenOptions};
-use std::io;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rustix::fs::{FsWord, OFlags};
-
-use crate::assess::{Assessment, Finding};
+pub use self::look::Watch;
+use self::look::{check_all, shared};
+pub(crate) use self::look::{check_unused, open_quietly, shares_all};
+use crate::assess::{Assessment, Finding, Source};
 use crate::catalog::{Catalog, Clean, Entry, Verdict};
 use crate::downloads::copies;
 use crate::failure::{Failure, Reason};
-use crate::platform::{FileId, OpenFiles, id_of, on_disk};
+use crate::platform::{FileId, OpenFiles};
 use crate::store::{Action, Status, Store, What};
-use crate::trash::{Trash, TrashError};
+use crate::trash::Trash;
+use crate::unknown;
+use crate::walker;
+
+/// What a plan is checked against.
+#[derive(Clone, Copy)]
+pub struct Checks<'c> {
+    pub catalog: &'c Catalog,
+    pub open: &'c OpenFiles,
+    pub watch: Watch<'c>,
+}
 
 #[derive(Debug)]
 pub struct Plan {
-    /// In the order of a list with Safe before Review and the largest first, but inner ones
-    /// always before those around them.
+    /// The largest first, as in every list, but inner ones always before those around them.
     pub items: Vec<PlanItem>,
     /// Some of this shares space with other files, so more may be freed.
     pub may_free_more: bool,
@@ -35,20 +43,20 @@ impl Plan {
         self.items.iter().filter(|item| item.step == Step::Ready)
     }
 
-    /// Puts one more in its place in the order. It must not be in or around another one.
+    /// Puts one more in its place in the order, after all that is inside it. It must not be in
+    /// another one. `inner` is inside and doesn't move on its own.
     pub(crate) fn add(
         &mut self,
         finding: &Finding,
-        catalog: &Catalog,
-        open: &OpenFiles,
+        checks: Checks,
         is_confirmed: bool,
-        seen: Option<Seen>,
+        inner: Option<&Path>,
     ) {
-        let step = next_step(finding, catalog, open, is_confirmed);
-        let mut item = PlanItem {
-            seen,
-            ..plan_item(finding, step)
+        let step = match next_step(finding, checks, is_confirmed) {
+            Step::Ready => inner.map_or(Step::Ready, |inner| Step::Refused(would_move_too(inner))),
+            step => step,
         };
+        let mut item = plan_item(finding, step);
         if item.step == Step::Ready {
             for copy in self
                 .items
@@ -61,17 +69,18 @@ impl Plan {
                     copy.step = Step::Refused(both_would_move(other));
                 }
             }
-            let shared = shared([&item.path], &HashSet::new());
+            let shared = shared([&item.path], &HashSet::new(), checks.watch);
             self.may_free_more |= shared > 0;
             item.bytes = item.bytes.saturating_sub(shared);
         }
-        let place = |item: &PlanItem| {
-            let needs_look = item.entry.verdict() == Verdict::Review;
-            (needs_look, Reverse(item.bytes))
-        };
-        let mut items = self.items.iter();
-        let at = items.position(|other| place(other) > place(&item));
-        self.items.insert(at.unwrap_or(self.items.len()), item);
+        let items = || self.items.iter();
+        let last = items().rposition(|other| other.path.starts_with(&item.path));
+        let first = last.map_or(0, |last| last + 1);
+        let at = items()
+            .skip(first)
+            .position(|other| other.bytes < item.bytes);
+        let at = at.map_or(self.items.len(), |at| first + at);
+        self.items.insert(at, item);
     }
 }
 
@@ -85,8 +94,9 @@ pub struct PlanItem {
     name: String,
     /// It only moves if this one is still the same.
     pub copy_of: Option<PathBuf>,
-    /// It only moves if it still looks like this.
-    seen: Option<Seen>,
+    /// For what purgd doesn't offer, only the user: when it was last changed. It only moves if
+    /// that is still so.
+    picked: Option<i64>,
     pub step: Step,
 }
 
@@ -98,21 +108,20 @@ pub enum Step {
     Refused(Reason),
 }
 
-/// Of `Finding::place_in_plan`.
-type Place<'f> = (bool, (Reverse<u64>, &'f Path));
+/// Of `Finding::place`.
+type Place<'f> = (Reverse<u64>, &'f Path);
 
 /// `confirmed` are those that the user opened and agreed to, which Review needs.
 pub fn plan(
     assessment: &Assessment,
-    catalog: &Catalog,
-    open: &OpenFiles,
+    checks: Checks,
     selection: &HashSet<usize>,
     confirmed: &HashSet<usize>,
 ) -> Plan {
     let findings = &assessment.findings;
     let steps = selection.iter().map(|i| {
         let is_confirmed = confirmed.contains(i);
-        (*i, next_step(&findings[*i], catalog, open, is_confirmed))
+        (*i, next_step(&findings[*i], checks, is_confirmed))
     });
     let mut steps: HashMap<_, _> = steps.collect();
     let is_used = |i: &usize| matches!(steps[i], Step::Refused(Reason::InUse(_)));
@@ -141,11 +150,13 @@ pub fn plan(
         .map(|item| item.path.clone());
     let paths: HashSet<_> = paths.collect();
     for item in items.iter_mut().filter(is_ready) {
-        item.bytes = item.bytes.saturating_sub(shared([&item.path], &paths));
+        item.bytes = item
+            .bytes
+            .saturating_sub(shared([&item.path], &paths, checks.watch));
     }
     Plan {
         items,
-        may_free_more: shared(&paths, &paths) > 0,
+        may_free_more: shared(&paths, &paths, checks.watch) > 0,
     }
 }
 
@@ -153,15 +164,20 @@ pub fn plan(
 /// doesn't move on its own.
 fn alone(finding: &Finding, inner: Option<&Path>, may_move: &HashSet<&Path>) -> Step {
     let other = finding.may_be_copy_of.as_deref();
-    let why = if let Some(inner) = inner {
-        let error = format!("{} is inside and would move too.", inner.display());
-        Failure::new(error, "Select both.")
-    } else if let Some(other) = other.filter(|other| may_move.contains(other)) {
+    if let Some(inner) = inner {
+        return Step::Refused(would_move_too(inner));
+    } else if let Some(other) = other.filter(|other| {
+        let mut around = other.ancestors();
+        around.any(|path| may_move.contains(path))
+    }) {
         return Step::Refused(both_would_move(other));
-    } else {
-        return Step::Ready;
-    };
-    Step::Refused(why.into())
+    }
+    Step::Ready
+}
+
+fn would_move_too(inner: &Path) -> Reason {
+    let error = format!("{} is inside and would move too.", inner.display());
+    Failure::new(error, "Select both.").into()
 }
 
 fn both_would_move(other: &Path) -> Reason {
@@ -175,7 +191,7 @@ fn order<'f>(
     findings: &'f [Finding],
     selection: &HashSet<usize>,
 ) -> Vec<(Reverse<usize>, Place<'f>)> {
-    let places: Vec<Place> = findings.iter().map(Finding::place_in_plan).collect();
+    let places: Vec<_> = findings.iter().map(Finding::place).collect();
     // How many rounds come after the one of each.
     let mut rounds = vec![0; findings.len()];
     // Those around others come first in the findings. If one isn't selected, then the ones
@@ -196,65 +212,22 @@ fn plan_item(finding: &Finding, step: Step) -> PlanItem {
         entry: finding.entry.clone().into_owned(),
         name: finding.exact_name().to_owned(),
         copy_of: finding.may_be_copy_of.clone(),
-        seen: None,
+        picked: (finding.source == Source::Unknown).then_some(finding.last_change),
         step,
     }
 }
 
-/// Space in these that other files share without having the same inode. Everything, if
-/// that can't be found out. Leaves out what is in `others`, but not in `paths`.
-fn shared<'p>(paths: impl IntoIterator<Item = &'p PathBuf>, others: &HashSet<PathBuf>) -> u64 {
-    const BTRFS: FsWord = 0x9123_683e;
-    const XFS: FsWord = 0x5846_5342;
-    let mut shared = 0;
-    let mut names = HashMap::new();
-    for path in paths {
-        let is_sharing = |fs: rustix::fs::StatFs| [BTRFS, XFS].contains(&fs.f_type);
-        if !rustix::fs::statfs(path).is_ok_and(is_sharing) {
-            continue;
-        }
-        let mut look = |path: &Path, meta: &Metadata| {
-            let found: &mut u64 = names.entry(id_of(meta)).or_default();
-            *found += 1;
-            // With names elsewhere it isn't in the size to begin with.
-            if meta.is_file() && *found == meta.nlink() {
-                let bytes = open_quietly(path).and_then(|file| Ok(fiemap::shared_bytes(&file)?));
-                shared += bytes.unwrap_or(on_disk(meta));
-            }
-        };
-        let meta = fs::symlink_metadata(path);
-        if meta
-            .and_then(|meta| look_at_all(path, &meta, others, &mut look))
-            .is_err()
-        {
-            return u64::MAX;
-        }
-    }
-    shared
-}
-
-/// Then removing it frees nothing.
-pub(crate) fn shares_all(file: &Path, meta: &Metadata) -> bool {
-    shared([&file.to_owned()], &HashSet::new()) >= on_disk(meta)
-}
-
-/// Without changing when it was last read, where that is allowed.
-pub(crate) fn open_quietly(path: &Path) -> io::Result<File> {
-    let open = |flags: OFlags| {
-        let flags = flags | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(flags.bits() as i32)
-            .open(path)
-    };
-    open(OFlags::NOATIME).or_else(|_| open(OFlags::empty()))
-}
-
-pub const NEVER_WHOLE: &str =
+pub(crate) const NEVER_WHOLE: &str =
     "purgd never cleans all of it, as only you know what you need in there.";
-pub const CANNOT_READ: &str = "purgd can't read all of it, so it can't tell whether it is in use.";
+pub(crate) const CANNOT_READ: &str =
+    "purgd can't read all of it, so it can't tell whether it is in use.";
 
-fn next_step(finding: &Finding, catalog: &Catalog, open: &OpenFiles, is_confirmed: bool) -> Step {
+fn next_step(finding: &Finding, checks: Checks, is_confirmed: bool) -> Step {
+    let Checks {
+        catalog,
+        open,
+        watch,
+    } = checks;
     let error = if let Some(error) = catalog.rules_error() {
         return Step::Refused(Reason::Other(error.into()));
     } else if let Some(reason) = &finding.reason {
@@ -270,7 +243,7 @@ fn next_step(finding: &Finding, catalog: &Catalog, open: &OpenFiles, is_confirme
         "It's outside your home folder, and purgd can't clean there yet."
     } else if finding.size_incomplete {
         CANNOT_READ
-    } else if let Err(reason) = check_unused(&finding.path, open) {
+    } else if let Err(reason) = check_unused(&finding.path, open, watch) {
         return Step::Refused(reason);
     } else if finding.verdict == Verdict::Review && !is_confirmed {
         return Step::Refused(Reason::NeedsLook);
@@ -295,6 +268,8 @@ pub fn apply(
     on_item: &mut dyn FnMut(&Action),
 ) -> Vec<Action> {
     let mut stayed: Vec<&Path> = Vec::new();
+    // Folders that something moved out of, so purgd itself changed them.
+    let mut touched: HashSet<PathBuf> = HashSet::new();
     let mut all = Vec::new();
     for item in plan.ready() {
         if stop.load(Ordering::Relaxed) {
@@ -307,10 +282,10 @@ pub fn apply(
                 let error = format!("{} is inside and has to stay.", inner.display());
                 Err(Failure::new(error, "").into())
             }
-            None => check(item, &catalog.reloaded(), stop),
+            None => check(item, &catalog.reloaded(), &touched, stop),
         };
-        // Comparing takes long, so it stops halfway.
-        if item.copy_of.is_some() && stop.load(Ordering::Relaxed) {
+        // A check can take long, so it stops halfway.
+        if stop.load(Ordering::Relaxed) {
             break;
         }
         let action = match checked {
@@ -326,8 +301,11 @@ pub fn apply(
         };
         match action.result {
             Status::Failed(_) => stayed.push(&item.path),
-            // One that stays behind only matters if the same comes back unchanged.
-            _ => drop(store.remove_reviewed(&item.path)),
+            _ => {
+                touched.extend(item.path.parent().map(PathBuf::from));
+                // One that stays behind only matters if the same comes back unchanged.
+                drop(store.remove_reviewed(&item.path));
+            }
         }
         on_item(&action);
         all.push(action);
@@ -342,10 +320,38 @@ fn failed(item: &PlanItem, why: Failure) -> Action {
 }
 
 /// The Trash itself refuses symlinks, other drives, and anything else that is at this path now.
-fn check(item: &PlanItem, catalog: &Catalog, stop: &AtomicBool) -> Result<(), Reason> {
+fn check(
+    item: &PlanItem,
+    catalog: &Catalog,
+    touched: &HashSet<PathBuf>,
+    stop: &AtomicBool,
+) -> Result<(), Reason> {
     let path = &item.path;
     if let Some(error) = catalog.rules_error() {
         return Err(Reason::Other(error.into()));
+    }
+    let on_file = &|| {};
+    let watch = Watch { stop, on_file };
+    let look = || Ok::<_, Reason>(OpenFiles::current().map_err(Failure::from)?);
+    if let Some(last_change) = item.picked {
+        if let Some(lock) = unknown::lock(path, catalog) {
+            return Err(Failure::new(lock.why, "").into());
+        }
+        // In one go, as there can be millions of files in it.
+        let mut newest = i64::MIN;
+        check_all(path, &look()?, watch, &mut |path, meta| {
+            if !touched.contains(path) {
+                newest = newest.max(walker::last_change(meta));
+            }
+        })?;
+        // A clock that was set back since then hides what changed.
+        return match newest <= last_change && last_change <= walker::clock() {
+            true => Ok(()),
+            false => {
+                let error = "It changed since you saw it in the list.";
+                Err(Failure::new(error, "Scan again.").into())
+            }
+        };
     }
     let entry = catalog.find(path).map(|found| found.entry);
     let stays = entry.filter(|entry| entry.verdict().stays());
@@ -354,85 +360,16 @@ fn check(item: &PlanItem, catalog: &Catalog, stop: &AtomicBool) -> Result<(), Re
         return Err(must_stay(entry));
     }
 
-    let look = || Ok::<_, Reason>(OpenFiles::current().map_err(Failure::from)?);
     let Some(other) = &item.copy_of else {
-        check_unused(path, &look()?)?;
-        return match item.seen {
-            Some(before) if seen(path)? != before => {
-                let error = "It changed since you saw it in the list.";
-                Err(Failure::new(error, "Look at it again.").into())
-            }
-            _ => Ok(()),
-        };
+        return check_unused(path, &look()?, watch);
     };
     let compared = copies::compare(path, other, catalog, stop, &|_| {})?;
     let open = look()?;
-    check_unused(path, &open)?;
-    check_unused(other, &open)?;
+    check_unused(path, &open, watch)?;
+    check_unused(other, &open, watch)?;
     // Nothing slow comes between this and the move.
     match copies::states(path, other).is_ok_and(|now| now == compared) {
         true => Ok(()),
         false => Err(copies::changed().into()),
     }
-}
-
-pub(crate) fn check_unused(path: &Path, open: &OpenFiles) -> Result<(), Reason> {
-    let meta = fs::symlink_metadata(path).map_err(|_| Failure::from(TrashError::Gone))?;
-    let mut programs = BTreeSet::new();
-    let mut look = |_: &Path, meta: &Metadata| {
-        programs.extend(open.in_use.get(&id_of(meta)).into_iter().flatten())
-    };
-    look_at_all(path, &meta, &HashSet::new(), &mut look)
-        .map_err(|error| Failure::new(format!("It can't be checked: {error}."), ""))?;
-    if programs.is_empty() {
-        return Ok(());
-    }
-    Err(Reason::InUse(programs.into_iter().cloned().collect()))
-}
-
-/// How something looked, with all that is in it. Any change, also of a name or inside a file, makes
-/// the newest one newer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Seen {
-    newest: (i64, i64),
-    count: usize,
-}
-
-pub(crate) fn seen(path: &Path) -> Result<Seen, Reason> {
-    let mut seen = Seen {
-        newest: (i64::MIN, 0),
-        count: 0,
-    };
-    let mut look = |_: &Path, meta: &Metadata| {
-        seen.newest = seen.newest.max((meta.ctime(), meta.ctime_nsec()));
-        seen.count += 1;
-    };
-    let meta = fs::symlink_metadata(path).map_err(|_| Failure::from(TrashError::Gone))?;
-    look_at_all(path, &meta, &HashSet::new(), &mut look)
-        .map_err(|error| Failure::new(format!("It can't be checked: {error}."), ""))?;
-    Ok(seen)
-}
-
-/// Never follows symlinks, and leaves out what is in `others`.
-fn look_at_all(
-    path: &Path,
-    meta: &Metadata,
-    others: &HashSet<PathBuf>,
-    look: &mut dyn FnMut(&Path, &Metadata),
-) -> io::Result<()> {
-    look(path, meta);
-    if meta.is_dir() {
-        for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            let inner = entry.metadata()?;
-            if inner.dev() != meta.dev() {
-                return Err(io::Error::other("another drive or subvolume is inside it"));
-            }
-            let path = entry.path();
-            if !others.contains(&path) {
-                look_at_all(&path, &inner, others, look)?;
-            }
-        }
-    }
-    Ok(())
 }

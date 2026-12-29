@@ -18,7 +18,6 @@ pub struct OpenFiles {
     pub in_use: BTreeMap<FileId, BTreeSet<String>>,
     /// How much space the open files take that no folder has a name for any more.
     pub deleted: BTreeMap<FileId, u64>,
-    pub read: usize,
     /// Usually because they belong to another user or run in a container.
     pub incomplete: usize,
     /// Those of them that belong to this user, by name. `systemd --user` always does.
@@ -62,7 +61,7 @@ impl OpenFiles {
                 found.read_program(&dir, namespace == own_namespace, &own_mounts)
             });
             match result {
-                Ok(()) => found.read += 1,
+                Ok(()) => {}
                 Err(e) if is_gone(&e) || !dir.exists() => {}
                 Err(_) => {
                     found.incomplete += 1;

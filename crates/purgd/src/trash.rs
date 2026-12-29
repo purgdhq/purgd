@@ -5,20 +5,18 @@ mod question;
 mod work;
 
 use std::collections::BTreeSet;
-use std::sync::atomic::Ordering;
 
 use clap::Subcommand;
 use purgd_core::engine::{Engine, Failure, Trashed, find};
-use purgd_core::store::Status;
 use serde_json::json;
 
-use self::list::{Last, List, table};
-use self::question::confirm;
-use self::work::{Done, Work, together};
+use self::list::{List, all_bytes, table};
+use self::question::Answer;
+use self::work::{Work, nothing};
 use crate::Outcome;
 use crate::scan::end_if_stopped;
-use crate::screen::picture::Pick;
-use crate::screen::{Line, Screen, dim, plain};
+use crate::screen::{Screen, alarm, plain};
+use crate::text::size;
 
 #[derive(Subcommand)]
 pub enum TrashCommand {
@@ -53,9 +51,7 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
     };
     match command {
         Some(TrashCommand::Restore { items }) => {
-            let work = Work::new(false, named(items)?);
-            let (done, ()) = work.run(engine, screen, &|line, _| vec![line], || ())?;
-            done.tell(screen)
+            Work::new(false, named(items)?, None, screen).run(false, engine, screen)
         }
         Some(TrashCommand::Delete { items }) => {
             let mut chosen = named(items)?;
@@ -74,7 +70,11 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
                 let next = "Run the same command in a terminal to confirm.";
                 return Err(Failure::new("Nothing was deleted.", next));
             }
-            delete(engine, screen, chosen)
+            let mut work = Work::new(true, chosen, None, screen);
+            match work.ask(screen) {
+                Answer::Yes => work.run(true, engine, screen),
+                Answer::No | Answer::Leave => nothing(screen),
+            }
         }
         None if !screen.options.json && screen.can_ask && !screen.options.quiet => {
             browse(engine, screen, all)
@@ -82,10 +82,16 @@ pub fn trash(engine: &Engine, screen: &mut Screen, command: Option<&TrashCommand
         None => {
             match all.is_empty() {
                 _ if screen.options.json => screen.json(&json!(all)),
-                true => empty(screen),
+                true => screen.print([plain("The Trash is empty.")]),
                 false => {
-                    let pick = Pick::new(vec![false; all.len()], false);
-                    screen.print_all(table(&all, &pick, None, screen));
+                    screen.print_all(table(&all, screen));
+                    let ours = all.iter().filter(|item| item.is_ours());
+                    let ours: Vec<_> = ours.map(|item| item.bytes).collect();
+                    // This only takes what purgd moved.
+                    if !ours.is_empty() {
+                        let title = format!("Free {} for good?", size(ours.iter().sum()));
+                        screen.advise(alarm(title), "purgd trash delete");
+                    }
                 }
             }
             Ok(true)
@@ -99,87 +105,35 @@ fn list(engine: &Engine, screen: &mut Screen) -> Result<Vec<Trashed>, Failure> {
     Ok(all)
 }
 
-/// The list stays above the result if there is room, and says what happened to each item.
-fn delete(engine: &Engine, screen: &mut Screen, items: Vec<&Trashed>) -> Outcome {
-    let Some(pick) = confirm(&items, screen) else {
-        screen.print([dim("Nothing was deleted.")]);
-        return Ok(true);
-    };
-    let has_list = screen.has_room_for_more();
-    let work = Work::new(true, items);
-    let picture = |line: Line, screen: &Screen| match has_list {
-        true => work.deleting(&pick, line, screen),
-        false => vec![line],
-    };
-    let (done, ()) = work.run(engine, screen, &picture, || ())?;
-    if !has_list {
-        return done.tell(screen);
-    }
-    screen.record(&picture(done.line(), screen));
-    let hidden = done.items.iter().enumerate();
-    let hidden = hidden.filter(|(i, _)| !work.moves.is_in_view(*i));
-    let hidden = hidden.filter_map(|(_, (_, action))| action.as_ref());
-    let failed = hidden.filter(|action| action.result != Status::Done);
-    done.tell_rest(failed, screen);
-    Ok(done.is_whole())
-}
-
-/// The list goes in the end, but what happened stays.
+/// The list goes when something is done, and leaves nothing if the user does nothing.
 fn browse(engine: &Engine, screen: &mut Screen, all: Vec<Trashed>) -> Outcome {
-    let mut done = Vec::new();
-    let is_empty = match all.is_empty() {
-        true => Ok(true),
-        false => use_keys(engine, screen, all, &mut done),
-    };
-    // Before an error, as it was done all the same.
-    let mut is_fine = true;
-    for done in together(done) {
-        is_fine &= done.tell(screen)?;
+    if all.is_empty() {
+        screen.print([plain("The Trash is empty.")]);
+        return Ok(true);
     }
-    if is_empty? {
-        empty(screen);
-    }
-    Ok(is_fine)
-}
-
-/// Returns whether nothing is left in the Trash.
-fn use_keys(
-    engine: &Engine,
-    screen: &mut Screen,
-    all: Vec<Trashed>,
-    done: &mut Vec<Done>,
-) -> Result<bool, Failure> {
+    let all_bytes = all_bytes(&all);
     let mut list = List::new(all);
-    while let Some(is_delete) = screen.ask(&mut list, &List::picture, &List::press) {
-        let List { all, pick, .. } = &list;
-        let chosen: Vec<_> = pick.ticked(all).collect();
-        if is_delete && confirm(&chosen, screen).is_none() {
-            if screen.is_stopped {
-                break;
-            }
-            // With what was ticked.
-            continue;
-        }
-        let work = Work::in_list(is_delete, chosen, pick);
-        let picture = |line: Line, screen: &Screen| {
-            let last = (work.moves.states(), line);
-            table(all, pick, Some(&last), screen)
+    while let Some(next) = screen.pick(&mut list, &List::picture, &List::press) {
+        let is_delete = matches!(next, Next::Delete);
+        let mut work = Work::new(is_delete, list.ticked(), Some(all_bytes), screen);
+        let answer = match next {
+            Next::Leave => Answer::Leave,
+            Next::Restore => Answer::Yes,
+            Next::Delete => work.ask(screen),
         };
-        let (now_done, now) = work.run(engine, screen, &picture, || engine.trash())?;
-        let last = (work.moves.states(), now_done.line());
-        done.push(now_done);
-        if engine.stop.load(Ordering::Relaxed) {
-            break;
+        match answer {
+            Answer::Yes => return work.run(true, engine, screen),
+            // With what was ticked.
+            Answer::No => {}
+            Answer::Leave => break,
         }
-        let now = now?;
-        if now.is_empty() {
-            return Ok(true);
-        }
-        list.last = Some(Last { shown: last, now });
     }
-    Ok(false)
+    Ok(true)
 }
 
-fn empty(screen: &mut Screen) {
-    screen.print([plain("The Trash is empty.")]);
+/// What the user wants after the list.
+enum Next {
+    Restore,
+    Delete,
+    Leave,
 }

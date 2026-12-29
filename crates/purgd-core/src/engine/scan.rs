@@ -8,18 +8,17 @@ use std::time::Instant;
 
 use super::find::{full_path, slug, starts_with_words};
 use super::{Engine, Failure, Found, Result};
-use crate::assess::{Assessment, assess};
+use crate::assess::{Assessment, Source, assess};
 use crate::downloads::{self, LeftOut, Search};
 use crate::dpkg;
 use crate::hidden::{self, Hidden};
 use crate::leftovers::{self, Places};
 use crate::platform::{Home, MountKind, OpenFiles, mount_holding};
+use crate::unknown::{Lock, Rows, Show};
 use crate::walker::{Scan, Walk, user_homes};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Progress {
-    /// How many programs were checked.
-    Programs(usize),
     Scanning {
         bytes: u64,
         files: u64,
@@ -48,7 +47,7 @@ impl Engine {
     /// Everything on the drives of the system and the home. If this was stopped early, sizes are
     /// too low.
     pub fn scan(&self, progress: &(dyn Fn(Progress) + Sync)) -> Result<Found<'_>> {
-        self.look(None, progress)
+        self.look(None, Show::Everything, progress)
     }
 
     pub fn scan_folder(
@@ -61,7 +60,7 @@ impl Engine {
             let error = format!("{} is not a folder.", folder.display());
             return Err(Failure::new(error, "Name the folder that it is in."));
         }
-        let mut found = self.look_at([folder.clone()].into(), progress)?;
+        let mut found = self.look_at([folder.clone()].into(), Show::Inside(&folder), progress)?;
         found.folder = folder;
         Ok(found)
     }
@@ -75,9 +74,16 @@ impl Engine {
         let Some(saved) = self.store()?.saved_scan(&folder, (self.now)(), knowledge)? else {
             return Ok(None);
         };
+        // Inside something that has a row, only that row was saved. Then all of it counts.
+        let is_in_row = saved.items.iter().any(|item| folder.starts_with(item));
         let items = saved.items.into_iter();
-        let items = items.filter(|item| item.starts_with(&folder)).collect();
-        let mut found = self.look_at(items, &|_| {})?;
+        let items = items.filter(|item| item.starts_with(&folder));
+        let items = items.chain(is_in_row.then(|| folder.clone())).collect();
+        let show = match folder.as_os_str().is_empty() {
+            true => Show::Everything,
+            false => Show::Inside(&folder),
+        };
+        let mut found = self.look_at(items, show, &|_| {})?;
         (found.folder, found.saved) = (folder, Some(saved.time));
         found.hidden = saved.hidden;
         Ok(Some(found))
@@ -87,8 +93,12 @@ impl Engine {
     /// that is at the same place for everyone.
     pub fn known(&self, text: &str) -> Result<Option<Found<'_>>> {
         let path = self.path_of(text)?.or_else(|| self.known_place(text));
-        path.map(|path| self.look_at([path].into(), &|_| {}))
-            .transpose()
+        path.map(|path| self.look_inside(&path)).transpose()
+    }
+
+    pub(super) fn look_inside(&self, path: &Path) -> Result<Found<'_>> {
+        let path = [path.to_owned()].into();
+        self.look_at(BTreeSet::clone(&path), Show::Itself(&path), &|_| {})
     }
 
     /// `None` if this is a name. Fails with a reason if purgd doesn't look there.
@@ -177,6 +187,7 @@ impl Engine {
     fn look_at(
         &self,
         items: BTreeSet<PathBuf>,
+        show: Show,
         progress: &(dyn Fn(Progress) + Sync),
     ) -> Result<Found<'_>> {
         let around = items.iter().flat_map(|item| self.catalog.around(item));
@@ -185,7 +196,7 @@ impl Engine {
             items,
         };
         loop {
-            let found = self.look(Some(&area), progress)?;
+            let found = self.look(Some(&area), show, progress)?;
             let findings = found.assessment.findings.iter();
             let elsewhere = findings.flat_map(|finding| &finding.elsewhere);
             let missing =
@@ -198,16 +209,20 @@ impl Engine {
         }
     }
 
-    fn look(&self, area: Option<&Area>, progress: &(dyn Fn(Progress) + Sync)) -> Result<Found<'_>> {
+    fn look(
+        &self,
+        area: Option<&Area>,
+        show: Show,
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> Result<Found<'_>> {
         let roots = self.paths_to_scan()?;
         let open = OpenFiles::current()?;
-        progress(Progress::Programs(open.read + open.incomplete));
-        let start = Instant::now();
+        let (start, began) = (Instant::now(), (self.clock)());
         let mut homes = user_homes(&self.mounts);
         homes.push(self.home.clone());
         let only: Option<BTreeSet<_>> =
             area.map(|area| area.items.union(&area.around).cloned().collect());
-        let scan = Walk {
+        let mut scan = Walk {
             roots: &roots,
             only: only.as_ref(),
             mounts: &self.mounts,
@@ -237,9 +252,28 @@ impl Engine {
 
         // In tests, never the real ones.
         homes.retain(|home| home.path.starts_with(&self.root));
-        let (mut assessment, mut left_out) = self.assess(&scan, &open, &homes);
+        let rows = Rows::of(&mut scan, &self.catalog, show, &|disk| {
+            is_large(disk, bytes)
+        });
+        let (mut assessment, mut left_out) = self.assess(&scan, &open, &homes, &rows);
         let is_wanted = |path: &Path| area.is_none_or(|area| area.covers(path));
-        assessment.arrange(|finding| is_wanted(&finding.path));
+        for finding in &mut assessment.findings {
+            if finding.source == Source::Unknown
+                && let Some(lock) = Lock::of_time(finding.last_change, began)
+            {
+                finding.clean = None;
+                finding.reason.get_or_insert(lock.why);
+            }
+        }
+        let is_named = matches!(show, Show::Itself(_));
+        let mut smaller = 0;
+        assessment.arrange(|finding| {
+            let is_small =
+                finding.source == Source::Unknown && !is_named && !is_large(finding.freed, bytes);
+            let is_wanted = is_wanted(&finding.path);
+            smaller += usize::from(is_small && is_wanted && finding.freed > 0);
+            is_wanted && !is_small
+        });
         left_out.not_compared.retain(|path| is_wanted(path));
         left_out.in_use.retain(|path, _| is_wanted(path));
         let not_compared = left_out.not_compared.iter();
@@ -250,8 +284,10 @@ impl Engine {
             folder: PathBuf::new(),
             saved: None,
             scan,
+            began,
             bytes,
             assessment,
+            smaller,
             open,
             hidden,
             not_compared,
@@ -275,9 +311,15 @@ impl Engine {
     }
 
     /// What the catalog knows, then what needs a closer look.
-    fn assess(&self, scan: &Scan, open: &OpenFiles, homes: &[Home]) -> (Assessment<'_>, LeftOut) {
+    fn assess(
+        &self,
+        scan: &Scan,
+        open: &OpenFiles,
+        homes: &[Home],
+        rows: &Rows,
+    ) -> (Assessment<'_>, LeftOut) {
         let catalog = &self.catalog;
-        let mut assessment = assess(scan, catalog, open);
+        let mut assessment = assess(rows, scan, catalog, open);
         let places = Places {
             root: &self.root,
             home: &self.home,
@@ -302,6 +344,11 @@ impl Engine {
         let left_out = downloads::add(&search, &mut assessment.findings);
         (assessment, left_out)
     }
+}
+
+/// From 1 % of all that was looked at, something gets a row although purgd doesn't know it.
+pub(super) fn is_large(bytes: u64, all: u64) -> bool {
+    bytes > 0 && bytes >= all / 100
 }
 
 /// What was read whole, without counting what is inside twice.

@@ -1,138 +1,244 @@
-//! What happens to the items of a list after a yes. The list stays, and its rows change.
+//! What moves, before and after the yes: one row for each, with its size and its name. The rows of
+//! the question stay in their places while it happens.
 
-use std::ops::Range;
+use std::collections::HashSet;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use purgd_core::engine::Reason;
 use purgd_core::store::Status;
 
-use crate::screen::picture::around;
-use crate::screen::{Line, Screen, Span, dim, green, plain, red};
+use crate::screen::rows::START;
+use crate::screen::{FEW, Line, Screen, Span, bar, bold, dim, green, plain, red};
+use crate::text::{count, size, split, width_of, wrap};
 
-pub struct Moves {
-    rows: Mutex<Rows>,
-    /// For each thing that moves, in this order, the rows that it is in: the one of its item, and
-    /// then the one of its part if that has one.
-    order: Vec<Vec<usize>>,
-    /// The rows on the screen. They only change to show the next item.
-    shown: Mutex<Range<usize>>,
+pub struct Row {
+    pub bytes: u64,
+    pub name: String,
 }
 
-struct Rows {
-    states: Vec<State>,
-    /// How much of each has to move until it is done.
-    left: Vec<usize>,
+pub struct Moves {
+    /// The largest first.
+    rows: Vec<Row>,
+    /// For each thing that moves, in this order, the row that it is in.
+    order: Vec<usize>,
+    states: Mutex<Vec<State>>,
+    /// The first row on the screen, while the user can scroll.
+    first: AtomicUsize,
 }
 
 #[derive(Clone)]
-pub enum State {
-    NotChosen,
-    Waiting,
+enum State {
+    /// With how much of it has to move until it is done.
+    Waiting(usize),
     Done,
     Failed(Reason),
 }
 
-impl State {
-    /// Each sign is another one, not only another colour.
-    pub fn sign(&self) -> Span {
-        match self {
-            State::NotChosen => dim("[ ]"),
-            State::Waiting => green("[✓]"),
-            State::Done => green(" ✓ "),
-            State::Failed(_) => red(" ✕ "),
-        }
-    }
-}
-
 impl Moves {
-    /// With one state for each row.
-    pub fn new(states: Vec<State>, order: Vec<Vec<usize>>) -> Self {
-        let mut left = vec![0; states.len()];
-        for row in order.iter().flatten() {
-            left[*row] += 1;
-        }
+    pub fn new(rows: Vec<Row>, order: Vec<usize>) -> Self {
+        let mut left = vec![0; rows.len()];
+        order.iter().for_each(|row| left[*row] += 1);
+        let states = left.into_iter().map(State::Waiting).collect();
         Self {
-            rows: Mutex::new(Rows { states, left }),
+            rows,
             order,
-            shown: Mutex::default(),
+            states: Mutex::new(states),
+            first: AtomicUsize::new(0),
         }
     }
 
-    pub fn states(&self) -> Vec<State> {
-        self.rows.lock().unwrap().states.clone()
+    pub fn len(&self) -> usize {
+        self.rows.len()
     }
 
     /// `number` is the place in the order.
     pub fn set(&self, number: usize, result: &Status) {
-        let Rows { states, left } = &mut *self.rows.lock().unwrap();
-        for row in &self.order[number] {
-            left[*row] -= 1;
-            match result {
-                Status::Failed(why) => states[*row] = State::Failed(why.clone().into()),
-                _ if left[*row] == 0 && !matches!(states[*row], State::Failed(_)) => {
-                    states[*row] = State::Done;
-                }
-                _ => {}
+        let state = &mut self.states.lock().unwrap()[self.order[number]];
+        *state = match (result, &*state) {
+            (Status::Failed(why), _) => State::Failed(why.clone().into()),
+            (_, State::Waiting(left)) if *left > 1 => State::Waiting(left - 1),
+            (_, State::Waiting(_)) => State::Done,
+            (_, state) => state.clone(),
+        };
+    }
+
+    /// How many rows moved, at least in part, if this says so for each place in the order.
+    pub fn moved(&self, is_done: impl Fn(usize) -> bool) -> usize {
+        let rows = self.order.iter().enumerate();
+        let rows = rows.filter(|(number, _)| is_done(*number));
+        rows.map(|(_, row)| row).collect::<HashSet<_>>().len()
+    }
+
+    /// How many rows are finished, one way or the other.
+    fn finished(&self) -> usize {
+        let states = self.states.lock().unwrap();
+        let is_waiting = |state: &&State| matches!(state, State::Waiting(_));
+        states.len() - states.iter().filter(is_waiting).count()
+    }
+
+    pub fn scroll(&mut self, is_down: bool) {
+        let first = self.first.get_mut();
+        // The picture stops at the last one.
+        *first = if is_down {
+            *first + 1
+        } else {
+            first.saturating_sub(1)
+        };
+    }
+
+    /// All that moves, as far as the user scrolled. The window has so many `others` lines.
+    pub fn asked(&self, others: usize, screen: &Screen) -> Vec<Line> {
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .map(|row| lines(row, plain(""), screen))
+            .collect();
+        let more = |shown| format!("{shown} of {}, ↑↓ for more", rows.len());
+        let (start, lines) = fit(
+            &rows,
+            self.first.load(Ordering::Relaxed),
+            screen.room(others),
+            &more,
+        );
+        self.first.store(start, Ordering::Relaxed);
+        lines
+    }
+
+    /// The same rows, each with ✓ once it is done.
+    pub fn moving(&self, others: usize, screen: &Screen) -> Vec<Line> {
+        let states = self.states.lock().unwrap().clone();
+        let rows = self
+            .rows
+            .iter()
+            .zip(&states)
+            .map(|(row, state)| match state {
+                State::Waiting(_) => lines(row, plain(""), screen),
+                State::Done => lines(row, green(" ✓ "), screen),
+                State::Failed(_) => lines(row, red(" ✕ "), screen),
+            });
+        let rows: Vec<_> = rows.collect();
+        fit(&rows, 0, screen.room(others), &|shown| {
+            smaller(rows.len() - shown)
+        })
+        .1
+    }
+
+    /// The last picture: what `also` failed and what failed now with the reasons, then what moved.
+    pub fn ended(&self, also: Vec<(Row, Reason)>, others: usize, screen: &Screen) -> Vec<Line> {
+        let states = self.states.lock().unwrap().clone();
+        let (mut failed, mut done) = (Vec::new(), Vec::new());
+        for (row, why) in &also {
+            failed.push(failure(row, why, screen));
+        }
+        for (row, state) in self.rows.iter().zip(&states) {
+            match state {
+                State::Waiting(_) => {}
+                State::Done => done.push(lines(row, green(" ✓ "), screen)),
+                State::Failed(why) => failed.push(failure(row, why, screen)),
             }
         }
+        let more = failed.len().saturating_sub(FEW);
+        failed.truncate(FEW);
+        let mut failed = failed.concat();
+        if more > 0 {
+            failed.push(below_names(format!("{more} more stayed")));
+        }
+        let others = others + failed.len();
+        let done_lines = match done.is_empty() {
+            true => Vec::new(),
+            false => {
+                fit(&done, 0, screen.room(others), &|shown| {
+                    smaller(done.len() - shown)
+                })
+                .1
+            }
+        };
+        [failed, done_lines].concat()
     }
 
-    /// The `note` goes first if there is no room for all of it.
-    pub fn progress(&self, sign: Span, name: &str, note: &str, screen: &Screen) -> Line {
-        let states = self.states();
-        let mut items: Vec<_> = self.order.iter().map(|rows| rows[0]).collect();
-        items.sort_unstable();
-        items.dedup();
-        let all = items.len();
-        let waiting = items.iter();
-        let waiting = waiting.filter(|i| matches!(states[**i], State::Waiting));
-        let done = all - waiting.count();
-        // One mark for each, as long as that fits.
-        let cells = all.min(20);
-        let full = done * cells / all.max(1);
-        let marks = [green("▪".repeat(full)), dim("▫".repeat(cells - full))];
-        let text = format!("{done} of {all}");
-        let details = [
-            [&marks[..], &[dim(format!("  {text}{note}"))]].concat(),
-            [&marks[..], &[dim(format!("  {text}"))]].concat(),
-            vec![dim(text)],
+    /// What it does and how far it is.
+    pub fn progress(&self, sign: Span, name: &str, screen: &Screen) -> Line {
+        let (done, all) = (self.finished(), self.len());
+        let width = all.to_string().len();
+        let text = dim(format!("  {done:>width$} of {all}"));
+        let with_bar = [
+            &[text.clone(), plain("  ")][..],
+            &bar(done as u64, all as u64, 20),
         ];
-        let start = vec![sign, plain(format!("  {name}  "))];
+        let start = vec![sign, plain("  "), bold(name)];
         let used = start.iter().map(Span::width).sum();
+        let details = [with_bar.concat(), vec![text]];
         [start, screen.first_that_fits(&details, used)].concat()
     }
+}
 
-    /// Moves the rows on the screen no further than needed for the next item.
-    pub fn follow(&self, room: usize, at: usize, length: usize) -> (usize, String) {
-        let states = self.states();
-        let mut order = self.order.iter().filter_map(|rows| rows.last());
-        let next = order.find(|i| matches!(states[**i], State::Waiting));
-        let mut shown = self.shown.lock().unwrap();
-        let first = match shown.is_empty() {
-            true => around(at, length, room),
-            false => shown.start.min(length - room),
-        };
-        let first = match next {
-            Some(next) => first.clamp((next + 1).saturating_sub(room), *next),
-            None => first,
-        };
-        *shown = first..first + room;
-        let hidden = states
-            .iter()
-            .enumerate()
-            .filter(|(i, state)| !shown.contains(i) && !matches!(state, State::NotChosen));
-        let more = match hidden.count() {
-            0 => String::new(),
-            more => format!("{more} more in the list"),
-        };
-        (first, more)
-    }
+fn below_names(text: String) -> Line {
+    vec![plain(" ".repeat(START)), dim(text)]
+}
 
-    pub fn is_in_view(&self, row: usize) -> bool {
-        let shown = self.shown.lock().unwrap();
-        // Empty if all of them fit.
-        shown.is_empty() || shown.contains(&row)
+fn smaller(hidden: usize) -> String {
+    format!("and {}", count(hidden, "smaller one"))
+}
+
+/// A name is never shortened here, since people have to see all that goes.
+fn lines(row: &Row, sign: Span, screen: &Screen) -> Vec<Line> {
+    let room = match screen.is_piped() {
+        true => usize::MAX,
+        false => screen.width.saturating_sub(START + 1),
+    };
+    let mut names = split(&row.name, room).into_iter();
+    let start = vec![
+        plain("   "),
+        sign.left(3),
+        plain(size(row.bytes)).right(8),
+        plain("  "),
+        plain(names.next().unwrap_or_default()),
+    ];
+    let more = names.map(|name| vec![plain(" ".repeat(START)), plain(name)]);
+    [start].into_iter().chain(more).collect()
+}
+
+/// With the reason beside the name, or below if there is no room.
+fn failure(row: &Row, why: &Reason, screen: &Screen) -> Vec<Line> {
+    let mut lines = lines(row, red(" ✕ "), screen);
+    let (why, room) = (why.to_string(), screen.width.saturating_sub(START + 1));
+    let used = width_of(&row.name) + 2;
+    if used + width_of(&why) <= room {
+        lines[0].push(dim(format!("  {why}")));
+        return lines;
     }
+    let more = wrap(&why, room.max(1)).into_iter();
+    lines.extend(more.map(below_names));
+    lines
+}
+
+/// The rows that fit, from the one `first` on or an earlier one, so that no room stays empty. If
+/// some don't, what to say below about how many are `shown`.
+fn fit(
+    rows: &[Vec<Line>],
+    first: usize,
+    room: usize,
+    say: &dyn Fn(usize) -> String,
+) -> (usize, Vec<Line>) {
+    if rows.iter().map(Vec::len).sum::<usize>() <= room {
+        return (0, rows.concat());
+    }
+    let room = room.saturating_sub(1);
+    let fitting = |rows: &mut dyn Iterator<Item = &Vec<Line>>| {
+        let mut used = 0;
+        let fits = |row: &&Vec<Line>| {
+            used += row.len();
+            used <= room
+        };
+        rows.take_while(fits).count().max(1)
+    };
+    let last = rows.len() - fitting(&mut rows.iter().rev());
+    let first = first.min(last);
+    let shown = fitting(&mut rows[first..].iter());
+    let mut lines = rows[first..first + shown].concat();
+    lines.push(below_names(say(shown)));
+    (first, lines)
 }
 
 #[cfg(test)]
@@ -142,48 +248,82 @@ mod tests {
     use super::*;
     use crate::tests::Output;
 
-    #[test]
-    fn the_next_one_is_always_in_view() {
-        let order = [2, 1, 0].map(|row| vec![row]);
-        let moves = Moves::new(vec![State::Waiting; 4], order.into());
-        // Two of the four fit. The others stay if they can.
-        let follow = || moves.follow(2, 3, 4);
-        assert_eq!(follow(), (2, "2 more in the list".to_owned()));
-        *moves.shown.lock().unwrap() = 1..3;
-        assert_eq!(follow().0, 1);
-        moves.set(0, &Status::Done);
-        assert_eq!(follow().0, 1);
-        moves.set(1, &Status::Done);
-        assert_eq!(follow().0, 0);
-        assert!(moves.is_in_view(1) && !moves.is_in_view(2));
+    fn moves(names: &[&str], order: &[usize]) -> Moves {
+        let rows = names.iter().map(|name| Row {
+            bytes: 2_000_000,
+            name: (*name).to_owned(),
+        });
+        Moves::new(rows.collect(), order.to_vec())
+    }
 
-        let progress = |columns| {
-            let screen = Screen::new(Box::new(Output::default()), columns, true);
-            let line = moves.progress(green("⠋"), "Moving to the Trash", ", slowly", &screen);
-            line.iter().map(|span| &*span.1).collect::<String>()
-        };
-        assert_eq!(progress(34), "⠋  Moving to the Trash  2 of 3");
-        assert_eq!(progress(40), "⠋  Moving to the Trash  ▪▪▫  2 of 3");
-        assert!(progress(100).ends_with("▪▪▫  2 of 3, slowly"));
+    fn screen(columns: usize) -> Screen {
+        Screen::new(Box::new(Output::default()), columns, true)
+    }
+
+    fn texts(lines: Vec<Line>) -> Vec<String> {
+        let text = |line: Line| line.iter().map(|span| &*span.1).collect::<String>();
+        let lines = lines
+            .into_iter()
+            .map(|line| text(line).trim_end().to_owned());
+        lines.collect()
     }
 
     #[test]
-    fn an_item_is_done_with_its_last_part() {
-        // An item with two parts that go, and another item.
-        let order = vec![vec![0, 1], vec![0, 2], vec![3]];
-        let is_done = |moves: &Moves| {
-            let states = moves.states().into_iter();
-            let states = states.map(|state| state.sign().1.trim().to_owned());
-            states.collect::<Vec<_>>().join("")
-        };
-        let moves = Moves::new(vec![State::Waiting; 4], order.clone());
+    fn a_row_is_done_with_its_last_part() {
+        let moves = moves(&["one", "two"], &[0, 1, 0]);
         moves.set(0, &Status::Done);
-        assert_eq!(is_done(&moves), "[✓]✓[✓][✓]");
-        moves.set(1, &Status::Done);
-        assert_eq!(is_done(&moves), "✓✓✓[✓]");
-        let moves = Moves::new(vec![State::Waiting; 4], order);
-        moves.set(0, &Status::Failed(Failure::new("No.", "")));
-        moves.set(1, &Status::Done);
-        assert_eq!(is_done(&moves), "✕✕✓[✓]");
+        assert_eq!(moves.finished(), 0);
+        moves.set(1, &Status::Failed(Failure::new("No.", "")));
+        moves.set(2, &Status::Done);
+        assert_eq!(moves.finished(), 2);
+        let rows = texts(moves.moving(0, &screen(60)));
+        assert_eq!(rows, ["    ✓     2 MB  one", "    ✕     2 MB  two"]);
+        // What failed comes first, and says why.
+        let rows = texts(moves.ended(Vec::new(), 0, &screen(60)));
+        assert_eq!(rows, ["    ✕     2 MB  two  No.", "    ✓     2 MB  one"]);
+    }
+
+    #[test]
+    fn everything_that_goes_can_be_seen() {
+        let long = "a/long/path/".repeat(5);
+        let mut moves = moves(&["one", &long, "three", "four", "five"], &[0, 1, 2, 3, 4]);
+        // Five lines are left.
+        let screen = screen(50);
+        let mut seen = String::new();
+        for _ in 0..9 {
+            let rows = texts(moves.asked(18, &screen));
+            assert!(rows.len() <= 5 && rows.last().unwrap().ends_with("of 5, ↑↓ for more"));
+            seen += &rows.iter().map(|row| row.trim_start()).collect::<String>();
+            moves.scroll(true);
+        }
+        moves.asked(18, &screen);
+        assert!(*moves.first.get_mut() < 5, "no further than the last one");
+        for name in ["one", &long, "three", "four", "five"] {
+            assert!(seen.contains(name), "no {name} in {seen}");
+        }
+        let rows = texts(moves.moving(18, &screen));
+        assert_eq!(rows.last().unwrap().trim_start(), "and 2 smaller ones");
+    }
+
+    #[test]
+    fn at_most_three_say_why_they_stayed() {
+        let moves = moves(&["1", "2", "3", "4", "5"], &[0, 1, 2, 3, 4]);
+        (0..5).for_each(|i| moves.set(i, &Status::Failed(Failure::new("No.", ""))));
+        let rows = texts(moves.ended(Vec::new(), 0, &screen(60)));
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[3].trim_start(), "2 more stayed");
+    }
+
+    #[test]
+    fn progress_fits_every_window() {
+        let moves = moves(&["one", "two", "three"], &[2, 1, 0]);
+        moves.set(0, &Status::Done);
+        let line = |columns| {
+            let line = moves.progress(green("⠋"), "Moving to the Trash", &screen(columns));
+            texts(vec![line]).remove(0)
+        };
+        assert_eq!(line(40), "⠋  Moving to the Trash  1 of 3");
+        let bar = "━".repeat(7) + &"─".repeat(13);
+        assert_eq!(line(80), format!("⠋  Moving to the Trash  1 of 3  {bar}"));
     }
 }

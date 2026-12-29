@@ -13,6 +13,7 @@ pub mod leftovers;
 pub mod platform;
 pub mod store;
 pub mod trash;
+mod unknown;
 pub mod walker;
 
 /// Paths don't have to be UTF-8, but JSON does.

@@ -57,17 +57,6 @@ pub fn since(seconds: i64) -> String {
     }
 }
 
-/// At the end, for sentences.
-pub fn cut(text: &str, width: usize) -> String {
-    let text = printable(text);
-    if width_of(&text) <= width {
-        return text;
-    }
-    let dots = if width > 0 { "…" } else { "" };
-    let start = take(text.chars(), width.saturating_sub(1));
-    start.trim_end().to_owned() + dots
-}
-
 /// In the middle, as the end of a path says the most.
 pub fn shorten(text: &str, width: usize) -> String {
     let text = printable(text);

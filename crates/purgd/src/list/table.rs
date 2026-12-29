@@ -1,37 +1,25 @@
-//! The rows of the list and their columns.
+//! The rows of the list, and the line below it about the one that the user is on.
 
-use purgd_core::engine::{Group, Item};
+use std::collections::HashMap;
+
+use purgd_core::engine::Group;
 
 use super::List;
-use super::entry::{Entry, Piece, Tick};
-use crate::moves::State;
-use crate::screen::{Line, NAME, Screen, Span, bold, dim, green, plain, yellow};
-use crate::text::{ago, count, cut, shorten, size, width_of};
-
-/// Where the names start.
-pub(super) const START: usize = 16;
-const AGE: usize = 15;
-/// The shortest path that says something.
-pub(super) const PATH: usize = 20;
-
-/// How wide each column is, with the gap after it.
-pub(super) struct Columns {
-    name: usize,
-    kind: usize,
-    age: usize,
-    pub(super) note: usize,
-}
-
-impl Columns {
-    pub(super) fn after_name(&self) -> usize {
-        self.kind + self.age + self.note
-    }
-}
+use super::tree::{Tick, What};
+use crate::scan::SMALL;
+use crate::screen::rows::Columns;
+use crate::screen::{Line, Screen, Span, bold, dim, green, plain, yellow};
+use crate::text::{count, size, width_of};
 
 impl List<'_> {
-    pub(super) fn name(&self, entry: &Entry) -> String {
-        let finding = self.item(entry).finding;
-        let path = finding.path.strip_prefix(&self.found.folder);
+    /// Of a row. In one folder, items are called by where they are.
+    pub(super) fn name(&self, i: usize) -> String {
+        let finding = self.tree.finding(i);
+        let node = self.tree.node(i);
+        if let What::Part(part) = &node.what {
+            return part.name.clone();
+        }
+        let path = finding.path.strip_prefix(&self.tree.found.folder);
         match path {
             Ok(path) if self.is_folder && !path.as_os_str().is_empty() => {
                 path.display().to_string()
@@ -40,217 +28,117 @@ impl List<'_> {
                 let name = finding.path.file_name().unwrap_or_default();
                 name.to_string_lossy().into_owned()
             }
-            _ => self.kind(entry),
-        }
-    }
-
-    fn kind(&self, entry: &Entry) -> String {
-        let finding = self.item(entry).finding;
-        match self.opened.contains(&entry.item) {
             // Every byte was compared.
-            true => finding.exact_name().to_owned(),
-            false => finding.entry.name.clone(),
+            _ if node.was_seen => finding.exact_name().to_owned(),
+            _ => finding.entry.name.clone(),
         }
     }
 
-    /// The same for every state of the list, so that nothing moves to the side.
     pub(super) fn columns(&self, screen: &Screen) -> Columns {
-        let names = self.entries.iter().flat_map(|entry| {
-            let pieces = entry.pieces.iter().map(|piece| 2 + width_of(&piece.name));
-            [width_of(&self.name(entry))].into_iter().chain(pieces)
-        });
-        let kinds = self.entries.iter().map(|entry| width_of(&self.kind(entry)));
-        let widest = names.max().unwrap_or(0);
-        if screen.is_piped() {
-            return Columns {
-                name: widest + if self.is_folder { 4 } else { 2 },
-                kind: if self.is_folder {
-                    kinds.max().unwrap_or(0) + 3
-                } else {
-                    0
-                },
-                age: AGE,
-                note: usize::MAX / 2,
-            };
-        }
-        let mut room = screen.width.saturating_sub(1 + START);
-        let mut take = |width: usize| match width <= room {
-            true => {
-                room -= width;
-                width
-            }
-            false => 0,
-        };
-        let name = match self.is_folder {
-            true => widest.min(NAME) + 4,
-            false => widest.clamp(24, NAME) + 2,
-        };
-        let name = take(name.min(screen.width.saturating_sub(1 + START)));
-        let kind = match self.is_folder {
-            true => take(kinds.max().unwrap_or(0).min(NAME) + 3),
-            false => 0,
-        };
-        let age = take(AGE);
-        let note = room;
-        Columns {
-            name,
-            kind,
-            age,
-            note,
-        }
-    }
-
-    pub(super) fn titles(&self, columns: &Columns) -> Line {
-        let age = if columns.age > 0 { "Last changed" } else { "" };
-        vec![
-            plain(" ".repeat(6)),
-            dim("Size").right(8),
-            plain("  "),
-            dim("Item").left(columns.name),
-            dim("What it is").left(columns.kind),
-            dim(age),
-        ]
+        let items = self.tree.top().iter();
+        let widest = items.map(|i| width_of(&self.name(*i))).max();
+        Columns::new(widest.unwrap_or(0), screen)
     }
 
     pub(super) fn row(
         &self,
-        entry: &Entry,
-        piece: Option<usize>,
+        i: usize,
         is_here: bool,
-        state: Option<&State>,
+        going: &HashMap<usize, u64>,
         columns: &Columns,
-        screen: &Screen,
     ) -> Line {
-        let finding = self.item(entry).finding;
-        let has_box = self.item(entry).group != Group::Yours || self.may_tick(entry, piece);
-        let piece = piece.map(|piece| &entry.pieces[piece]);
-        let tick = match piece {
-            Some(piece) if piece.is_on => Tick::All,
-            Some(_) => Tick::None,
-            None => entry.tick(),
-        };
-        let mark = match (state, tick) {
-            (Some(state @ (State::Done | State::Failed(_))), _) => state.sign(),
-            (_, Tick::None) if !has_box => plain("   "),
-            _ => self.mark(self.item(entry), tick),
-        };
-        let is_dim = matches!(state, Some(State::Done | State::NotChosen));
-        let shade = if is_dim { dim } else { plain };
-        let (name, bytes, changed) = match piece {
-            Some(piece) => (format!("  {}", piece.name), piece.bytes(), piece.changed()),
-            None => {
-                // Once it moves, only what is ticked. The rest of it stays.
-                let is_partly = state.is_some() && tick == Tick::Some;
-                let on = entry.pieces.iter().filter(|piece| piece.is_on);
-                let bytes = match is_partly {
-                    true => on.map(Piece::bytes).sum(),
-                    false => finding.freed,
-                };
-                (self.name(entry), bytes, finding.newest)
-            }
-        };
-        let name = shorten(&name, columns.name.saturating_sub(2));
-        let here = if is_here { " › " } else { "   " };
-        let mut line = vec![
-            bold(here),
-            mark,
-            shade(size(bytes)).right(8),
-            plain("  "),
-            shade(name).left(columns.name),
-        ];
-        if let Some(State::Failed(why)) = state {
-            // It needs the rest of the row.
-            line.push(plain(cut(&why.to_string(), columns.after_name())));
-            return line;
-        }
-        let kind = if piece.is_none() {
-            self.kind(entry)
-        } else {
-            String::new()
-        };
-        let age = if columns.age > 0 {
-            ago(changed)
-        } else {
-            String::new()
-        };
-        let note = match (state, piece) {
-            (Some(_), None) if tick == Tick::Some => stays(entry),
-            (None, None) => self.row_note(entry, is_here, columns, screen),
-            (None, Some(piece)) => piece.cannot_move().unwrap_or_default().to_owned(),
-            _ => String::new(),
-        };
-        // A piece of it would say nothing.
-        let note = Some(note).filter(|note| width_of(note) <= columns.note);
-        line.extend([
-            dim(shorten(&kind, columns.kind.saturating_sub(1))).left(columns.kind),
-            dim(age).left(columns.age),
-            dim(note.unwrap_or_default()),
-        ]);
-        line
+        let finding = self.tree.finding(i);
+        let name = "  ".repeat(self.tree.node(i).depth) + &self.name(i);
+        let mark = self.mark(i, is_here, self.tree.tick(i, going));
+        columns.row(is_here, mark, finding.freed, &name, Some(finding.newest))
     }
 
-    /// Each has another sign, and what needs a look also another colour.
-    fn mark(&self, item: &Item, tick: Tick) -> Span {
-        let needs_look = item.group == Group::Review;
-        let is_safe = item.group == Group::Safe;
-        let on = if is_safe { green } else { yellow };
+    /// Green only ever means safe. What purgd doesn't offer has no box until the user is there.
+    fn mark(&self, i: usize, is_here: bool, tick: Tick) -> Span {
+        let group = self.tree.item(i).group;
+        let on = match group {
+            Group::Safe => green,
+            Group::Review => yellow,
+            _ => bold,
+        };
         match tick {
             Tick::All => on("[✓]"),
             Tick::Some => on("[-]"),
-            Tick::None if needs_look => yellow("[!]"),
-            Tick::None => dim("[ ]"),
+            Tick::None if group == Group::Review => yellow("[!]"),
+            Tick::None if self.tree.can_tick(i) && (is_here || self.tree.is_offered(i)) => {
+                dim("[ ]")
+            }
+            Tick::None => plain(""),
         }
     }
 
-    fn row_note(&self, entry: &Entry, is_here: bool, columns: &Columns, screen: &Screen) -> String {
-        if entry.tick() == Tick::Some {
-            return stays(entry);
-        }
-        let finding = self.item(entry).finding;
-        if self.item(entry).group == Group::Yours && !entry.is_open && !entry.pieces.is_empty() {
-            return format!("→ {} inside", entry.pieces.len());
-        }
-        if let Some(kind) = finding
-            .entry
-            .parts
-            .as_ref()
-            .filter(|_| !entry.pieces.is_empty())
-        {
-            let parts = entry.pieces.iter().map(|piece| piece.parts.len()).sum();
-            return match entry.is_open {
-                true => String::new(),
-                false => format!("→ {}", count(parts, kind.trim_end_matches('s'))),
-            };
-        }
-        match is_here && !self.is_folder && columns.note >= PATH {
-            true => shorten(&screen.tidy(&finding.path), columns.note),
+    /// What all the others add up to that are too small for a row.
+    pub(super) fn rest(&self, screen: &Screen) -> Option<Line> {
+        let rest = self.rest.filter(|rest| rest.bytes >= SMALL)?;
+        let bytes = size(rest.bytes);
+        let bytes = match screen.is_piped() {
+            true => plain(bytes),
+            false => dim(bytes),
+        };
+        Some(vec![
+            plain(" ".repeat(6)),
+            bytes.right(8),
+            plain("  "),
+            dim(format!("{} smaller", rest.items)),
+        ])
+    }
+
+    /// Where it is, and what else there is to know.
+    pub(super) fn about(&self, i: usize, going: &HashMap<usize, u64>, screen: &Screen) -> Line {
+        let (finding, node) = (self.tree.finding(i), self.tree.node(i));
+        // There the row only has a path.
+        let what = match self.is_folder && self.tree.is_offered(i) {
+            true => format!("{}, ", self.tree.item(i).finding.entry.name),
             false => String::new(),
-        }
+        };
+        let is_locked = match &node.what {
+            What::Item(item) => self.tree.report.items[*item].is_locked,
+            What::Part(_) => false,
+        };
+        let why = self
+            .tree
+            .cannot_move(i)
+            .filter(|_| is_locked || !node.opens);
+        let stays = going
+            .get(&i)
+            .map(|goes| finding.freed.saturating_sub(*goes));
+        let inside = node.inside.filter(|_| !node.is_open).map(inside);
+        let more = match (why, stays, inside.flatten()) {
+            (Some(why), _, _) => format!(", {why}"),
+            (_, Some(1..), _) => format!(", {} stays", size(stays.unwrap_or(0))),
+            (_, None, Some(inside)) => format!(", → opens its {inside}"),
+            _ => String::new(),
+        };
+        screen.about_row(&what, &screen.tidy(&finding.path), &more)
     }
 
     /// Without keys: every item, each with its path.
     pub fn lines(&self, screen: &Screen) -> Vec<Line> {
-        let columns = self.columns(screen);
-        let rows = self.entries.iter().flat_map(|entry| {
-            let mut line = self.row(entry, None, false, None, &columns, screen);
-            let path = screen.tidy(&self.item(entry).finding.path);
-            if columns.note >= PATH {
-                line.pop();
-                line.push(dim(shorten(&path, columns.note)));
-                return vec![line];
-            }
-            let path = shorten(&path, screen.width.saturating_sub(4));
-            vec![line, vec![plain("   "), dim(path)]]
+        let (columns, none) = (self.columns(screen), HashMap::new());
+        let rows = self.tree.top().iter().flat_map(|i| {
+            let row = self.row(*i, false, &none, &columns);
+            screen.row_with_path(row, &screen.tidy(&self.tree.finding(*i).path))
         });
-        [self.titles(&columns)].into_iter().chain(rows).collect()
+        let titles = columns.titles("Last changed");
+        [titles]
+            .into_iter()
+            .chain(rows)
+            .chain(self.rest(screen))
+            .collect()
     }
 }
 
-/// Of an item that goes in part. Empty if all of its parts go.
-fn stays(entry: &Entry) -> String {
-    let off = entry.pieces.iter().filter(|piece| !piece.is_on);
-    match off.clone().next() {
-        Some(_) => format!("{} stays", size(off.map(Piece::bytes).sum())),
-        None => String::new(),
+/// "5 folders and 2 files". `None` if there is nothing to open.
+fn inside((folders, files): (usize, usize)) -> Option<String> {
+    let folders = (folders > 0).then(|| count(folders, "folder"));
+    let files = (files > 0).then(|| count(files, "file"));
+    match (folders, files) {
+        (Some(folders), Some(files)) => Some(format!("{folders} and {files}")),
+        (folders, files) => folders.or(files),
     }
 }

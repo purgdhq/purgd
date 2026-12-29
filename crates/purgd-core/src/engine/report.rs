@@ -1,32 +1,32 @@
 //! What a scan found, in words and sums.
 
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use serde::Serialize;
 
 use super::find::{find, slug};
-use super::{Engine, Failure, Found, Reason, Result};
+use super::scan::is_large;
+use super::{Failure, Found, Order, Reason, Result};
 use crate::assess::{About, Finding, Source};
 use crate::catalog::{BUILT_IN, Clean, Entry, Size, Verdict};
-use crate::clean;
+use crate::clean::CANNOT_READ;
 use crate::downloads::InUse;
 use crate::hidden::Hidden;
-use crate::platform::{id_of, on_disk};
+use crate::platform::id_of;
 use crate::store::{SavedScan, Store};
+use crate::unknown::{self, HAS_TO_STAY, Lock, ONLY_INSIDE, UNREAD};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Group {
     Safe,
     Review,
-    /// Downloads: only what the user ticks in it goes, never the folder. purgd can't know whether
-    /// any of it can, so it is in no sum.
-    Yours,
+    /// purgd can't tell whether it can go, so only the user decides, and it is never in what can
+    /// be freed.
+    Unknown,
     /// It could go, but purgd can't move it: see [`Item::cannot_move`].
     Immovable,
     Kept,
@@ -43,6 +43,15 @@ pub struct Item<'f> {
     pub reviewed: bool,
     /// Why every clean would refuse it, whatever the user does, in a few words.
     pub cannot_move: Option<&'static str>,
+    /// Its name says enough, so it needs no look before a tick.
+    #[serde(skip)]
+    pub(super) is_explained_by_name: bool,
+    /// Only for what purgd doesn't know: nothing in it can go either.
+    #[serde(skip)]
+    pub is_locked: bool,
+    /// Under 1 % of all that was looked at.
+    #[serde(skip)]
+    pub is_small: bool,
     #[serde(flatten)]
     pub finding: &'f Finding<'f>,
 }
@@ -62,6 +71,10 @@ pub struct Report<'f> {
     /// What is free again if all of the group go. Space that they share with others is left out.
     pub safe: Sum,
     pub review: Sum,
+    /// Only what the user can decide about: some of it can be ticked.
+    pub unknown: Sum,
+    /// What has no row. Not of places that were saved, as the others weren't looked at.
+    pub smaller: Option<Sum>,
     pub trash_bytes: u64,
     /// Everything else in the home.
     pub kept_bytes: u64,
@@ -74,27 +87,12 @@ pub struct Report<'f> {
     pub not_compared: &'f BTreeSet<String>,
     #[serde(skip)]
     downloads_in_use: &'f BTreeMap<PathBuf, InUse>,
+    #[serde(skip)]
+    pub(super) folder: &'f Path,
+    /// This has a line of its own.
+    #[serde(skip)]
+    pub(super) trash: Option<usize>,
     pub items: Vec<Item<'f>>,
-}
-
-#[derive(Serialize)]
-pub struct Details<'f> {
-    #[serde(flatten)]
-    pub item: &'f Item<'f>,
-    /// Why it can't be cleaned right now.
-    pub in_use: Option<String>,
-    pub shared_with: Vec<String>,
-    /// Every byte was compared.
-    pub exact_copy_of: Option<String>,
-    /// What is directly inside, largest first. Not for what has to stay.
-    pub inside: Vec<Inside>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct Inside {
-    pub name: String,
-    pub bytes: u64,
-    pub changed: i64,
 }
 
 #[derive(Serialize)]
@@ -109,17 +107,22 @@ pub struct Rule {
 }
 
 /// The checks of a clean refuse these too. Here they stay out of what purgd offers and adds up.
-fn cannot_move(finding: &Finding) -> Option<&'static str> {
-    if finding.is_own_downloads() {
-        None
-    } else if finding.entry.clean == Clean::NeverWhole {
-        Some("only what is inside can go")
+pub(super) fn cannot_move(finding: &Finding) -> Option<&'static str> {
+    if finding.is_main_folder() || finding.entry.clean == Clean::NeverWhole {
+        Some(ONLY_INSIDE)
     } else if finding.clean.is_none() {
-        Some("something in it has to stay")
+        Some(HAS_TO_STAY)
     } else if finding.size_incomplete {
-        Some("purgd can't read all of it")
+        Some(UNREAD)
     } else {
         None
+    }
+}
+
+fn shown(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(inside) if !inside.as_os_str().is_empty() => format!("~/{}", inside.display()),
+        _ => path.display().to_string(),
     }
 }
 
@@ -127,7 +130,8 @@ impl Item<'_> {
     /// Whether it takes space that can be free again now. What a program uses has to wait.
     pub(super) fn counts(&self) -> bool {
         let can_wait = matches!(self.group, Group::Safe | Group::Review);
-        self.finding.freed > 0 && !(can_wait && self.is_in_use())
+        let is_small = self.group == Group::Unknown && self.is_small;
+        self.finding.freed > 0 && !is_small && !(can_wait && self.is_in_use())
     }
 
     /// A program had something in it open during the scan.
@@ -136,7 +140,7 @@ impl Item<'_> {
     }
 }
 
-impl Engine {
+impl Found<'_> {
     fn item<'f>(&self, finding: &'f Finding, store: Option<&Store>) -> Item<'f> {
         let (entry, path) = (&finding.entry, &finding.path);
         let same_name = |other: &&Entry| other.name == entry.name;
@@ -144,26 +148,69 @@ impl Engine {
         let is_vague = finding.source != Source::BuiltIn
             || !entry.path.is_exact()
             || BUILT_IN.entry.iter().filter(same_name).count() > 1;
-        let inside = path.strip_prefix(&self.home.path).ok();
-        let cannot_move = cannot_move(finding);
+        let inside = path.strip_prefix(&self.engine.home.path).ok();
+        let is_unknown = finding.source == Source::Unknown;
+        let lock = match is_unknown || finding.is_main_folder() {
+            true => self.lock(finding),
+            false => None,
+        };
+        let short = lock.as_ref().map(|lock| lock.short);
+        let cannot_move = short.or_else(|| cannot_move(finding).filter(|_| !is_unknown));
         let group = match finding.verdict {
+            _ if finding.is_main_folder() => Group::Unknown,
             Verdict::Keep | Verdict::Protected => Group::Kept,
             _ if inside.is_none() || entry.tool_command.is_some() => Group::System,
-            _ if finding.is_own_downloads() => Group::Yours,
+            _ if is_unknown => Group::Unknown,
             _ if cannot_move.is_some() => Group::Immovable,
             Verdict::Review => Group::Review,
             Verdict::Safe | Verdict::SafeIf => Group::Safe,
         };
+        let can_be_locked = matches!(group, Group::Immovable | Group::Unknown);
+        let is_reviewed = |store: &Store| store.is_reviewed(finding).unwrap_or(false);
+        let can_open = matches!(finding.about, Some(About::Folder(_)));
         Item {
             id: match slug(&entry.name) {
+                // Its name could also mean something that purgd knows.
+                _ if is_unknown => shown(path, &self.engine.home.path),
                 name if is_vague => format!("{name}:{}", inside.unwrap_or(path).display()),
                 name => name,
             },
             group,
-            cannot_move: cannot_move.filter(|_| group == Group::Immovable),
-            reviewed: store.is_some_and(|store| store.is_reviewed(finding).unwrap_or(false)),
+            cannot_move: cannot_move.filter(|_| can_be_locked),
+            // Of these, a tick only counts once they were seen in this list.
+            reviewed: !is_unknown && store.is_some_and(is_reviewed),
+            is_explained_by_name: is_unknown
+                && matches!(finding.about, Some(About::File(_)))
+                && self.engine.catalog.is_explained_by_name(path),
+            is_small: !is_large(finding.freed, self.bytes),
+            is_locked: lock.is_some_and(|lock| lock.is_for_all || !can_open),
             finding,
         }
+    }
+
+    /// Why this, which purgd doesn't know, can't go.
+    pub(super) fn lock(&self, finding: &Finding) -> Option<Lock> {
+        let catalog = &self.engine.catalog;
+        let lock = unknown::lock(&finding.path, catalog);
+        let lock = lock.or_else(|| Lock::of_time(finding.last_change, self.began));
+        lock.or_else(|| match finding.clean {
+            None => {
+                let why = finding.reason.clone().unwrap_or_default();
+                Some(Lock::new(HAS_TO_STAY, why))
+            }
+            _ => self.lock_of_disk(&finding.path, finding.size_incomplete),
+        })
+    }
+
+    /// What only the disk can tell.
+    pub(super) fn lock_of_disk(&self, path: &Path, is_unread: bool) -> Option<Lock> {
+        let mounts = self.engine.mounts.iter().map(|mount| &mount.mount_point);
+        let mut drives = mounts.chain(&self.scan.subvolumes);
+        if drives.any(|drive| drive.starts_with(path)) {
+            let why = "Another drive or subvolume is inside it.";
+            return Some(Lock::new("another drive is inside", why));
+        }
+        is_unread.then(|| Lock::new(UNREAD, CANNOT_READ))
     }
 }
 
@@ -171,11 +218,12 @@ impl Found<'_> {
     pub fn report(&self) -> Report<'_> {
         let store = self.engine.store().ok();
         let findings = self.assessment.findings.iter();
-        let items = findings.map(|finding| self.engine.item(finding, store.as_ref()));
+        let items = findings.map(|finding| self.item(finding, store.as_ref()));
         let items: Vec<_> = items.collect();
         let sum = |group| {
             let places = items.iter().enumerate();
-            let places = places.filter(|(_, item)| item.group == group && item.counts());
+            let places =
+                places.filter(|(_, item)| item.group == group && item.counts() && !item.is_locked);
             self.sum(places.map(|(i, _)| i).collect())
         };
         let (safe, review) = (sum(Group::Safe), sum(Group::Review));
@@ -185,12 +233,15 @@ impl Found<'_> {
             Some(folders.find(|folder| folder.id == id)?.totals.disk)
         };
         let home = size(&self.engine.home.path).unwrap_or(0);
-        let trash = size(&self.engine.home.data().join("Trash")).unwrap_or(0);
-        Report {
+        let trash_path = self.engine.home.data().join("Trash");
+        let trash = size(&trash_path).unwrap_or(0);
+        let mut report = Report {
             scanned_bytes: self.bytes,
             seconds: self.seconds,
             safe,
             review,
+            unknown: sum(Group::Unknown),
+            smaller: None,
             trash_bytes: trash,
             kept_bytes: home.saturating_sub(safe.bytes + review.bytes + trash),
             unchecked: &self.open.unchecked,
@@ -198,7 +249,31 @@ impl Found<'_> {
             hidden: &self.hidden,
             not_compared: &self.not_compared,
             downloads_in_use: &self.downloads_in_use,
+            folder: &self.folder,
+            trash: items
+                .iter()
+                .position(|item| item.finding.path == trash_path),
             items,
+        };
+        if self.saved.is_none() {
+            report.smaller = Some(self.smaller(&report));
+        }
+        report
+    }
+
+    /// All that is in no row and isn't waiting for a program.
+    fn smaller(&self, report: &Report) -> Sum {
+        let listed = [report.rows(Order::Largest), report.in_use()].concat();
+        let listed: HashSet<_> = listed.into_iter().chain(report.trash).collect();
+        let bytes = listed.iter().map(|i| report.items[*i].finding.freed);
+        let items = report.items.iter().enumerate();
+        let small = items.filter(|(i, item)| {
+            let is_alone = item.finding.outer.is_none() && item.finding.path != self.folder;
+            is_alone && item.finding.freed > 0 && !listed.contains(i)
+        });
+        Sum {
+            items: self.smaller + small.count(),
+            bytes: self.bytes.saturating_sub(bytes.sum()),
         }
     }
 
@@ -209,13 +284,6 @@ impl Found<'_> {
         }
     }
 
-    /// How many items were found that don't simply have to stay.
-    pub fn explained(&self) -> usize {
-        let findings = self.assessment.findings.iter();
-        let findings = findings.filter(|finding| finding.freed > 0 && !finding.verdict.stays());
-        findings.count()
-    }
-
     /// Keeps where the items are, for the next clean, and of everything also the totals, to compare
     /// with later. Not of a scan that was stopped or that looked at the places of another one.
     pub fn save(&self, report: &Report) -> Result<()> {
@@ -224,7 +292,7 @@ impl Found<'_> {
         }
         let store = self.engine.store()?;
         let findings = self.assessment.findings.iter();
-        let items = findings.filter(|finding| !finding.verdict.stays());
+        let items = findings.filter(|found| !found.verdict.stays() || found.is_main_folder());
         store.save_scan(&SavedScan {
             folder: self.folder.clone(),
             time: (self.engine.now)(),
@@ -238,56 +306,6 @@ impl Found<'_> {
             store.add_scan(used, safe, review, report.kept_bytes)?;
         }
         Ok(())
-    }
-
-    /// Fails if it seemed to be a copy and isn't. `progress` is the one of [`compare`](Self::compare).
-    pub fn explain<'f>(&'f self, item: &'f Item, progress: &dyn Fn(u64)) -> Result<Details<'f>> {
-        self.compare(item, progress)?;
-        let (findings, finding) = (&self.assessment.findings, item.finding);
-        let place = findings.iter().position(|other| other.path == finding.path);
-        let others = place.map_or(Vec::new(), |place| self.assessment.shared_with(place));
-        let others = others.into_iter().map(|other| match other {
-            Some(other) => findings[other].path.display().to_string(),
-            None => "other folders".to_owned(),
-        });
-        let is_explained = !matches!(item.group, Group::Kept | Group::System);
-        let copy_of = finding.may_be_copy_of.as_ref();
-        Ok(Details {
-            item,
-            exact_copy_of: copy_of.map(|path| path.display().to_string()),
-            in_use: clean::check_unused(&finding.path, &self.open)
-                .err()
-                .filter(|_| is_explained)
-                .map(|reason| reason.to_string()),
-            shared_with: others.collect(),
-            inside: if is_explained {
-                self.inside(finding)
-            } else {
-                Vec::new()
-            },
-        })
-    }
-
-    fn inside(&self, finding: &Finding) -> Vec<Inside> {
-        let Some(About::Folder(folder)) = finding.about else {
-            return Vec::new();
-        };
-        let folders = self.scan.folders.iter();
-        let folders = folders.filter(|inner| inner.parent == Some(folder));
-        let folders: HashMap<_, _> = folders.map(|inner| (&*inner.name, inner.totals)).collect();
-        let entries = fs::read_dir(&finding.path).into_iter().flatten().flatten();
-        let inside = entries.filter_map(|entry| {
-            let (meta, name) = (entry.metadata().ok()?, entry.file_name());
-            let totals = folders.get(&*name);
-            Some(Inside {
-                bytes: totals.map_or(on_disk(&meta), |totals| totals.disk),
-                changed: totals.map_or(meta.mtime(), |totals| totals.newest),
-                name: name.to_string_lossy().into_owned(),
-            })
-        });
-        let mut inside: Vec<_> = inside.collect();
-        inside.sort_by_cached_key(|inner| (Reverse(inner.bytes), inner.name.clone()));
-        inside
     }
 
     pub fn rules(&self) -> Vec<Rule> {
@@ -354,12 +372,9 @@ impl Report<'_> {
     /// The shortest text that finds an item.
     pub fn short(&self, item: usize, home: &Path) -> String {
         let Item { id, finding, .. } = &self.items[item];
-        if finding.source == Source::Download {
+        if matches!(finding.source, Source::Download | Source::Unknown) {
             // All downloads of a kind have the same words, and they say nothing about this one.
-            return match finding.path.strip_prefix(home) {
-                Ok(inside) => format!("~/{}", inside.display()),
-                Err(_) => finding.path.display().to_string(),
-            };
+            return shown(&finding.path, home);
         }
         let project = finding.path.parent().and_then(Path::file_name);
         let project = project.unwrap_or_default().to_string_lossy();

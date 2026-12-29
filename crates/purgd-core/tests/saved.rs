@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use common::{engine, home};
 use purgd_core::clean::Step;
-use purgd_core::engine::{Engine, Found, Group, Report};
+use purgd_core::engine::{Engine, Found, Group, Picked, Report};
 use purgd_core::platform::{Home, parse_mounts};
 use purgd_core::store::Status;
 use purgd_fixtures::Fixture;
@@ -119,11 +119,13 @@ fn some_places_are_judged_like_in_a_whole_scan() {
     assert_eq!(said(&saved(&engine, None).report()), expected);
 
     // One folder, scanned or from the scan of everything, and each item alone.
+    // What purgd doesn't know depends on where a list starts.
+    let is_known = |group: &Group| *group != Group::Unknown;
     for folder in ["dev", "Downloads", "work", ".cache", "."] {
         let folder = home.join(folder);
         let inside = expected
             .iter()
-            .filter(|(path, ..)| path.starts_with(&folder));
+            .filter(|(path, group, _)| path.starts_with(&folder) && is_known(group));
         let inside: Vec<_> = inside
             .map(|(path, group, _)| (path.clone(), *group))
             .collect();
@@ -131,7 +133,8 @@ fn some_places_are_judged_like_in_a_whole_scan() {
         let scanned = engine.scan_folder(&folder, &|_| {}).unwrap();
         for found in [scanned, saved(&engine, Some(&folder))] {
             let found = said(&found.report()).into_iter();
-            let found: Vec<_> = found.map(|(path, group, _)| (path, group)).collect();
+            let found = found.map(|(path, group, _)| (path, group));
+            let found: Vec<_> = found.filter(|(_, group)| is_known(group)).collect();
             assert_eq!(found, inside, "{folder:?}");
         }
     }
@@ -217,7 +220,7 @@ fn only_places_are_saved_and_nothing_private() {
             .any(|place| place.windows(text.len()).any(|part| part == text))
     };
     assert!(has(home(&fixture).join(".npm/_cacache").to_str().unwrap()));
-    assert!(!has(".ssh") && !has("Documents"));
+    assert!(!has(".ssh") && !has("Documents/"));
 }
 
 const NOON: i64 = 2_000_000_000;
@@ -388,23 +391,30 @@ fn a_part_passes_the_same_checks_as_an_item() {
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
     let at = report.find("telegram", &engine.home.path).unwrap();
-    let parts = found.parts(&report.items[at]);
+    let parts = found.parts(&report.items[at]).unwrap();
     let names: Vec<_> = parts.iter().map(|part| &*part.name).collect();
     assert_eq!(names, ["film.mkv", "talk.mp4", "song.ogg"]);
     // Only the folder itself is left out.
-    let sum: u64 = parts.iter().map(|part| part.bytes()).sum();
+    let sum: u64 = parts.iter().map(|part| part.finding.freed).sum();
     let all = report.items[at].finding.freed;
     assert_eq!(sum, all - common::disk(&folder));
-    let all: Vec<_> = parts.iter().map(|part| (at, part)).collect();
+    let picked = |part| Picked {
+        part,
+        was_seen: false,
+    };
+    let all: Vec<_> = parts.iter().map(picked).collect();
     let none = HashSet::new();
     // With the whole item they go already.
     assert_eq!(
-        found.plan_with_parts(&[at].into(), &none, &all).items.len(),
+        found
+            .plan_with_parts(&[at].into(), &none, &all, &|| {})
+            .items
+            .len(),
         1
     );
 
     let mut other = hold(&folder.join("talk.mp4"));
-    let plan = found.plan_with_parts(&none, &none, &all);
+    let plan = found.plan_with_parts(&none, &none, &all, &|| {});
     // One is in use now, and one was replaced after the scan.
     fs::remove_file(folder.join("song.ogg")).unwrap();
     File::create(folder.join("new")).unwrap();
@@ -438,7 +448,7 @@ fn a_part_passes_the_same_checks_as_an_item() {
 }
 
 #[test]
-fn an_item_only_opens_if_its_parts_are_all_of_it() {
+fn an_item_with_something_that_stays_does_not_open() {
     let parts = |fixture: &Fixture| {
         let engine = engine(fixture);
         let found = engine.scan(&|_| {}).unwrap();
@@ -446,14 +456,9 @@ fn an_item_only_opens_if_its_parts_are_all_of_it() {
         let at = report
             .find(&format!("~/{TELEGRAM}"), &engine.home.path)
             .unwrap();
-        found.parts(&report.items[at]).len()
+        found.parts(&report.items[at]).unwrap().len()
     };
     assert_eq!(parts(&with_media()), 3);
-    let link = with_media().symlink_outside(&format!("me/{TELEGRAM}/link"));
-    assert_eq!(parts(&link), 0);
-    // Without its other name, no space is free again.
-    let twice = with_media().hardlink("me/mine", &format!("me/{TELEGRAM}/film.mkv"));
-    assert_eq!(parts(&twice), 0);
     let kept = with_media();
     let rule = format!("[[entry]]\npath = '~/{TELEGRAM}/song.ogg'\nprotect = true\n");
     write(&home(&kept).join(".config/purgd/rules.toml"), &rule);

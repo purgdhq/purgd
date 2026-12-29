@@ -10,9 +10,9 @@ use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
 use common::{Mounted, disk, run, walk};
-use purgd_core::assess::assess;
+use purgd_core::assess::{Rows, assess};
 use purgd_core::catalog::Catalog;
-use purgd_core::clean::{Plan, Step, apply, plan};
+use purgd_core::clean::{Checks, Plan, Step, Watch, apply, plan};
 use purgd_core::engine::{Failure, Reason};
 use purgd_core::platform::{Family, Home, OpenFiles};
 use purgd_core::store::{Action, Status, Store};
@@ -57,11 +57,27 @@ impl Setup {
         self.fixture.root().join(path)
     }
 
+    fn checks<'c>(&'c self, open: &'c OpenFiles) -> Checks<'c> {
+        Checks {
+            catalog: &self.catalog,
+            open,
+            watch: Watch {
+                stop: &RUN,
+                on_file: &|| {},
+            },
+        }
+    }
+
     /// Confirms those that come after a `!`.
     fn plan(&self, paths: &str) -> Plan {
         let homes = std::slice::from_ref(&self.home);
         let scan = walk(&[self.fixture.root()], homes, &[]);
-        let assessment = assess(&scan, &self.catalog, &OpenFiles::default());
+        let assessment = assess(
+            &Rows::default(),
+            &scan,
+            &self.catalog,
+            &OpenFiles::default(),
+        );
         let (mut selection, mut confirmed) = (HashSet::new(), HashSet::new());
         for path in paths.split(' ') {
             let full = self.path(path.trim_start_matches('!'));
@@ -70,7 +86,7 @@ impl Setup {
             confirmed.extend(i.filter(|_| path.starts_with('!')));
         }
         let open = OpenFiles::default();
-        plan(&assessment, &self.catalog, &open, &selection, &confirmed)
+        plan(&assessment, self.checks(&open), &selection, &confirmed)
     }
 
     fn apply(&self, plan: &Plan) -> Vec<Result<Action, Failure>> {
@@ -157,9 +173,9 @@ fn what_a_tool_cleans_is_left_to_the_user() {
         sensitive: false,
     });
     let open = OpenFiles::default();
-    let found = assess(&scan, &setup.catalog, &open);
+    let found = assess(&Rows::default(), &scan, &setup.catalog, &open);
     let all = HashSet::from([0]);
-    let plan = plan(&found, &setup.catalog, &open, &all, &all);
+    let plan = plan(&found, setup.checks(&open), &all, &all);
     assert_eq!(plan.items[0].step, Step::Run("sudo apt-get clean".into()));
     assert!(setup.apply(&plan).is_empty());
 }
@@ -250,7 +266,7 @@ fn the_largest_moves_first_but_never_before_what_is_inside() {
     let all = "me/a me/a/b me/a/b/c me/d me/e me/e/f !me/asks";
     let setup = new();
     let plan = setup.plan(all);
-    assert_eq!(names(&setup, &plan), "a/b/c a/b a d e/f e asks");
+    assert_eq!(names(&setup, &plan), "a/b/c a/b asks a d e/f e");
     assert!(setup.apply(&plan).iter().all(Result::is_ok));
 
     // What stays inside keeps all of those around it, and nothing else. Only the inner one
@@ -318,7 +334,7 @@ fn equal_ones_move_in_the_order_of_their_paths() {
             }
         }
         let open = OpenFiles::default();
-        let found = assess(&scan, &setup.catalog, &open);
+        let found = assess(&Rows::default(), &scan, &setup.catalog, &open);
         assert_eq!(found.findings.len(), folders.len());
         let mut list: Vec<_> = found.findings.iter().collect();
         list.sort_by_key(|finding| finding.place());
@@ -329,7 +345,7 @@ fn equal_ones_move_in_the_order_of_their_paths() {
         );
 
         let all = (0..folders.len()).collect();
-        let plan = plan(&found, &setup.catalog, &open, &all, &HashSet::new());
+        let plan = plan(&found, setup.checks(&open), &all, &HashSet::new());
         let paths: Vec<_> = plan.items.into_iter().map(|item| item.path).collect();
         assert_eq!(
             paths,
@@ -445,12 +461,12 @@ fn a_plan_refuses_what_is_in_use_in_its_place() {
             .into(),
         ..OpenFiles::default()
     };
-    let found = assess(&scan, &setup.catalog, &open);
+    let found = assess(&Rows::default(), &scan, &setup.catalog, &open);
     let all = (0..found.findings.len()).filter(|i| found.findings[*i].freed > 0);
     let all = all
         .filter(|i| found.findings[*i].entry.name == "x")
         .collect();
-    let plan = plan(&found, &setup.catalog, &open, &all, &HashSet::new());
+    let plan = plan(&found, setup.checks(&open), &all, &HashSet::new());
     let is_used =
         |step: &Step| matches!(step, Step::Refused(Reason::InUse(by)) if by[..] == ["vlc"]);
     let steps = plan.items.iter().map(|item| {
@@ -555,7 +571,12 @@ fn moved_folders_count_once_and_links_lead_nowhere() {
     setup.catalog = Catalog::new(&home, Family::Apt);
     setup.home = home;
     let scan = walk(&[root], std::slice::from_ref(&setup.home), &[]);
-    let assessment = assess(&scan, &setup.catalog, &OpenFiles::default());
+    let assessment = assess(
+        &Rows::default(),
+        &scan,
+        &setup.catalog,
+        &OpenFiles::default(),
+    );
     let found = assessment.findings.iter().map(|found| {
         let path = found.path.strip_prefix(setup.path("me")).unwrap();
         (path.to_str().unwrap(), found.clean.is_some())

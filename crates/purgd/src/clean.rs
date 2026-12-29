@@ -7,9 +7,7 @@ use purgd_core::engine::{Choice, Engine, Failure, Found, Group, Reason, Report, 
 use crate::Outcome;
 use crate::list::{End, List, as_json, reason};
 use crate::rules::mistake;
-use crate::scan::{
-    One, all_tidy, command, end_if_stopped, find_one, in_use_note, last_scan, scan_now,
-};
+use crate::scan::{One, all_tidy, command, find_one, in_use_note, last_scan, scan_now};
 use crate::screen::{FEW, Line, Screen, bold, dim, label, look_first, plain, yellow};
 use crate::text::{count, since, size};
 
@@ -63,9 +61,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
             .below(head(engine, &subject))
             .with(note.clone(), left.collect());
         if !is_asked {
-            list.check(engine, screen)?;
-            end_if_stopped(engine)?;
-            return list.clean(engine, screen);
+            return list.clean_now(engine, screen);
         }
         if !can_ask {
             if !screen.options.json {
@@ -78,6 +74,9 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
             return Err(Failure::new("Nothing was moved.", next));
         }
         list = list.for_plan();
+        if choice.is_all {
+            list = list.with_rest();
+        }
         match list.open(list.is_ticked(), engine, screen)? {
             End::ScanAgain => is_new = true,
             End::Cleaned(is_whole) => return Ok(is_whole),
@@ -123,7 +122,7 @@ fn subject<'e>(
         let report = found.report();
         let item = report.look_up(text, &screen.home)?;
         // Then this is about everything in it.
-        let item = item.filter(|item| report.items[*item].group != Group::Yours);
+        let item = item.filter(|item| report.items[*item].group != Group::Unknown);
         return Ok(Subject {
             found,
             named: item.into_iter().collect(),
@@ -141,11 +140,6 @@ fn subject<'e>(
         item,
         is_scanned,
     } = find_one(engine, screen, text)?;
-    let item = match item {
-        Some(item) => item,
-        // Fails with the reason.
-        None => found.report().find(text, &screen.home)?,
-    };
     Ok(Subject {
         is_scanned,
         ..everything(found, vec![item])
@@ -166,7 +160,7 @@ fn take_impossible(
     let named: HashSet<_> = choice.items.iter().copied().collect();
     let plan = found.plan(&named, &HashSet::new());
     let reason = |item: usize| {
-        if can_ask && report.items[item].group == Group::Yours {
+        if can_ask && report.items[item].group == Group::Unknown {
             // It opens, and what is in it can go.
             return None;
         }

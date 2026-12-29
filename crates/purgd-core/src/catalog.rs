@@ -67,10 +67,9 @@ pub struct Entry {
     #[serde(skip_serializing)]
     pub clean: Clean,
     pub tool_command: Option<String>,
-    /// What each thing right inside is, such as `files`. Only if the app does well without any one
-    /// of them.
+    /// Whether the app does well without any one of the things right inside. Then each can go alone.
     #[serde(skip_serializing)]
-    pub parts: Option<String>,
+    pub in_parts: bool,
     /// Build output that can be made again. A tick in the list is enough, although it is Review.
     #[serde(skip_serializing)]
     pub tick_in_list: bool,
@@ -112,6 +111,8 @@ struct Sensitive {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BuiltIn {
+    #[serde(rename = "app-places")]
+    app_places: Vec<Pattern>,
     sensitive: Vec<Sensitive>,
     pub entry: Vec<Entry>,
     pub build: Vec<Build>,
@@ -157,6 +158,7 @@ pub(crate) static PRIVATE: LazyLock<Entry> = LazyLock::new(|| Entry {
 #[derive(Clone)]
 pub struct Catalog {
     pub(crate) home: PathBuf,
+    pub(crate) app_places: Vec<PathBuf>,
     built_in: Vec<Entry>,
     rules: Vec<Entry>,
     rules_path: Option<PathBuf>,
@@ -206,6 +208,26 @@ impl Entry {
     /// Wherever the user has it, in any language.
     pub(crate) fn is_downloads(&self) -> bool {
         self.user_dir.as_deref() == Some("XDG_DOWNLOAD_DIR")
+    }
+
+    /// Documents, Videos and the like, wherever the user has them: they hold what the user keeps
+    /// there, and never go themselves.
+    pub(crate) fn is_main_folder(&self) -> bool {
+        self.user_dir.is_some()
+    }
+
+    /// For what no other entry is about.
+    pub(crate) fn unknown(name: String, is_folder: bool) -> Self {
+        let what = if is_folder { "folder" } else { "file" };
+        let lost = "You can bring it back until you empty the Trash. If it is synced, it goes on \
+            your other devices too";
+        Self {
+            name,
+            verdict: Some(Verdict::Review),
+            what: format!("A {what} that purgd doesn't know"),
+            if_removed: lost.into(),
+            ..Self::default()
+        }
     }
 
     /// Where the other one of a copy in Downloads can be.
@@ -265,6 +287,7 @@ impl Catalog {
         built_in.retain(|entry| entry.variable.is_none() || !is_usual(&entry.path));
         Self {
             home: home.path.clone(),
+            app_places: app_places(home),
             built_in,
             rules: Vec::new(),
             rules_path: None,
@@ -344,12 +367,12 @@ impl Catalog {
             || !rule.known.is_empty()
             || rule.variable.is_some()
             || rule.families.is_some()
-            || rule.parts.is_some()
+            || rule.in_parts
             || rule.tick_in_list;
         if rule.clean == Clean::Tool || rule.tool_command.is_some() || is_built_in {
             return Err(
                 "a rule can't have clean, tool-command, user-dir, known, variable, families, \
-                 parts or tick-in-list"
+                 in-parts or tick-in-list"
                     .into(),
             );
         }
@@ -430,7 +453,7 @@ impl Catalog {
         let (entry, up) = rule.or(built_in)?;
         let folder = path.ancestors().nth(up)?.to_owned();
 
-        let is_user_rule = self.rules.iter().any(|rule| std::ptr::eq(rule, entry));
+        let is_user_rule = self.is_rule(entry);
         Some(Match {
             entry,
             is_user_rule,
@@ -449,11 +472,30 @@ impl Catalog {
         all.filter(|entry| at.can_hold(&entry.path)).collect()
     }
 
-    /// Whether this, or something that can be in it, has to stay.
-    pub(crate) fn keeps(&self, path: &Path, entry: &Entry) -> bool {
-        let here = self.find(path).map(|found| found.entry);
-        let stays = here.is_some_and(|entry| entry.verdict().stays());
-        stays || !self.kept_inside(path, here.unwrap_or(entry)).is_empty()
+    /// What speaks against moving this, if the user picked it and no entry offers it: all that
+    /// stays, here, around it or inside. A main folder doesn't, as it holds what the user puts
+    /// there. See [`holds_main_folder`](Self::holds_main_folder).
+    pub(crate) fn stays_with(&self, path: &Path) -> Option<&Entry> {
+        let at = Pattern::exactly(path);
+        let all = self.rules.iter().chain(&self.built_in);
+        let mut stay = all.filter(|entry| entry.verdict().stays() && !entry.is_main_folder());
+        stay.find(|entry| entry.path.covers(&at).is_some() || at.can_hold(&entry.path))
+    }
+
+    /// Whether this is one, or has one inside.
+    pub(crate) fn holds_main_folder(&self, path: &Path) -> bool {
+        let mut main = self.known().filter(|(entry, _)| entry.is_main_folder());
+        main.any(|(_, folder)| folder.starts_with(path))
+    }
+
+    /// Whether a file is right in Downloads, where its name says what it is. See safety rule 3.
+    pub(crate) fn is_explained_by_name(&self, file: &Path) -> bool {
+        let mut downloads = self.known().filter(|(entry, _)| entry.is_downloads());
+        downloads.any(|(_, folder)| file.parent() == Some(&*folder))
+    }
+
+    fn is_rule(&self, entry: &Entry) -> bool {
+        self.rules.iter().any(|rule| std::ptr::eq(rule, entry))
     }
 
     /// The places that are the same for everyone, apart from where the user moved them.
@@ -500,6 +542,17 @@ pub(crate) fn capital(name: &str) -> String {
     first.chain(letters).collect()
 }
 
+fn app_places(home: &Home) -> Vec<PathBuf> {
+    let itself = [Pattern::exactly("/")];
+    let places = BUILT_IN.app_places.iter();
+    let places = places.flat_map(|place| place.places(home, &itself));
+    let places = places.filter_map(|place| place.as_path());
+    // With settings right in the home, everything there would be of an app.
+    places
+        .filter(|place| !home.path.starts_with(place))
+        .collect()
+}
+
 /// Also the folders that are always protected.
 fn entries_for(family: Family) -> Vec<Entry> {
     let applies = |entry: &&Entry| {
@@ -519,9 +572,15 @@ fn entries_for(family: Family) -> Vec<Entry> {
 fn places(entry: &Entry, home: &Home, trusted: &Home, user_dirs: Option<&str>) -> Vec<Pattern> {
     match (&entry.variable, &entry.user_dir, user_dirs) {
         (Some(variable), ..) => named_by(variable, entry, trusted),
-        (_, Some(key), Some(user_dirs)) => {
-            let folder = user_dir(user_dirs, key, &home.path);
-            folder.iter().map(Pattern::exactly).collect()
+        (_, Some(key), Some(user_dirs))
+            if let Some(folder) = user_dir(user_dirs, key, &home.path) =>
+        {
+            // The home itself is how a user says that they don't want this folder.
+            let is_home = home.path.starts_with(&folder);
+            (!is_home)
+                .then(|| Pattern::exactly(&folder))
+                .into_iter()
+                .collect()
         }
         _ if entry.verdict() == Verdict::Protected => entry.path.places(home, &[]),
         _ => entry.path.places(trusted, &entry.known),
@@ -552,7 +611,8 @@ fn is_stricter(entries: &[Entry], variable: &str, folder: &Path) -> bool {
     })
 }
 
-/// Finds a line like `XDG_MUSIC_DIR="$HOME/Musik"`.
+/// Finds a line like `XDG_MUSIC_DIR="$HOME/Musik"`. Without one that names a folder, the usual
+/// place counts, so that it never goes whole.
 fn user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
     let mut lines = text.lines().rev();
     let value = lines.find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='))?;
@@ -561,8 +621,7 @@ fn user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
         .strip_prefix("$HOME")
         .map(|inside| inside.trim_matches('/'));
     let folder = inside.map_or(PathBuf::from(&value), |inside| home.join(inside));
-    // The home itself is how a user says that they don't want this folder.
-    (folder.is_absolute() && !home.starts_with(&folder)).then_some(folder)
+    folder.is_absolute().then_some(folder)
 }
 
 fn protected<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> impl Iterator<Item = &'a Entry> {

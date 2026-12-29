@@ -1,160 +1,201 @@
-//! What is ticked, as the plan has it, and its move to the Trash.
+//! What is ticked, as the plan has it: the question about it, and its move to the Trash.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use purgd_core::clean::{Plan, Step};
+use purgd_core::clean::{Plan, PlanItem, Step};
 use purgd_core::engine::{Engine, Failure, Group, Reason};
 use purgd_core::store::{Action, Status};
 use serde_json::json;
 
-use super::entry::{Entry, Piece, Tick};
-use super::{List, View};
+use super::List;
+use super::tree::What;
 use crate::Outcome;
-use crate::moves::{Moves, State};
-use crate::screen::{Screen, Span, bold, dim, green, red};
-use crate::text::{count, size, width_of};
+use crate::moves::{Moves, Row};
+use crate::screen::{Line, Screen, Span, Style, bold, dim, green, next, plain, red};
+use crate::text::{count, size};
 
-/// What of an item or a piece moves.
-pub(super) struct Unit<'l> {
-    pub(super) path: &'l Path,
-    pub(super) bytes: u64,
-    /// The row of the item, and then the one of the piece if that is shown.
-    pub(super) rows: Vec<usize>,
-    pub(super) step: &'l Step,
+/// What was ticked, once that was checked.
+pub(super) struct Going {
+    plan: Plan,
+    /// For each thing in the plan that can go, where it is in the tree.
+    nodes: Vec<usize>,
+    pub(super) moves: Moves,
+    pub(super) button: usize,
 }
 
-impl Unit<'_> {
-    fn is_ready(&self) -> bool {
-        *self.step == Step::Ready
+impl Going {
+    pub(super) fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
     }
 }
 
 impl List<'_> {
-    /// Of the plan, in its order.
-    pub(super) fn units<'l>(&self, plan: &'l Plan) -> Vec<Unit<'l>> {
-        let rows = self.rows();
-        let units = plan.items.iter().filter_map(|planned| {
-            let path = &*planned.path;
-            let holds = |piece: &Piece| piece.parts.iter().any(|part| part.path() == path);
-            let is_whole = |entry: &Entry| self.item(entry).finding.path == path;
-            let mut entries = self.entries.iter();
-            let i = entries.position(|entry| is_whole(entry) || entry.pieces.iter().any(holds))?;
-            let entry = &self.entries[i];
-            let its_rows = rows.iter().enumerate().filter(|(_, (row, piece))| {
-                let is_in = |piece: usize| is_whole(entry) || holds(&entry.pieces[piece]);
-                *row == i && piece.is_none_or(is_in)
-            });
-            Some(Unit {
-                path,
-                bytes: planned.bytes,
-                rows: its_rows.map(|(row, _)| row).collect(),
-                step: &planned.step,
-            })
+    /// Also says what of it can't go.
+    pub(super) fn going(&self, plan: Plan, screen: &Screen) -> (Going, Vec<(PathBuf, Reason)>) {
+        let nodes: HashMap<&Path, usize> = self
+            .tree
+            .ticked()
+            .map(|i| (&*self.tree.finding(i).path, i))
+            .collect();
+        let refused = plan.items.iter();
+        let refused = refused.filter_map(|item| Some((item.path.clone(), reason(&item.step)?)));
+        let refused = refused.collect();
+        let nodes: Vec<_> = plan.ready().map(|item| nodes[&*item.path]).collect();
+        // Parts of what purgd offers go as one.
+        let row_of = |i: &usize| match self.tree.outer(*i) {
+            Some(outer) if self.tree.is_offered(*i) => outer,
+            _ => *i,
+        };
+        let mut sizes: HashMap<usize, u64> = HashMap::new();
+        for (item, i) in plan.ready().zip(&nodes) {
+            *sizes.entry(row_of(i)).or_default() += item.bytes;
+        }
+        let mut rows: Vec<_> = sizes.into_iter().collect();
+        rows.sort_by(|(one, a), (other, b)| {
+            let path = |i: &usize| &self.tree.finding(*i).path;
+            (b, path(one)).cmp(&(a, path(other)))
         });
-        units.collect()
+        let places: HashMap<_, _> = rows
+            .iter()
+            .enumerate()
+            .map(|(at, (i, _))| (*i, at))
+            .collect();
+        let order = nodes.iter().map(|i| places[&row_of(i)]).collect();
+        let going = Going {
+            moves: Moves::new(self.names(rows, screen), order),
+            plan,
+            nodes,
+            button: 0,
+        };
+        (going, refused)
     }
 
-    /// The space that these free, and how many items they are.
-    fn sum<'l>(&self, units: impl Iterator<Item = &'l Unit<'l>>) -> (u64, usize) {
-        let rows = self.rows();
-        let (mut whole, mut parts, mut items) = (Vec::new(), 0, HashSet::new());
-        for unit in units {
-            let entry = &self.entries[rows[unit.rows[0]].0];
-            // The user's own files are an item each.
-            items.insert(match self.item(entry).group {
-                Group::Yours => unit.path,
-                _ => &self.item(entry).finding.path,
-            });
-            match self.item(entry).finding.path == unit.path {
-                true => whole.push((entry.item, unit.bytes)),
-                false => parts += unit.bytes,
+    /// Two with the same name would not say which, so these are called by their paths.
+    fn names(&self, rows: Vec<(usize, u64)>, screen: &Screen) -> Vec<Row> {
+        let names: Vec<_> = rows.iter().map(|(i, _)| self.path_name(*i)).collect();
+        let mut number = HashMap::new();
+        for name in &names {
+            *number.entry(&**name).or_insert(0) += 1;
+        }
+        let rows = rows.into_iter().zip(&names).map(|((i, bytes), name)| Row {
+            bytes,
+            name: match number[&**name] {
+                1 => name.clone(),
+                _ => screen.tidy(&self.tree.finding(i).path),
+            },
+        });
+        rows.collect()
+    }
+
+    /// "Games/Witcher 3".
+    fn path_name(&self, i: usize) -> String {
+        match self.tree.outer(i) {
+            Some(outer) => format!("{}/{}", self.path_name(outer), self.name(i)),
+            None => self.name(i),
+        }
+    }
+
+    /// The space that is free again if only those things move that this says yes to.
+    fn bytes(&self, going: &Going, moves: impl Fn(usize) -> bool) -> u64 {
+        let (mut whole, mut parts) = (Vec::new(), 0);
+        let units = going.plan.ready().zip(&going.nodes).enumerate();
+        for (_, (PlanItem { bytes, .. }, i)) in units.filter(|(number, _)| moves(*number)) {
+            match self.tree.node(*i).what {
+                What::Item(item) => whole.push((item, *bytes)),
+                What::Part(_) => parts += bytes,
             }
         }
-        (self.found.bytes(&whole) + parts, items.len())
+        self.tree.found.bytes(&whole) + parts
     }
 
-    /// "18 items, 14.8 GB".
+    /// "18 items, 14.8 GB", before anything is checked.
     pub(super) fn ticked(&self) -> String {
-        let (bytes, items) = match (&self.view, &self.plan) {
-            (View::Question, Some(plan)) => {
-                let units = self.units(plan);
-                self.sum(units.iter().filter(|unit| unit.is_ready()))
+        let (mut whole, mut parts, mut offered) = (Vec::new(), 0, Vec::new());
+        let mut items = 0;
+        for i in self.tree.ticked() {
+            match self.tree.node(i).what {
+                What::Item(item) => whole.push((item, self.tree.finding(i).freed)),
+                What::Part(_) => parts += self.tree.finding(i).freed,
             }
-            _ => {
-                let on = self.entries.iter();
-                let on: Vec<_> = on.filter(|entry| entry.tick() != Tick::None).collect();
-                let whole = on.iter().filter(|entry| entry.tick() == Tick::All);
-                let whole = whole.map(|entry| (entry.item, self.item(entry).finding.freed));
-                let some = on.iter().filter(|entry| entry.tick() == Tick::Some);
-                let some = some.flat_map(|entry| &entry.pieces);
-                let some = some.filter(|piece| piece.is_on).map(Piece::bytes);
-                let whole: Vec<_> = whole.collect();
-                let items = on.iter().map(|entry| match self.item(entry).group {
-                    Group::Yours => entry.pieces.iter().filter(|piece| piece.is_on).count(),
-                    _ => 1,
-                });
-                (self.found.bytes(&whole) + some.sum::<u64>(), items.sum())
+            match self.tree.outer(i).filter(|_| self.tree.is_offered(i)) {
+                Some(outer) => offered.push(outer),
+                None => items += 1,
             }
-        };
-        format!("{}, {}", count(items, "item"), size(bytes))
+        }
+        offered.sort_unstable();
+        offered.dedup();
+        let bytes = self.tree.found.bytes(&whole) + parts;
+        format!("{}, {}", count(items + offered.len(), "item"), size(bytes))
+    }
+
+    /// Only what goes, all of it.
+    pub(super) fn question(&self, going: &Going, screen: &Screen) -> Vec<Line> {
+        let (head, below) = (self.head(screen), self.below_question(going, screen));
+        let rows = going.moves.asked(head.len() + 2 + below.len(), screen);
+        let gap = vec![Vec::new()];
+        [head, gap.clone(), rows, gap, below].concat()
+    }
+
+    fn below_question(&self, going: &Going, screen: &Screen) -> Vec<Line> {
+        let bytes = size(self.bytes(going, |_| true));
+        let what = format!("{}, {bytes}", count(going.moves.len(), "item"));
+        let question = [plain("Move "), bold(what), plain(" to the Trash?")];
+        let buttons = [(Style::Danger, "Move to Trash"), (Style::Button, "Cancel")];
+        let width = screen.width.saturating_sub(1);
+        let mut lines = Vec::new();
+        if let Some(note) = &self.note {
+            lines.extend(screen.fold(note.clone(), width));
+            lines.push(Vec::new());
+        }
+        lines.extend(self.notes(screen));
+        lines.extend(screen.with_buttons(&question, &buttons, going.button));
+        lines.extend(screen.about_keys("Enter confirms, Esc goes back to the list"));
+        lines
     }
 
     /// Moves what was planned. Returns whether all of it moved.
-    pub fn clean(&mut self, engine: &Engine, screen: &mut Screen) -> Outcome {
+    pub(super) fn clean(&self, going: &Going, engine: &Engine, screen: &mut Screen) -> Outcome {
         let has_list = screen.has_room_for_more();
-        let plan = self.plan.take().unwrap_or_else(|| self.plan());
-        self.view = View::List;
-        self.note = None;
-        let units = self.units(&plan);
-        let mut states = vec![State::NotChosen; self.rows().len()];
-        for unit in &units {
-            let state = reason(unit.step).map_or(State::Waiting, State::Failed);
-            unit.rows
-                .iter()
-                .for_each(|row| states[*row] = state.clone());
-        }
-        let ready: Vec<_> = units.iter().filter(|unit| unit.is_ready()).collect();
-        let order = ready.iter().map(|unit| unit.rows.clone());
-        let moves = Moves::new(states, order.collect());
+        let (plan, moves) = (&going.plan, &going.moves);
+        let others = |screen: &Screen| {
+            let below = self.below_question(going, screen);
+            self.head[..2].len() + 2 + below.len()
+        };
+        let gap = || vec![Vec::new()];
         let picture = |sign: Span, screen: &Screen| {
-            let note = ", each checked again first";
-            let progress = moves.progress(sign, "Moving to the Trash", note, screen);
-            match has_list {
-                true => self.page(Some(&moves), vec![Vec::new(), progress], screen),
-                false => vec![progress],
+            let progress = vec![moves.progress(sign, "Moving to the Trash", screen)];
+            if !has_list {
+                return progress;
             }
+            let rows = moves.moving(others(screen), screen);
+            [self.head[..2].to_vec(), gap(), rows, gap(), progress].concat()
         };
         let results = screen.during(&engine.stop, &picture, || {
             let mut number = 0;
-            engine.clean(&plan, &mut |action| {
+            engine.clean(plan, &mut |action| {
                 moves.set(number, &action.result);
                 number += 1;
             })
         })?;
-        let done = ready.iter().zip(&results);
-        let done = done.filter(|(_, action)| action.result == Status::Done);
-        let (bytes, items) = self.sum(done.map(|(unit, _)| *unit));
-        let refused = units
-            .iter()
-            .filter_map(|unit| Some((unit, reason(unit.step)?)));
-        let failed = ready.iter().zip(&results);
-        let failed = failed.filter_map(|(unit, action)| match &action.result {
-            Status::Failed(why) => Some((*unit, why.clone().into())),
+        let is_done = |number: usize| {
+            let result = results.get(number).map(|action| &action.result);
+            matches!(result, Some(Status::Done))
+        };
+        let (bytes, items) = (self.bytes(going, is_done), moves.moved(is_done));
+        let refused = self.left.iter().chain(&self.refused).cloned();
+        let failed = results.iter().filter_map(|action| match &action.result {
+            Status::Failed(why) => Some((action.path.clone(), why.clone().into())),
             _ => None,
         });
-        let failed: Vec<(&Unit, Reason)> = refused.chain(failed).collect();
-        let is_whole = failed.is_empty() && self.left.is_empty();
-        let mut left = self.left.clone();
+        let is_whole = self.left.is_empty()
+            && self.refused.is_empty()
+            && results.iter().all(|action| action.result == Status::Done);
+        let not_tried = plan.ready().skip(results.len());
         if screen.options.json {
-            left.extend(
-                failed
-                    .into_iter()
-                    .map(|(unit, why)| (unit.path.to_owned(), why)),
-            );
-            let not_tried = ready.iter().skip(results.len());
-            let stopped = || Failure::new("Stopped.", "").into();
-            left.extend(not_tried.map(|unit| (unit.path.to_owned(), stopped())));
+            let stopped = || Reason::from(Failure::new("Stopped.", ""));
+            let not_tried = not_tried.map(|item| (item.path.clone(), stopped()));
+            let left: Vec<_> = refused.chain(failed).chain(not_tried).collect();
             let done = results
                 .iter()
                 .filter(|action| action.result == Status::Done);
@@ -164,41 +205,66 @@ impl List<'_> {
         let result = match items {
             0 => vec![bold("Nothing was moved.")],
             _ => {
-                let items = count(items, "item");
-                let text = format!("Moved {}, {items} to the Trash", size(bytes));
+                let text = format!(
+                    "Moved {}, {} to the Trash",
+                    size(bytes),
+                    count(items, "item")
+                );
                 vec![green("✓  "), bold(text)]
             }
         };
-        match has_list {
-            true => screen.record(&self.page(Some(&moves), vec![Vec::new(), result], screen)),
-            false => screen.print(result),
-        }
-        // Its row says it, if that is on the screen and has room for all of it.
-        let room = self.columns(screen).after_name();
-        let is_said = |(unit, why): &(&Unit, Reason)| {
-            let is_in_view = unit.rows.last().is_some_and(|row| moves.is_in_view(*row));
-            has_list && is_in_view && width_of(&why.to_string()) <= room
-        };
-        let unsaid = failed.into_iter().filter(|failed| !is_said(failed));
-        left.extend(unsaid.map(|(unit, why)| (unit.path.to_owned(), why)));
-        let notes = left.iter();
-        let notes = notes.map(|(path, why)| format!("{} left as is. {why}", screen.tidy(path)));
-        let notes = notes.collect();
-        screen.few(&red("✕  "), notes, "left as is.");
-        if results.len() < ready.len() {
-            let text = match ready.len() - results.len() {
-                1 => "1 item stays where it was.".to_owned(),
-                left => format!("{} stay where they were.", count(left, "item")),
+        if has_list {
+            let refused = refused.map(|(path, why)| (self.row_of_path(&path, screen), why));
+            let rows = moves.ended(refused.collect(), others(screen), screen);
+            let rows = if rows.is_empty() {
+                rows
+            } else {
+                [rows, gap()].concat()
             };
-            screen.warn(format!("Stopped. {text}"));
+            screen.record(&[self.head[..2].to_vec(), gap(), rows, vec![result]].concat());
+        } else {
+            screen.print(result);
+            let failed = refused.chain(failed);
+            let failed =
+                failed.map(|(path, why)| format!("{} left as is. {why}", screen.tidy(&path)));
+            screen.few(&red("✕  "), failed.collect(), "left as is.");
+        }
+        match not_tried.count() {
+            0 => {}
+            1 => screen.warn("Stopped. 1 item stays where it was."),
+            left => screen.warn(format!(
+                "Stopped. {} stay where they were.",
+                count(left, "item")
+            )),
         }
         screen.warn_unlogged(&results);
         if items > 0 && plan.may_free_more && !screen.options.quiet {
             let text = "Some of the moved files share space with other files, so more than";
-            let text = format!("{text} {} may be freed.", size(bytes));
-            screen.print([dim(text)]);
+            screen.print([dim(format!("{text} {} may be freed.", size(bytes)))]);
+        }
+        let mut nodes = going.nodes.iter().enumerate();
+        // They are often large, and the user moved them for the space.
+        if nodes.any(|(number, i)| is_done(number) && self.tree.item(*i).group == Group::Unknown) {
+            let title = plain("To free the space, empty the Trash with");
+            screen.advise_with(next, &[title], "purgd trash");
         }
         Ok(is_whole)
+    }
+
+    /// For what was named or ticked and didn't go.
+    fn row_of_path(&self, path: &Path, screen: &Screen) -> Row {
+        let mut ticked = self.tree.ticked();
+        if let Some(i) = ticked.find(|i| self.tree.finding(*i).path == path) {
+            let name = self.path_name(i);
+            let bytes = self.tree.finding(i).freed;
+            return Row { bytes, name };
+        }
+        let mut items = self.tree.report.items.iter();
+        let item = items.find(|item| item.finding.path == path);
+        Row {
+            bytes: item.map_or(0, |item| item.finding.freed),
+            name: item.map_or_else(|| screen.tidy(path), |item| item.finding.entry.name.clone()),
+        }
     }
 }
 

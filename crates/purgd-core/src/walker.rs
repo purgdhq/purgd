@@ -49,6 +49,10 @@ pub struct Totals {
     pub files: u64,
     /// When anything was last modified, in seconds since 1970.
     pub newest: i64,
+    /// When anything was last changed in any way, in nanoseconds since 1970. No program can set
+    /// this. So if it is still the same, all of it is, but only if it was over when purgd looked:
+    /// with a clock that was ahead, later changes can stay below it.
+    pub changed: i64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -69,6 +73,7 @@ pub struct LargeFile {
     pub id: FileId,
     pub disk: u64,
     pub modified: i64,
+    pub changed: i64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -177,6 +182,19 @@ struct Found {
     refused: bool,
 }
 
+impl LargeFile {
+    fn new(path: PathBuf, folder: u32, id: FileId, totals: Totals) -> Self {
+        Self {
+            path,
+            folder,
+            id,
+            disk: totals.disk,
+            modified: totals.newest,
+            changed: totals.changed,
+        }
+    }
+}
+
 impl Scan {
     pub fn path(&self, folder: u32) -> PathBuf {
         let folder = &self.folders[folder as usize];
@@ -184,6 +202,51 @@ impl Scan {
             Some(parent) => self.path(parent).join(&*folder.name),
             None => PathBuf::from(&folder.name),
         }
+    }
+
+    /// The number of a folder that was read whole.
+    pub(crate) fn find(&self, path: &Path) -> Option<u32> {
+        self.find_any(path).filter(|at| !self.passed.contains(at))
+    }
+
+    /// Also of one where only some places inside were read.
+    pub(crate) fn find_any(&self, path: &Path) -> Option<u32> {
+        let folders = || (0..).zip(&self.folders);
+        let roots = folders().filter(|(_, folder)| folder.parent.is_none());
+        let roots = roots.filter(|(_, folder)| path.starts_with(&*folder.name));
+        let (mut at, root) = roots.max_by_key(|(_, folder)| folder.name.len())?;
+        for name in path.strip_prefix(&*root.name).ok()? {
+            // What is in a folder always comes after it.
+            let mut after = folders().skip(at as usize);
+            let inner = after.find(|(_, inner)| inner.parent == Some(at) && *inner.name == *name);
+            at = inner?.0;
+        }
+        Some(at)
+    }
+
+    /// Lists the files right in this folder that are large enough. Those with several names count in
+    /// only one place, which may be another one.
+    pub(crate) fn add_files(&mut self, folder: u32, is_large: &dyn Fn(u64) -> bool) {
+        if !is_large(LARGE_FILE - 1) {
+            return;
+        }
+        let path = self.path(folder);
+        let mut files = Vec::new();
+        for entry in fs::read_dir(&path).into_iter().flatten().flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let totals = Totals::of(&meta);
+            if meta.is_file()
+                && meta.nlink() == 1
+                && totals.disk < LARGE_FILE
+                && is_large(totals.disk)
+            {
+                files.push(LargeFile::new(entry.path(), folder, id_of(&meta), totals));
+            }
+        }
+        files.sort();
+        self.large_files.extend(files);
     }
 
     pub(crate) fn links(&self) -> impl Iterator<Item = (FileId, &Link)> {
@@ -216,16 +279,22 @@ impl Totals {
             disk: on_disk(meta),
             files: u64::from(!meta.is_dir()),
             newest: meta.mtime(),
+            changed: last_change(meta),
         }
     }
 
     fn add(&mut self, other: Self) {
         self.disk += other.disk;
         self.files += other.files;
-        self.newest = self.newest.max(other.newest);
+        self.touch(other);
     }
 
-    /// Keeps `newest`. A file can grow between being added and removed.
+    fn touch(&mut self, other: Self) {
+        self.newest = self.newest.max(other.newest);
+        self.changed = self.changed.max(other.changed);
+    }
+
+    /// Keeps `newest` and `changed`. A file can grow between being added and removed.
     fn remove(&mut self, other: Self) {
         self.disk = self.disk.saturating_sub(other.disk);
         self.files = self.files.saturating_sub(other.files);
@@ -259,6 +328,16 @@ impl Walk<'_> {
         state.scan.started = started;
         state.scan
     }
+}
+
+/// In nanoseconds since 1970.
+pub(crate) fn clock() -> i64 {
+    let time = SystemTime::UNIX_EPOCH.elapsed();
+    time.map_or(0, |time| time.as_nanos() as i64)
+}
+
+pub(crate) fn last_change(meta: &Metadata) -> i64 {
+    meta.ctime() * 1_000_000_000 + meta.ctime_nsec()
 }
 
 /// In seconds.
@@ -410,13 +489,9 @@ impl<'a> Walker<'a> {
             found.open.push(id);
         }
         if totals.disk >= LARGE_FILE && !job.sensitive {
-            found.large_files.push(LargeFile {
-                path: job.path.join(name),
-                folder: job.folder,
-                id,
-                disk: totals.disk,
-                modified: totals.newest,
-            });
+            let path = job.path.join(name);
+            let file = LargeFile::new(path, job.folder, id, totals);
+            found.large_files.push(file);
         }
         if meta.nlink() > 1 {
             found.links.push((id, totals, meta.nlink()));
@@ -501,8 +576,7 @@ impl State {
     /// so that every run gives the same sizes. If a smaller one turns up, it moves.
     fn add_link(&mut self, (device, inode): FileId, folder: u32, totals: Totals, names: u64) {
         let scan = &mut self.scan;
-        let newest = &mut scan.folders[folder as usize].totals.newest;
-        *newest = totals.newest.max(*newest);
+        scan.folders[folder as usize].totals.touch(totals);
         let new = u32::try_from(scan.names.len()).expect("fewer than 4 billion names");
         let links = scan.links.entry(device).or_default();
         let Some(link) = links.get_mut(&inode) else {

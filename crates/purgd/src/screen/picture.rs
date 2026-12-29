@@ -1,54 +1,17 @@
 //! What changes in its place: lists to pick from, questions and progress.
 
-use std::ops::Range;
 use std::panic::resume_unwind;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use super::{Line, Screen, Span, Style, bold, dim, green, plain, red};
+use super::{Line, Screen, Span, Style, bold, green, plain, red};
 use crate::keys::{self, Drawn, Key, Keys, Listening};
 use crate::text::{shorten, width_of};
 
 const TICK: Duration = Duration::from_millis(85);
 pub const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"];
-
-pub struct Pick {
-    /// `None` if this is only shown.
-    pub at: Option<usize>,
-    pub button: usize,
-    pub is_on: Vec<bool>,
-}
-
-impl Pick {
-    pub fn new(is_on: Vec<bool>, is_open: bool) -> Self {
-        Self {
-            at: is_open.then_some(0),
-            button: 0,
-            is_on,
-        }
-    }
-
-    pub fn press(&mut self, key: Key) {
-        let Some(at) = &mut self.at else { return };
-        match key {
-            Key::Up => *at = at.saturating_sub(1),
-            Key::Down => *at = (*at + 1).min(self.is_on.len() - 1),
-            Key::Char(' ') => self.is_on[*at] ^= true,
-            _ => {}
-        }
-    }
-
-    pub fn ticked<'l, T>(&self, list: &'l [T]) -> impl Iterator<Item = &'l T> {
-        let list = list.iter().zip(&self.is_on);
-        list.filter(|(_, is_on)| **is_on).map(|(entry, _)| entry)
-    }
-
-    pub fn here(&self, i: usize) -> Span {
-        bold(if self.at == Some(i) { "› " } else { "  " })
-    }
-}
 
 impl Screen {
     /// Before something else than this screen writes to the terminal, or nothing for a while.
@@ -72,20 +35,6 @@ impl Screen {
 
     fn keys(&mut self) -> Option<Keys> {
         self.is_real.then(|| Keys::open(&mut self.drawn))?
-    }
-
-    /// `None` if the user wants out.
-    pub fn ask<S, T>(
-        &mut self,
-        state: &mut S,
-        picture: &dyn Fn(&S, &Self) -> Vec<Line>,
-        press: &dyn Fn(&mut S, Key) -> Option<T>,
-    ) -> Option<T> {
-        let press = |state: &mut S, key| match key {
-            Key::Escape | Key::Char('q' | 'n') => Some(None),
-            key => press(state, key).map(Some),
-        };
-        self.pick(state, picture, &press).flatten()
     }
 
     /// Only Ctrl+C is `None`, and every other key is for `press`. What comes next replaces the
@@ -147,33 +96,6 @@ impl Screen {
             true => lines.push(row),
             false => lines.extend(buttons),
         }
-        lines
-    }
-
-    /// Leaves out the entries of a list that don't fit. `view` gets how many do, and returns the
-    /// first of them and what to say below, at `indent`. They are left out after the layout, so that nothing
-    /// jumps while scrolling.
-    pub fn scroll(
-        &self,
-        mut lines: Vec<Line>,
-        list: Range<usize>,
-        length: usize,
-        indent: usize,
-        view: &dyn Fn(usize) -> (usize, String),
-    ) -> Vec<Line> {
-        let tall = (list.len() / length.max(1)).max(1);
-        let height = self.height.saturating_sub(1);
-        if lines.len() <= height {
-            return lines;
-        }
-        let others = lines.len() - list.len() + 1;
-        let room = (height.saturating_sub(others) / tall).clamp(1, length.max(1));
-        let (start, text) = view(room);
-        let rest = lines.split_off(list.end);
-        lines.truncate(list.start + (start + room) * tall);
-        lines.drain(list.start..list.start + start * tall);
-        lines.push(vec![plain(" ".repeat(indent)), dim(text)]);
-        lines.extend(rest);
         lines
     }
 
@@ -274,27 +196,6 @@ impl Screen {
         let lines = lines.len();
         *drawn = Drawn { text, lines };
         self.send(&codes);
-    }
-}
-
-/// The picture after a yes: `last` is where the question was, which had `height` lines at the end.
-/// The list was laid out with it, so the same rows fit.
-pub fn after_question(mut lines: Vec<Line>, height: usize, last: Vec<Line>) -> Vec<Line> {
-    lines.truncate(lines.len() - height);
-    lines.extend(last);
-    lines
-}
-
-/// The first of the `room` entries around the one `at` which the user is.
-pub fn around(at: usize, length: usize, room: usize) -> usize {
-    at.saturating_sub(room / 2).min(length.saturating_sub(room))
-}
-
-/// For `Screen::scroll`, while the user picks.
-pub fn picking(at: usize, length: usize) -> impl Fn(usize) -> (usize, String) {
-    move |room| {
-        let text = format!("{room} of {length}, ↑↓ for more");
-        (around(at, length, room), text)
     }
 }
 

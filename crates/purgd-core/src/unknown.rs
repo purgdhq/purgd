@@ -1,0 +1,178 @@
+//! Folders and files that no entry is about. purgd shows them because they take space, and only the
+//! user can say whether they can go. All that makes them impossible to move is decided here.
+
+use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use crate::assess::About;
+use crate::catalog::{Catalog, Entry};
+use crate::clean::NEVER_WHOLE;
+use crate::walker::Scan;
+
+/// Why something can't go, whatever the user does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lock {
+    /// In a few words.
+    pub short: &'static str,
+    pub why: String,
+    /// Also for each thing inside, so that there is nothing to decide.
+    pub is_for_all: bool,
+}
+
+pub(crate) const ONLY_INSIDE: &str = "only what is inside can go";
+pub(crate) const HAS_TO_STAY: &str = "something in it has to stay";
+pub(crate) const UNREAD: &str = "purgd can't read all of it";
+
+impl Lock {
+    pub(crate) fn new(short: &'static str, why: impl Into<String>) -> Self {
+        let why = why.into();
+        let is_for_all = false;
+        Self {
+            short,
+            why,
+            is_for_all,
+        }
+    }
+
+    fn for_all(short: &'static str, why: &str) -> Self {
+        let is_for_all = true;
+        Self {
+            is_for_all,
+            ..Self::new(short, why)
+        }
+    }
+
+    /// If this was last changed after purgd `began` to look. Then a later change could go unseen.
+    pub(crate) fn of_time(last_change: i64, began: i64) -> Option<Self> {
+        let why = "Something in it changed just now, or while the clock was ahead, so purgd can't \
+            tell whether it changes again. Scan again later.";
+        (last_change > began).then(|| Self::new("purgd can't tell if it still changes", why))
+    }
+}
+
+/// What the path alone says. A clean asks this too, right before it moves something.
+pub(crate) fn lock(path: &Path, catalog: &Catalog) -> Option<Lock> {
+    let Ok(inside) = path.strip_prefix(&catalog.home) else {
+        let why = "It's outside your home folder, and purgd can't clean there yet.";
+        return Some(Lock::for_all("it is outside your home folder", why));
+    };
+    let is_hidden = |name: &OsStr| name.as_encoded_bytes().starts_with(b".");
+    let mut places = catalog.app_places.iter();
+    let is_of_app = inside.iter().any(is_hidden) || places.any(|place| path.starts_with(place));
+    let mut places = catalog.app_places.iter();
+    if places.any(|place| place.starts_with(path)) || inside.as_os_str().is_empty() {
+        let lock = Lock::new(ONLY_INSIDE, "It holds the data of your apps.");
+        return Some(Lock {
+            is_for_all: is_of_app,
+            ..lock
+        });
+    }
+    if is_of_app {
+        let why = "It belongs to an app, and purgd can't tell what breaks.";
+        return Some(Lock::for_all("it belongs to an app", why));
+    }
+    if catalog.holds_main_folder(path) {
+        return Some(Lock::new(ONLY_INSIDE, NEVER_WHOLE));
+    }
+    if let Some(entry) = catalog.stays_with(path) {
+        let why = format!("It has to stay: {}.", entry.name);
+        return Some(Lock::new(HAS_TO_STAY, why));
+    }
+    None
+}
+
+type Test<'t> = dyn Fn(u64) -> bool + 't;
+
+/// What a look is about, which decides what gets a row besides what purgd knows.
+#[derive(Clone, Copy)]
+pub(crate) enum Show<'p> {
+    /// Each child of a place that only holds other things.
+    Everything,
+    /// Each child of this folder.
+    Inside(&'p Path),
+    /// Only these, whatever they are.
+    Itself(&'p BTreeSet<PathBuf>),
+}
+
+/// What gets a row although no entry is about it.
+#[derive(Default)]
+pub struct Rows {
+    pub(crate) about: HashSet<About>,
+    /// Also in something that has to stay, as the user asked for what is in there.
+    pub(crate) in_what_stays: bool,
+}
+
+impl Rows {
+    /// Adds files to the scan that are large for what was looked at, although it wasn't told of
+    /// them.
+    pub(crate) fn of(scan: &mut Scan, catalog: &Catalog, show: Show, is_large: &Test) -> Self {
+        let holds = match show {
+            Show::Everything => holders(scan, catalog),
+            Show::Inside(top) => {
+                let top = scan.find_any(top);
+                let folders = (0..).zip(&scan.folders);
+                let holds = folders.map(|(i, folder)| Some(i) == top && !folder.sensitive);
+                holds.collect()
+            }
+            Show::Itself(paths) => {
+                let folders = paths.iter().filter_map(|path| scan.find(path));
+                let files = scan.large_files.iter().enumerate();
+                let files = files.filter(|(_, file)| paths.contains(&file.path));
+                let files = files.map(|(i, _)| About::File(i));
+                return Self {
+                    about: folders.map(About::Folder).chain(files).collect(),
+                    in_what_stays: true,
+                };
+            }
+        };
+        let is_held = |parent: u32| holds[parent as usize];
+        for i in (0..)
+            .zip(&holds)
+            .filter(|(_, holds)| **holds)
+            .map(|(i, _)| i)
+        {
+            scan.add_files(i, is_large);
+        }
+        let folders = (0..).zip(&scan.folders);
+        let folders = folders.filter(|(i, folder)| {
+            let is_whole = !scan.passed.contains(i);
+            is_whole && !is_held(*i) && folder.parent.is_some_and(is_held)
+        });
+        let files = scan.large_files.iter().enumerate();
+        let files = files.filter(|(_, file)| is_held(file.folder));
+        let files = files.map(|(i, _)| About::File(i));
+        Self {
+            about: folders
+                .map(|(i, _)| About::Folder(i))
+                .chain(files)
+                .collect(),
+            in_what_stays: !matches!(show, Show::Everything),
+        }
+    }
+}
+
+/// For each folder, whether it only holds other things. Going down to where the space is would
+/// give names like `data`, that say nothing.
+fn holders(scan: &Scan, catalog: &Catalog) -> Vec<bool> {
+    let is_place = |i| {
+        let path = scan.path(i);
+        let mut places = catalog.app_places.iter().chain([&catalog.home]);
+        places.any(|place| place.starts_with(&path))
+    };
+    let mut holds: Vec<bool> = Vec::with_capacity(scan.folders.len());
+    for (i, folder) in (0..).zip(&scan.folders) {
+        // Paths take long, and most folders are deep inside.
+        let is_holder = match folder.parent {
+            Some(parent) => holds[parent as usize] && is_place(i),
+            None => true,
+        };
+        holds.push(is_holder && !folder.sensitive);
+    }
+    holds
+}
+
+pub(crate) fn entry(path: &Path, is_folder: bool) -> Entry {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    Entry::unknown(name.to_string_lossy().into_owned(), is_folder)
+}

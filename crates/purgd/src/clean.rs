@@ -399,7 +399,7 @@ impl View<'_> {
         let is_tidy = self.is_all && self.left.is_empty();
         if screen.options.json {
             self.json(0, &[], &self.left, screen);
-            return Ok(is_tidy);
+            return Ok(self.is_all);
         }
         if is_tidy && self.report.review.items > 0 {
             screen.print([bold("Nothing was moved.")]);
@@ -443,7 +443,7 @@ impl View<'_> {
             parts.push(vec![vec![dim(format!("{more} more were not moved."))]]);
         }
         screen.print_all(parts.join(&Vec::new()));
-        Ok(false)
+        Ok(self.is_all)
     }
 
     fn json(&self, bytes: u64, moved: &[&Action], left: &[(usize, Reason)], screen: &mut Screen) {
@@ -468,28 +468,30 @@ impl View<'_> {
         let (done, failed): (Vec<_>, Vec<_>) =
             results.iter().partition(|a| a.result == Status::Done);
         let moved: HashSet<_> = done.iter().filter_map(|action| at(&action.path)).collect();
+        // A choice can make others impossible, such as a folder with something in it that stays.
+        let planned = plan.items.iter().filter_map(|item| at(&item.path));
+        let refused = planned.filter_map(|i| Some((i, self.reason(plan, i, screen).err()?)));
+        let failed = failed
+            .into_iter()
+            .filter_map(|action| match &action.result {
+                Status::Failed(why) => Some((at(&action.path)?, why.clone().into())),
+                _ => None,
+            });
+        let failed: Vec<_> = refused.chain(failed).collect();
+        // What a clean without names leaves out is normal.
+        let is_fine = failed.is_empty() && (self.is_all || self.left.is_empty());
         // The question already said what isn't included.
         let mut left = match self.is_asked {
             true => Vec::new(),
             false => self.left.clone(),
         };
-        // A choice can make others impossible, such as a folder with something in it that stays.
-        let planned = plan.items.iter().filter_map(|item| at(&item.path));
-        left.extend(planned.filter_map(|i| Some((i, self.reason(plan, i, screen).err()?))));
-        left.extend(
-            failed
-                .into_iter()
-                .filter_map(|action| match &action.result {
-                    Status::Failed(why) => Some((at(&action.path)?, why.clone().into())),
-                    _ => None,
-                }),
-        );
+        left.extend(failed);
         let ready = self.ready.iter();
         let ready: Vec<_> = ready.filter(|(item, _)| moved.contains(item)).collect();
         let bytes = self.bytes(&ready);
         if screen.options.json {
             self.json(bytes, &done, &left, screen);
-            return Ok(!moved.is_empty());
+            return Ok(is_fine);
         }
         let result = match moved.is_empty() {
             true => vec![bold("Nothing was moved.")],
@@ -524,7 +526,7 @@ impl View<'_> {
             let text = "Some of this shares space with other files; more may be freed.";
             screen.print([dim(text)]);
         }
-        Ok(!moved.is_empty())
+        Ok(is_fine)
     }
 }
 

@@ -365,8 +365,42 @@ fn what_is_in_use_stays() {
     demo.plain("clean --yes")
         .has(&["~/.cache/pip left as is. In use by "]);
     assert!(demo.path(".cache/pip/a").exists() && !demo.path(".npm/_cacache").exists());
+    // Normal, unless it was named.
+    fs::create_dir_all(demo.path(".npm/_cacache")).unwrap();
+    fs::write(demo.path(".npm/_cacache/a"), vec![1; 3_000_000]).unwrap();
+    for (words, is_done) in [
+        ("clean pip npm --yes", false),
+        ("clean --yes", true),
+        ("clean pip --yes", false),
+    ] {
+        for words in [words, &format!("{words} --json")] {
+            let shown = demo.plain(words);
+            assert_eq!(shown.is_done, is_done, "{words}: {}", shown.text);
+        }
+    }
     other.kill().unwrap();
     other.wait().unwrap();
+}
+
+#[test]
+fn a_clean_that_could_not_move_everything_fails() {
+    let demo = Demo::new();
+    let set_mode = |mode| {
+        let folder = demo.path(".cache");
+        fs::set_permissions(folder, Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o500);
+    if File::create(demo.path(".cache/new")).is_ok() {
+        eprintln!("skipped: root may change every folder");
+        return;
+    }
+    let shown = demo.plain("clean --yes");
+    set_mode(0o700);
+    shown.has(&[
+        "✓  Moved 3 MB, 1 item, to the Trash",
+        "You may not change it.",
+    ]);
+    assert!(!shown.is_done, "{}", shown.text);
 }
 
 #[test]

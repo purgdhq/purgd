@@ -891,7 +891,7 @@ fn after_a_yes_the_list_stays_and_says_what_happened() {
     let before = shown(&session.terminal);
     let first = session.terminal.pictures.len();
     session.press("\r");
-    assert!(session.finish().success());
+    assert_eq!(session.finish().code(), Some(1));
     rows_stay_from(first, &before, &session.terminal);
     let after = shown(&session.terminal);
     let text = after.join("\n");
@@ -959,7 +959,8 @@ fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
             tops.extend(top(&text));
             session.let_go(&gate);
         }
-        assert!(session.finish().success());
+        // What changed couldn't move.
+        assert_eq!(session.finish().code(), Some(is_asked.into()));
         tops.dedup();
         assert!(
             tops.len() > 3 && tops.is_sorted_by(|a, b| a < b),

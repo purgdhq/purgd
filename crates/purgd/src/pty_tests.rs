@@ -15,6 +15,7 @@ use std::{env, thread};
 use clap::Parser;
 use purgd_core::engine::Failure;
 use purgd_fixtures::Fixture;
+use rusqlite::Connection;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
 use rustix::io::{Errno, ioctl_fionread};
@@ -1238,6 +1239,46 @@ fn the_trash_changes_in_its_place_and_keeps_the_cursor() {
         "{left:#?}"
     );
     assert_eq!(left.len(), 2, "{left:#?}");
+}
+
+/// Nothing moves before the log knows, so holding the log holds the first item.
+#[test]
+fn ctrl_c_while_restoring_says_what_came_back() {
+    let demo = Demo::with_rules(&long_rules());
+    fill(&demo);
+    assert!(demo.plain("clean --yes f10 f11 f12").is_done);
+    let mut session = Session::purgd(&demo, "trash", 100, 40);
+    session.wait_for("q leave");
+    session.press(" \x1b[B \x1b[B ");
+    session.wait_for("Restore 3");
+    let log = Connection::open(demo.path(".local/share/purgd/purgd.db")).unwrap();
+    log.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // Together, so that Ctrl+C is there when purgd looks at the keys after the first picture.
+    session.press(&format!("r{CTRL_C}"));
+    let second = format!("{}  Restoring", SPINNER[1]);
+    session.wait_until(&second, |terminal| {
+        let mut pictures = terminal.pictures.iter();
+        pictures.any(|picture| picture.contains(&second) && picture.contains("0 of 3"))
+    });
+    log.execute_batch("ROLLBACK").unwrap();
+    let (status, left) = session.end();
+    assert_eq!(status.code(), Some(130));
+    let back = ["f10", "f11", "f12"]
+        .iter()
+        .filter(|name| demo.path(name).exists());
+    // What was started is finished. If Ctrl+C was faster than that, nothing was.
+    let (first, stopped) = match back.count() {
+        0 => (None, "!  Stopped. 0 items done, 3 items left in the Trash."),
+        1 => (
+            Some(", 1 item"),
+            "!  Stopped. 1 item done, 2 items left in the Trash.",
+        ),
+        more => panic!("{more} came back: {left:#?}"),
+    };
+    assert_eq!(left.last().unwrap(), stopped);
+    assert_eq!(left.len(), 1 + first.iter().count(), "{left:#?}");
+    let is_told = |end| left[0].starts_with("✓  Restored ") && left[0].ends_with(end);
+    assert!(first.is_none_or(is_told), "{left:#?}");
 }
 
 #[test]

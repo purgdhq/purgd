@@ -11,3 +11,4 @@ repository = "https://github.com/purgdhq/purgd"
 [workspace.dependencies]
 purgd-core = { path = "crates/purgd-core" }
 purgd-fixtures = { path = "crates/purgd-fixtures" }
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }

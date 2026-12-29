@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use clap::Args;
 use purgd_core::catalog::Clean;
 use purgd_core::clean::{Plan, Step};
-use purgd_core::engine::{Engine, Failure, Found, Group, Reason, Report, quote};
+use purgd_core::engine::{Choice, Engine, Failure, Found, Group, Reason, Report, quote};
 use purgd_core::store::{Action, Status};
 use serde_json::json;
 
@@ -18,7 +18,7 @@ use crate::screen::picture::{Pick, after_question, picking, turn};
 use crate::screen::{
     FEW, Line, Screen, Span, Style, bold, column, dim, green, label, plain, red, yellow,
 };
-use crate::steps;
+use crate::steps::{self, Steps};
 use crate::text::{count, cut, shorten, size};
 
 #[derive(Args)]
@@ -33,13 +33,14 @@ pub struct CleanArgs {
     review: Vec<String>,
 }
 
+/// One clean, from what was chosen to what moved.
 struct Cleaning<'v> {
     found: &'v Found<'v>,
     report: &'v Report<'v>,
+    choice: &'v Choice,
     /// Items that can go, with the space that each gives back.
     ready: Vec<(usize, u64)>,
     left: Vec<(usize, Reason)>,
-    is_all: bool,
     is_asked: bool,
 }
 
@@ -55,7 +56,39 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         texts.map(|text| report.find(text, &screen.home)).collect()
     };
     let choice = report.choose(&find(&args.items)?, &find(&args.review)?, !args.yes);
+    let plan = check(engine, screen, &mut steps, &found, &choice)?;
+    let mut cleaning = Cleaning {
+        found: &found,
+        report: &report,
+        choice: &choice,
+        ready: Vec::new(),
+        left: Vec::new(),
+        is_asked: !args.yes,
+    };
+    cleaning.sort(engine, screen, &mut steps, &plan)?;
+    if cleaning.ready.is_empty() {
+        return cleaning.nothing(screen);
+    }
+    let ready = cleaning.ready.iter();
+    let is_on = ready
+        .map(|(item, _)| choice.ticked.contains(item))
+        .collect();
+    let mut pick = Pick::new(is_on, cleaning.is_asked && screen.can_ask);
+    if cleaning.is_asked && !cleaning.ask(&mut pick, screen)? {
+        screen.print([dim("Nothing was moved.")]);
+        return Ok(true);
+    }
+    cleaning.carry_out(engine, screen, &pick)
+}
 
+/// Which programs use what was chosen, and what else speaks against it.
+fn check(
+    engine: &Engine,
+    screen: &mut Screen,
+    steps: &mut Steps,
+    found: &Found,
+    choice: &Choice,
+) -> Result<Plan, Failure> {
     let is_checked = AtomicBool::new(false);
     let checking = || match is_checked.load(Ordering::Relaxed) {
         true => vec![steps::Step::done("Checked what is in use", Vec::new())],
@@ -68,94 +101,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         Ok(plan)
     })?;
     end_if_stopped(engine)?;
-    let mut cleaning = Cleaning {
-        found: &found,
-        report: &report,
-        ready: Vec::new(),
-        left: Vec::new(),
-        is_all: choice.is_all,
-        is_asked: !args.yes,
-    };
-    let reasons = choice.items.iter().copied();
-    let mut reasons: Vec<_> = reasons
-        .map(|item| (item, cleaning.reason(&plan, item, screen)))
-        .collect();
-    let copies = reasons.iter_mut().filter(|(item, reason)| {
-        reason.is_ok() && report.items[*item].finding.may_be_copy_of.is_some()
-    });
-    let copies: Vec<_> = copies.collect();
-    let sizes = copies
-        .iter()
-        .map(|(item, _)| report.items[*item].finding.freed);
-    let bytes = (!copies.is_empty()).then(|| sizes.sum());
-    comparing(engine, screen, &mut steps, bytes, |progress| {
-        let mut before = 0;
-        for (item, reason) in copies {
-            let item = &report.items[*item];
-            if let Err(why) = found.compare(item, &|bytes| progress(before + bytes)) {
-                *reason = Err(why.into());
-            }
-            before += item.finding.freed;
-        }
-        Ok(())
-    })?;
-    end_if_stopped(engine)?;
-    for (item, reason) in reasons {
-        match reason {
-            Ok(bytes) => cleaning.ready.push((item, bytes)),
-            Err(reason) => cleaning.left.push((item, reason)),
-        }
-    }
-    if cleaning.ready.is_empty() {
-        return cleaning.nothing(screen);
-    }
-    let ready = cleaning.ready.iter();
-    let is_on = ready.map(|(item, _)| choice.ticked.contains(item));
-    let mut pick = Pick::new(is_on.collect(), !args.yes && screen.can_ask);
-    if !args.yes {
-        if choice.is_all {
-            let others = report.in_group(Group::Review).into_iter();
-            let others = others.filter(|item| !choice.confirmed.contains(item));
-            let others = others.map(|item| (item, cleaning.look_first(item, screen)));
-            cleaning.left.extend(others.collect::<Vec<_>>());
-        }
-        if screen.options.json || !screen.can_ask {
-            if !screen.options.json {
-                screen.print_all(cleaning.plan(&pick, None, screen, Vec::new()));
-            }
-            let next = "Add --yes to clean Safe items without asking.";
-            return Err(Failure::new("Nothing was moved.", next));
-        }
-        let picture = |pick: &Pick, screen: &Screen| cleaning.picture(pick, screen);
-        if screen.ask(&mut pick, &picture, &press) != Some(true) {
-            screen.print([dim("Nothing was moved.")]);
-            return Ok(true);
-        }
-    }
-    let picked = pick
-        .ticked(&cleaning.ready)
-        .map(|(item, _)| *item)
-        .collect();
-    let plan = found.plan(&picked, &choice.confirmed);
-    let moves = cleaning.moves(&plan, &pick, screen);
-    let has_list = screen.has_room_for_more();
-    let picture = |sign: Span, screen: &Screen| {
-        let note = ", each checked again first";
-        let progress = moves.progress(sign, "Moving to the Trash", note, screen);
-        match has_list {
-            true => cleaning.moving(&pick, &moves, screen, progress),
-            false => vec![progress],
-        }
-    };
-    let results = screen.during(&engine.stop, &picture, || {
-        engine.clean(&plan, &mut |action| {
-            if let Some(row) = cleaning.row(&action.path) {
-                moves.set(row, action);
-            }
-        })
-    })?;
-    let list = has_list.then_some((&pick, &moves));
-    cleaning.finish(&plan, &results, list, screen)
+    Ok(plan)
 }
 
 fn press(pick: &mut Pick, key: Key) -> Option<bool> {
@@ -168,6 +114,92 @@ fn press(pick: &mut Pick, key: Key) -> Option<bool> {
 }
 
 impl Cleaning<'_> {
+    /// Into what is ready and what is left. Copies are only ready once every byte was compared.
+    fn sort(
+        &mut self,
+        engine: &Engine,
+        screen: &mut Screen,
+        steps: &mut Steps,
+        plan: &Plan,
+    ) -> Result<(), Failure> {
+        let (found, report) = (self.found, self.report);
+        let items = self.choice.items.iter().copied();
+        let mut reasons: Vec<_> = items
+            .map(|item| (item, self.reason(plan, item, screen)))
+            .collect();
+        let copies = reasons.iter_mut().filter(|(item, reason)| {
+            reason.is_ok() && report.items[*item].finding.may_be_copy_of.is_some()
+        });
+        let copies: Vec<_> = copies.collect();
+        let sizes = copies
+            .iter()
+            .map(|(item, _)| report.items[*item].finding.freed);
+        let bytes = (!copies.is_empty()).then(|| sizes.sum());
+        comparing(engine, screen, steps, bytes, |progress| {
+            let mut before = 0;
+            for (item, reason) in copies {
+                let item = &report.items[*item];
+                if let Err(why) = found.compare(item, &|bytes| progress(before + bytes)) {
+                    *reason = Err(why.into());
+                }
+                before += item.finding.freed;
+            }
+            Ok(())
+        })?;
+        end_if_stopped(engine)?;
+        for (item, reason) in reasons {
+            match reason {
+                Ok(bytes) => self.ready.push((item, bytes)),
+                Err(reason) => self.left.push((item, reason)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns whether the answer was yes. Fails if nobody is there to answer.
+    fn ask(&mut self, pick: &mut Pick, screen: &mut Screen) -> Result<bool, Failure> {
+        if self.choice.is_all {
+            let others = self.report.in_group(Group::Review).into_iter();
+            let others = others.filter(|item| !self.choice.confirmed.contains(item));
+            let others = others.map(|item| (item, self.look_first(item, screen)));
+            self.left.extend(others.collect::<Vec<_>>());
+        }
+        if screen.options.json || !screen.can_ask {
+            if !screen.options.json {
+                screen.print_all(self.plan(pick, None, screen, Vec::new()));
+            }
+            let next = "Add --yes to clean Safe items without asking.";
+            return Err(Failure::new("Nothing was moved.", next));
+        }
+        let picture = |pick: &Pick, screen: &Screen| self.picture(pick, screen);
+        Ok(screen.ask(pick, &picture, &press) == Some(true))
+    }
+
+    fn carry_out(&self, engine: &Engine, screen: &mut Screen, pick: &Pick) -> Outcome {
+        let picked = pick.ticked(&self.ready).map(|(item, _)| *item).collect();
+        // Without the others, some of these can be impossible.
+        let plan = self.found.plan(&picked, &self.choice.confirmed);
+        let moves = self.moves(&plan, pick, screen);
+        let has_list = screen.has_room_for_more();
+        let picture = |sign: Span, screen: &Screen| {
+            let note = ", each checked again first";
+            let progress = moves.progress(sign, "Moving to the Trash", note, screen);
+            match has_list {
+                true => self.moving(pick, &moves, screen, progress),
+                false => vec![progress],
+            }
+        };
+        let results = screen.during(&engine.stop, &picture, || {
+            engine.clean(&plan, &mut |action| {
+                if let Some(row) = self.row(&action.path) {
+                    moves.set(row, action);
+                }
+            })
+        })?;
+        let list = has_list.then_some((pick, &moves));
+        self.finish(&plan, &results, list, screen)
+    }
+
     fn path(&self, item: usize, screen: &Screen) -> String {
         screen.tidy(&self.report.items[item].finding.path)
     }
@@ -218,7 +250,7 @@ impl Cleaning<'_> {
     fn head(&self, pick: &Pick, screen: &Screen, keys: &str) -> Vec<Line> {
         let hint = match pick.at {
             None => String::new(),
-            Some(_) if self.is_all && screen.is_wide() => {
+            Some(_) if self.choice.is_all && screen.is_wide() => {
                 let (on, all) = (pick.ticked(&self.ready).count(), self.ready.len());
                 format!("  {}, {on} of {all} ticked.{keys}", self.kinds())
             }
@@ -241,10 +273,37 @@ impl Cleaning<'_> {
             head = self.head(pick, screen, "");
             head.resize(height, Vec::new());
         }
+        let left_out = match pick.at.is_none() || screen.is_tall() {
+            true => self.left_out(screen),
+            false => Vec::new(),
+        };
         let states = moves.map(Moves::states);
+        let rows = self.rows(pick, states.as_deref(), &left_out, screen);
+        let (start, length) = (head.len() + 1, self.ready.len());
+        let list = start..start + rows.len();
+        let mut lines = [head, screen.lay_out(&[rows, left_out])].concat();
+        lines.extend(question);
+        let at = pick.at.unwrap_or(0);
+        match moves {
+            Some(moves) => {
+                screen.scroll(lines, list, length, &|room| moves.follow(room, at, length))
+            }
+            None if pick.at.is_some() => screen.scroll(lines, list, length, &picking(at, length)),
+            None => lines,
+        }
+    }
+
+    /// One for each of the `ready` ones, in the same column as what is `left_out`.
+    fn rows(
+        &self,
+        pick: &Pick,
+        states: Option<&[State]>,
+        left_out: &[Line],
+        screen: &Screen,
+    ) -> Vec<Line> {
         let (mut starts, mut notes) = (Vec::new(), Vec::new());
         for (i, (item, bytes)) in self.ready.iter().enumerate() {
-            let state = states.as_ref().map(|states| &states[i]);
+            let state = states.map(|states| &states[i]);
             let mark = match state {
                 Some(state) => state.sign(),
                 None if pick.is_on[i] => State::Waiting.sign(),
@@ -258,25 +317,16 @@ impl Cleaning<'_> {
             };
             let finding = self.report.items[*item].finding;
             let name = shade(plain(finding.exact_name())).tab(screen.name(18));
-            starts.push(vec![
-                here,
-                mark,
-                shade(bold(size(*bytes))).right(9),
-                plain("  "),
-                name,
-            ]);
+            let bytes = shade(bold(size(*bytes))).right(9);
+            starts.push(vec![here, mark, bytes, plain("  "), name]);
             notes.push(match state {
                 Some(State::Failed(why)) => Err(why.to_string()),
                 _ => Ok(screen.short(&finding.path)),
             });
         }
-        let left_out = match pick.at.is_none() || screen.is_tall() {
-            true => self.left_out(screen),
-            false => Vec::new(),
-        };
         // One line each, so that a row keeps its height whatever is in it.
         let used = match screen.is_wide() {
-            true => 16 + column(&[starts.clone(), left_out.clone()]),
+            true => 16 + column(&[starts.clone(), left_out.to_vec()]),
             false => 16,
         };
         let room = match screen.is_piped() {
@@ -290,19 +340,7 @@ impl Cleaning<'_> {
             };
             screen.beside(start, 16, note)
         });
-        let rows: Vec<_> = rows.collect();
-        let (start, length) = (head.len() + 1, self.ready.len());
-        let list = start..start + rows.len();
-        let mut lines = [head, screen.lay_out(&[rows, left_out])].concat();
-        lines.extend(question);
-        let at = pick.at.unwrap_or(0);
-        match moves {
-            Some(moves) => {
-                screen.scroll(lines, list, length, &|room| moves.follow(room, at, length))
-            }
-            None if pick.at.is_some() => screen.scroll(lines, list, length, &picking(at, length)),
-            None => lines,
-        }
+        rows.collect()
     }
 
     fn left_out(&self, screen: &Screen) -> Vec<Line> {
@@ -373,10 +411,10 @@ impl Cleaning<'_> {
     }
 
     fn nothing(&self, screen: &mut Screen) -> Outcome {
-        let is_tidy = self.is_all && self.left.is_empty();
+        let is_tidy = self.choice.is_all && self.left.is_empty();
         if screen.options.json {
             self.json(0, &[], &self.left, screen);
-            return Ok(self.is_all);
+            return Ok(self.choice.is_all);
         }
         if is_tidy && self.report.review.items > 0 {
             screen.print([bold("Nothing was moved.")]);
@@ -420,7 +458,7 @@ impl Cleaning<'_> {
             parts.push(vec![vec![dim(format!("{more} more were not moved."))]]);
         }
         screen.print_all(parts.join(&Vec::new()));
-        Ok(self.is_all)
+        Ok(self.choice.is_all)
     }
 
     fn json(&self, bytes: u64, moved: &[&Action], left: &[(usize, Reason)], screen: &mut Screen) {
@@ -462,7 +500,7 @@ impl Cleaning<'_> {
         let bytes = self.found.bytes(&moved);
         let failed = self.failed(plan, results, screen);
         // What a clean without names leaves out is normal.
-        let is_fine = failed.is_empty() && (self.is_all || self.left.is_empty());
+        let is_fine = failed.is_empty() && (self.choice.is_all || self.left.is_empty());
         // The question already said what isn't included.
         let mut left = match self.is_asked {
             true => Vec::new(),
@@ -530,12 +568,13 @@ mod tests {
         let report = found.report();
         let items = ["npm", "pip"].map(|name| report.find(name, &screen.home).unwrap());
         let [npm, pip] = items.map(|item| (item, report.items[item].finding.freed));
+        let choice = report.choose(&[], &[], true);
         let cleaning = Cleaning {
             found: &found,
             report: &report,
             ready: vec![(npm.0, npm.1 - 1_000_000), pip],
             left: Vec::new(),
-            is_all: true,
+            choice: &choice,
             is_asked: true,
         };
         let pick = Pick::new(vec![true; 2], true);
@@ -567,12 +606,13 @@ mod tests {
             let item = report.find(name, &screen.home).unwrap();
             (item, report.items[item].finding.freed)
         });
+        let choice = report.choose(&[], &[], true);
         let cleaning = Cleaning {
             found: &found,
             report: &report,
             ready: ready.into(),
             left: Vec::new(),
-            is_all: true,
+            choice: &choice,
             is_asked: true,
         };
         let mut pick = Pick::new(vec![true; 4], true);

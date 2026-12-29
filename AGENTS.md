@@ -56,9 +56,9 @@ The CLI and the app must never implement their own cleanup logic; both call core
 - Destructive buttons are red and always confirm with the exact size and path.
 - Back/forward and reload restore the exact view.
 - Short sentences. No "·" separators between pieces of text: use words, commas or layout.
-- Each terminal screen ends with one hint: a green bar with a short label (a question or a plain statement, with the exact number when there is one), then the command and one short sentence. For example "┃ Ready to free 5.6 GB?" then "┃ purgd clean   See the plan first. Nothing moves until you say yes."
+- A hint only stands where there is a real next step that people couldn't guess, at most one per screen, and it is one line: a green bar, a short label with the exact number when there is one, then the command. For example "┃ Ready to free 5.6 GB?  purgd clean". Everything else ends with its result.
 - A picture that changes, such as a question or progress, is replaced in one write and never wiped in between. Its lines keep their places, and the last state of every step is shown, however short it was. Nothing ever waits for a picture.
-- A yes keeps the list as a record, no taller than the window, with what happened to each item, then the result and the hint. A no or Ctrl+C at a question removes the picture and leaves one line at most, without a hint. A signal that ends purgd removes it too. A list is never printed again. Of what failed, at most three are shown with their reason, then "N more".
+- A yes keeps the list as a record, no taller than the window, with what happened to each item, then the result. A no or Ctrl+C at a question removes the picture and leaves one line at most, without a hint. A signal that ends purgd removes it too. A list is never printed again. Of what failed, at most three are shown with their reason, then "N more".
 - A result or an error starts at the very left with its sign, right below the command. What belongs to it is three cells in. Text that wraps lines up with its own first line.
 - Each sign has one meaning, with two spaces after it: ✓ done, ✕ failed, ! look here, ? a question, ● a verdict, · not started yet. [✓] and [ ] are ticked and not.
 

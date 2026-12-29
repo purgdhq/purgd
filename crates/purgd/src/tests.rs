@@ -580,6 +580,8 @@ fn rules() {
     }
 
     let demo = Demo::with_rules("[[entry]]\npaht = '~/x'\n");
+    let next = "Fix that line, or move the file away.  purgd rules check\n";
+    demo.refuses("clean -q", &[next]);
     for words in ["rules", "rules check", "clean", "clean --yes"] {
         demo.refuses(
             words,

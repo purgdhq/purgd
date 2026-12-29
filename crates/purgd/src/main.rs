@@ -189,9 +189,7 @@ fn fail(failure: &Failure, screen: &mut Screen) {
     }
     screen.print([red("✕  "), bold(&failure.error)]);
     if !failure.command.is_empty() {
-        // An error says what to do with --quiet too.
-        screen.options.quiet = false;
-        screen.advise(alarm(&failure.next), &failure.command);
+        screen.advise_fix(&failure.next, &failure.command);
     } else if !failure.next.is_empty() {
         screen.print([]);
         screen.print([alarm("┃ "), plain(&failure.next)]);

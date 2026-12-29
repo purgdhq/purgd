@@ -6,9 +6,7 @@ use serde_json::json;
 
 use crate::Outcome;
 use crate::scan::look;
-use crate::screen::{
-    Line, NAME, Screen, alarm, bold, count, dim, green, label, next, plain, red, size,
-};
+use crate::screen::{Line, NAME, Screen, bold, count, dim, green, label, next, plain, red, size};
 
 const ABOUT: &str = "\
 What rules can and can't do
@@ -127,7 +125,6 @@ pub fn mistake(screen: &mut Screen, error: &RulesError, title: &str) -> Outcome 
     }
     lines.push(vec![plain(" ".repeat(8)), dim(&error.message)]);
     screen.print_all(lines);
-    let title = alarm("Fix that line, or move the file away.");
-    screen.advise(title, "purgd rules check");
+    screen.advise_fix("Fix that line, or move the file away.", "purgd rules check");
     Ok(false)
 }

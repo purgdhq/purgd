@@ -329,9 +329,13 @@ impl Screen {
 
     /// The end of a screen where there is a real next step: a few words and one command.
     pub fn hint(&self, title: Span, command: &str) -> Vec<Line> {
-        if self.options.quiet {
-            return Vec::new();
+        match self.options.quiet {
+            true => Vec::new(),
+            false => self.next_step(title, command),
         }
+    }
+
+    fn next_step(&self, title: Span, command: &str) -> Vec<Line> {
         let bar = if self.is_fancy { "┃ " } else { "" };
         let bar = Span(title.0, bar.to_owned());
         let used = bar.width() + title.width() + 2 + width_of(command);
@@ -346,6 +350,11 @@ impl Screen {
 
     pub fn advise(&mut self, title: Span, command: &str) {
         self.print_all(self.hint(title, command));
+    }
+
+    /// The end of an error, which says what to do with --quiet too.
+    pub fn advise_fix(&mut self, title: &str, command: &str) {
+        self.print_all(self.next_step(alarm(title), command));
     }
 
     /// The end of a screen where nothing is left to do.

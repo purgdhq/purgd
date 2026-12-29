@@ -1,0 +1,146 @@
+//! What is in the Trash, and what can happen to it.
+
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+use serde::Serialize;
+
+use super::find::slug;
+use super::{Engine, Failure, Result, done};
+use crate::store::{Action, Status, What};
+use crate::trash::{Trash, TrashItem};
+use crate::walker::now;
+
+#[derive(Debug, Serialize)]
+pub struct Trashed {
+    pub id: String,
+    /// What it was, if purgd moved it.
+    pub name: Option<String>,
+    /// Where it was, or else its name in the Trash.
+    #[serde(serialize_with = "crate::lossy")]
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub moved: Option<i64>,
+    #[serde(skip)]
+    item: TrashItem,
+}
+
+impl Trashed {
+    /// In a list from another time.
+    pub fn is_same(&self, other: &Self) -> bool {
+        (&self.item.name, self.item.id) == (&other.item.name, other.item.id)
+    }
+}
+
+impl Engine {
+    /// What is in the Trash, newest day first, and the largest of each day first.
+    pub fn trash(&self) -> Result<Vec<Trashed>> {
+        let (store, _) = self.store_or_memory()?;
+        let mut cleaned = HashMap::new();
+        for action in store.actions()? {
+            // If it is in the Trash, one that only started was moved too.
+            if action.what == What::Clean && !matches!(action.result, Status::Failed(_)) {
+                let key = (Some(action.path), Some(store.local_time(action.time)?));
+                cleaned.insert(key, action.item);
+            }
+        }
+        let list = Trash::new(&self.home, &self.mounts)
+            .list()?
+            .into_iter()
+            .map(|item| {
+                let key = (item.original.clone(), item.deleted.clone());
+                // Before purgd logged what it was.
+                let name = cleaned
+                    .remove(&key)
+                    .map(|name| name.unwrap_or("Moved by purgd".into()));
+                Trashed {
+                    id: slug(name.as_deref().unwrap_or(&item.name.to_string_lossy())),
+                    name,
+                    path: item.original.clone().unwrap_or_else(|| (&item.name).into()),
+                    bytes: item.bytes,
+                    moved: item.deleted.as_ref().and_then(|time| store.unix_time(time)),
+                    item,
+                }
+            });
+        let mut list: Vec<_> = list.collect();
+        // The newest gets the plain name, so that means the last one cleaned.
+        // The path decides between equal ones.
+        list.sort_by_cached_key(|item| (Reverse(item.moved), item.path.clone()));
+        let mut ids = HashSet::new();
+        for item in &mut list {
+            let (name, mut number) = (item.id.clone(), 1);
+            while !ids.insert(item.id.clone()) {
+                number += 1;
+                item.id = format!("{name}-{number}");
+            }
+        }
+        let now = now();
+        let day = |time| (time - now) / (24 * 60 * 60);
+        // Equal ones keep the order from above.
+        list.sort_by_key(|item| Reverse((item.moved.map(day), item.bytes)));
+        Ok(list)
+    }
+
+    /// Moves these back to where they were.
+    pub fn restore(
+        &self,
+        items: &[&Trashed],
+        on_item: &mut dyn FnMut(&Action),
+    ) -> Result<Vec<Action>> {
+        self.each(What::Restore, items, on_item)
+    }
+
+    /// Deletes these for good. The caller must have shown exactly these to the user, who said yes.
+    pub fn delete(
+        &self,
+        items: &[&Trashed],
+        on_item: &mut dyn FnMut(&Action),
+    ) -> Result<Vec<Action>> {
+        self.each(What::Delete, items, on_item)
+    }
+
+    fn each(
+        &self,
+        what: What,
+        items: &[&Trashed],
+        on_item: &mut dyn FnMut(&Action),
+    ) -> Result<Vec<Action>> {
+        let (mut store, mut is_real) = match what {
+            What::Delete => self.store_or_memory()?,
+            _ => (self.store()?, true),
+        };
+        let trash = Trash::new(&self.home, &self.mounts);
+        let mut all = Vec::new();
+        for item in items {
+            if self.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let result = match what {
+                What::Delete => trash.delete(&store, &item.item),
+                _ => trash.restore(&store, &item.item),
+            };
+            let result = result.map_err(Failure::from);
+            all.push(done(what, &item.path, item.bytes, &result));
+            on_item(&all[all.len() - 1]);
+            if is_real {
+                continue;
+            }
+            // There may be room for the log now.
+            let real = self.store();
+            match real.and_then(|real| real.log_all(&store).map(|()| real)) {
+                Ok(real) => {
+                    (store, is_real) = (real, true);
+                    all.iter_mut().for_each(|action| action.unlogged = None);
+                }
+                Err(error) => {
+                    let last = all.last_mut();
+                    last.into_iter()
+                        .for_each(|last| last.unlogged = Some(error.to_string()));
+                }
+            }
+        }
+        Ok(all)
+    }
+}

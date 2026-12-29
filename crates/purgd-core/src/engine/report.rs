@@ -1,0 +1,298 @@
+//! What a scan found, in words and sums.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use super::find::{find, slug};
+use super::scan::scanned_bytes;
+use super::{Engine, Failure, Found, Reason, Result};
+use crate::assess::{About, Finding, Source};
+use crate::catalog::{BUILT_IN, Entry, Size, Verdict};
+use crate::clean;
+use crate::hidden::Hidden;
+use crate::platform::id_of;
+use crate::store::Store;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Group {
+    Safe,
+    Review,
+    Kept,
+    /// Outside the home, where purgd can't clean.
+    System,
+}
+
+#[derive(Serialize)]
+pub struct Item<'f> {
+    pub id: String,
+    pub group: Group,
+    /// The user looked at it, and it is still the same.
+    pub reviewed: bool,
+    #[serde(flatten)]
+    pub finding: &'f Finding<'f>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct Sum {
+    pub bytes: u64,
+    pub items: usize,
+}
+
+#[derive(Serialize)]
+pub struct Report<'f> {
+    pub scanned_bytes: u64,
+    pub seconds: f64,
+    pub safe: Sum,
+    pub review: Sum,
+    pub trash_bytes: u64,
+    /// Everything else in the home.
+    pub kept_bytes: u64,
+    pub unchecked: &'f BTreeSet<String>,
+    pub unreadable: usize,
+    pub hidden: &'f Hidden,
+    /// Downloads that may have a copy, but purgd couldn't look.
+    pub not_compared: &'f BTreeSet<String>,
+    #[serde(skip)]
+    downloads_in_use: &'f BTreeMap<PathBuf, BTreeSet<String>>,
+    pub items: Vec<Item<'f>>,
+}
+
+#[derive(Serialize)]
+pub struct Details<'f> {
+    #[serde(flatten)]
+    pub item: &'f Item<'f>,
+    /// Why it can't be cleaned right now.
+    pub in_use: Option<String>,
+    pub shared_with: Vec<String>,
+    /// Every byte was compared.
+    pub exact_copy_of: Option<String>,
+    /// What is directly inside, largest first. Not for what has to stay.
+    pub inside: Vec<Inside>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Inside {
+    pub name: String,
+    pub bytes: u64,
+    pub changed: i64,
+}
+
+#[derive(Serialize)]
+pub struct Rule {
+    /// `protect`, `clean`, `ask` or `keep`.
+    pub what: &'static str,
+    pub path: String,
+    pub older_than_days: Option<u32>,
+    pub larger_than: Option<Size>,
+    #[serde(flatten)]
+    pub sum: Sum,
+}
+
+impl Engine {
+    fn item<'f>(&self, finding: &'f Finding, store: Option<&Store>) -> Item<'f> {
+        let (entry, path) = (&finding.entry, &finding.path);
+        let same_name = |other: &&Entry| other.name == entry.name;
+        // Alone, the name of these could mean another place next time.
+        let is_vague = finding.source != Source::BuiltIn
+            || !entry.path.is_exact()
+            || BUILT_IN.entry.iter().filter(same_name).count() > 1;
+        let inside = path.strip_prefix(&self.home.path).ok();
+        Item {
+            id: match slug(&entry.name) {
+                name if is_vague => format!("{name}:{}", inside.unwrap_or(path).display()),
+                name => name,
+            },
+            group: match finding.verdict {
+                Verdict::Keep | Verdict::Protected => Group::Kept,
+                _ if inside.is_none() || entry.tool_command.is_some() => Group::System,
+                Verdict::Review => Group::Review,
+                Verdict::Safe | Verdict::SafeIf => Group::Safe,
+            },
+            reviewed: store.is_some_and(|store| store.is_reviewed(finding).unwrap_or(false)),
+            finding,
+        }
+    }
+}
+
+impl Found<'_> {
+    pub fn report(&self) -> Report<'_> {
+        let store = self.engine.store().ok();
+        let findings = self.assessment.findings.iter();
+        let items = findings.map(|finding| self.engine.item(finding, store.as_ref()));
+        let items: Vec<_> = items.collect();
+        let sum = |group| {
+            let places = items.iter().enumerate();
+            let places = places.filter(|(_, item)| item.group == group && item.finding.freed > 0);
+            self.sum(places.map(|(i, _)| i).collect())
+        };
+        let (safe, review) = (sum(Group::Safe), sum(Group::Review));
+        let size = |path: &Path| {
+            let id = id_of(&fs::metadata(path).ok()?);
+            let mut folders = self.scan.folders.iter();
+            Some(folders.find(|folder| folder.id == id)?.totals.disk)
+        };
+        let home = size(&self.engine.home.path).unwrap_or(0);
+        let trash = size(&self.engine.home.data().join("Trash")).unwrap_or(0);
+        Report {
+            scanned_bytes: scanned_bytes(&self.scan),
+            seconds: self.seconds,
+            safe,
+            review,
+            trash_bytes: trash,
+            kept_bytes: home.saturating_sub(safe.bytes + review.bytes + trash),
+            unchecked: &self.open.unchecked,
+            unreadable: self.scan.unreadable.len() + self.scan.unreadable_sensitive,
+            hidden: &self.hidden,
+            not_compared: &self.not_compared,
+            downloads_in_use: &self.downloads_in_use,
+            items,
+        }
+    }
+
+    fn sum(&self, places: Vec<usize>) -> Sum {
+        Sum {
+            items: places.len(),
+            bytes: self.assessment.freed(places),
+        }
+    }
+
+    /// How many items were found that don't simply have to stay.
+    pub fn explained(&self) -> usize {
+        let findings = self.assessment.findings.iter();
+        let findings = findings.filter(|finding| {
+            finding.freed > 0 && !matches!(finding.verdict, Verdict::Keep | Verdict::Protected)
+        });
+        findings.count()
+    }
+
+    /// Keeps the totals, to compare with later.
+    pub fn save(&self, report: &Report) -> Result<()> {
+        let (_, used) = self.engine.used();
+        let (safe, review) = (report.safe.bytes, report.review.bytes);
+        let store = self.engine.store()?;
+        Ok(store.add_scan(used, safe, review, report.kept_bytes)?)
+    }
+
+    /// Fails if it seemed to be a copy and isn't. `progress` is the one of [`compare`](Self::compare).
+    pub fn explain<'f>(&'f self, item: &'f Item, progress: &dyn Fn(u64)) -> Result<Details<'f>> {
+        self.compare(item, progress)?;
+        let (findings, finding) = (&self.assessment.findings, item.finding);
+        let place = findings.iter().position(|other| other.path == finding.path);
+        let others = place.map_or(Vec::new(), |place| self.assessment.shared_with(place));
+        let others = others.into_iter().map(|other| match other {
+            Some(other) => findings[other].path.display().to_string(),
+            None => "other folders".to_owned(),
+        });
+        let can_go = matches!(item.group, Group::Safe | Group::Review);
+        let copy_of = finding.may_be_copy_of.as_ref();
+        Ok(Details {
+            item,
+            exact_copy_of: copy_of.map(|path| path.display().to_string()),
+            in_use: clean::check_unused(&finding.path, &self.open)
+                .err()
+                .filter(|_| can_go)
+                .map(|reason| reason.to_string()),
+            shared_with: others.collect(),
+            inside: if can_go {
+                self.inside(finding)
+            } else {
+                Vec::new()
+            },
+        })
+    }
+
+    fn inside(&self, finding: &Finding) -> Vec<Inside> {
+        let Some(About::Folder(folder)) = finding.about else {
+            return Vec::new();
+        };
+        let folders = self.scan.folders.iter();
+        let folders = folders.filter(|inner| inner.parent == Some(folder));
+        let folders: HashMap<_, _> = folders.map(|inner| (&*inner.name, inner.totals)).collect();
+        let entries = fs::read_dir(&finding.path).into_iter().flatten().flatten();
+        let inside = entries.filter_map(|entry| {
+            let (meta, name) = (entry.metadata().ok()?, entry.file_name());
+            let totals = folders.get(&*name);
+            Some(Inside {
+                bytes: totals.map_or(meta.blocks() * 512, |totals| totals.disk),
+                changed: totals.map_or(meta.mtime(), |totals| totals.newest),
+                name: name.to_string_lossy().into_owned(),
+            })
+        });
+        let mut inside: Vec<_> = inside.collect();
+        inside.sort_by_cached_key(|inner| (Reverse(inner.bytes), inner.name.clone()));
+        inside
+    }
+
+    pub fn rules(&self) -> Vec<Rule> {
+        let findings = &self.assessment.findings;
+        let rules = self.engine.catalog.rules().iter().map(|rule| {
+            let places = findings.iter().enumerate();
+            let places = places.filter(|(_, finding)| {
+                finding.source == Source::UserRule && finding.entry == rule.at(&finding.path)
+            });
+            Rule {
+                what: match rule.verdict() {
+                    Verdict::Protected => "protect",
+                    Verdict::Safe | Verdict::SafeIf => "clean",
+                    Verdict::Review => "ask",
+                    Verdict::Keep => "keep",
+                },
+                path: rule.path.to_string(),
+                older_than_days: rule.older_than_days,
+                larger_than: rule.larger_than,
+                sum: self.sum(places.map(|(i, _)| i).collect()),
+            }
+        });
+        rules.collect()
+    }
+}
+
+impl Report<'_> {
+    pub fn find(&self, text: &str, home: &Path) -> Result<usize> {
+        let items = self.items.iter();
+        let items = items.map(|item| (&*item.id, &*item.finding.path));
+        if let Some(item) = find(text, home, &items.collect::<Vec<_>>())? {
+            return Ok(item);
+        }
+        let in_use: Vec<_> = self.downloads_in_use.iter().collect();
+        let paths: Vec<_> = in_use.iter().map(|(path, _)| ("", &***path)).collect();
+        if let Some(i) = find(text, home, &paths)? {
+            let programs: Vec<_> = in_use[i].1.iter().cloned().collect();
+            if programs.is_empty() {
+                let error = format!("{text} is mounted as a disk, so purgd didn't look at it.");
+                return Err(Failure::new(error, "Unmount it, then run again."));
+            }
+            let names = programs.join(", ");
+            let error = format!("{text} is in use by {names}, so purgd didn't look at it.");
+            let next = Failure::from(Reason::InUse(programs)).next;
+            return Err(Failure::new(error, next));
+        }
+        Err(Failure::with_command(
+            format!("purgd knows nothing about {text}, so it never offers it for cleaning."),
+            "See what it knows.",
+            "purgd scan --all",
+        ))
+    }
+
+    /// The shortest text that finds an item.
+    pub fn short(&self, item: usize, home: &Path) -> String {
+        let Item { id, finding, .. } = &self.items[item];
+        let project = finding.path.parent().and_then(Path::file_name);
+        let project = project.unwrap_or_default().to_string_lossy();
+        let word = id.split(['-', ':']).next().unwrap_or_default();
+        let mut texts = [word, &project];
+        // Such as one of many build outputs.
+        if id.contains(':') {
+            texts.reverse();
+        }
+        let mut texts = texts.into_iter();
+        let short = texts.find(|text| self.find(text, home).is_ok_and(|found| found == item));
+        short.unwrap_or(id).to_owned()
+    }
+}

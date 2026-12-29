@@ -64,6 +64,7 @@ pub enum TrashError {
     NoParent,
     NoOrigin,
     Changed,
+    ChangedSinceScan,
     Gone,
     Denied,
     OldKernel,
@@ -99,7 +100,7 @@ impl<'a> Trash<'a> {
                 return Err(TrashError::Symlink);
             }
             if id_of(&stat) != id {
-                return Err(TrashError::Changed);
+                return Err(TrashError::ChangedSinceScan);
             }
             action.bytes = if is_folder(&stat) {
                 let scan = self.measure(path.to_owned());
@@ -477,6 +478,7 @@ impl From<&TrashError> for Failure {
                 "Move it out yourself.",
             ),
             TrashError::Changed => ("It's something else now.", "List the Trash again."),
+            TrashError::ChangedSinceScan => ("It's something else now.", "Scan again."),
             TrashError::Gone => ("It no longer exists.", ""),
             TrashError::Denied => (
                 "You may not change it.",

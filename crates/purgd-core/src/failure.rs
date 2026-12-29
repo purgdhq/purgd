@@ -26,7 +26,7 @@ pub(crate) const BAD_RULES: &str =
 
 /// The log has both sentences in one text. These are all that can come second there, also from
 /// purgd 0.1. A new one has to be added; `Store::log` checks that in debug builds.
-const LOGGED_NEXT: [&str; 9] = [
+const LOGGED_NEXT: [&str; 10] = [
     "Close it, then run again.",
     "Close them, then run again.",
     "Check that it exists and that you are allowed to read it.",
@@ -34,6 +34,7 @@ const LOGGED_NEXT: [&str; 9] = [
     "Create that first.",
     "Move it out yourself.",
     "List the Trash again.",
+    "Scan again.",
     "Check who owns it and its folder.",
     "Check its permissions.",
 ];
@@ -137,6 +138,7 @@ mod tests {
             TrashError::NoParent,
             TrashError::NoOrigin,
             TrashError::Changed,
+            TrashError::ChangedSinceScan,
             TrashError::Gone,
             TrashError::Denied,
             TrashError::OldKernel,

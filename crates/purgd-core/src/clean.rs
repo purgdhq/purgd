@@ -2,6 +2,7 @@
 
 mod fiemap;
 
+use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
@@ -21,7 +22,8 @@ use crate::trash::{Trash, TrashError};
 
 #[derive(Debug)]
 pub struct Plan {
-    /// Inner ones before those around them.
+    /// In the order of a list with Safe before Review and the largest first, but inner ones
+    /// always before those around them.
     pub items: Vec<PlanItem>,
     /// For certain, once everything ready was cleaned and then deleted from the Trash.
     pub bytes: u64,
@@ -47,6 +49,9 @@ pub enum Step {
     Run(String),
     Refused(Reason),
 }
+
+/// In the list: whether it is Review, its size, and its finding.
+type Place = (bool, Reverse<u64>, usize);
 
 /// `confirmed` are those that the user opened and agreed to, which Review needs.
 pub fn plan(
@@ -80,9 +85,12 @@ pub fn plan(
             stays[outer] = Some(&finding.path);
         }
         if is_selected {
-            items.push(plan_item(finding, step));
+            items.push((i, plan_item(finding, step)));
         }
     }
+    let order = order(findings, selection);
+    items.sort_by_key(|(i, _)| order[*i]);
+    let mut items: Vec<_> = items.into_iter().map(|(_, item)| item).collect();
     let is_ready = |item: &&mut PlanItem| item.step == Step::Ready;
     let paths = items
         .iter_mut()
@@ -98,6 +106,29 @@ pub fn plan(
         bytes: assessment.freed(ready).saturating_sub(all),
         may_free_more: all > 0,
     }
+}
+
+/// Goes down the list in as few rounds as possible: only an inner one that is listed below the
+/// one around it needs a round before that.
+fn order(findings: &[Finding], selection: &HashSet<usize>) -> Vec<(Reverse<usize>, Place)> {
+    let place = |(i, finding): (usize, &Finding)| {
+        (
+            finding.verdict == Verdict::Review,
+            Reverse(finding.freed),
+            i,
+        )
+    };
+    let places: Vec<Place> = findings.iter().enumerate().map(place).collect();
+    // How many rounds come after the one of each.
+    let mut rounds = vec![0; findings.len()];
+    // Those around others come first in the findings. If one isn't selected, then the ones
+    // around it can't move.
+    for i in (0..findings.len()).filter(|i| selection.contains(i)) {
+        if let Some(outer) = findings[i].outer.filter(|outer| selection.contains(outer)) {
+            rounds[i] = rounds[outer] + usize::from(places[i] > places[outer]);
+        }
+    }
+    rounds.into_iter().map(Reverse).zip(places).collect()
 }
 
 pub(crate) fn plan_item(finding: &Finding, step: Step) -> PlanItem {

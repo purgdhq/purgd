@@ -793,7 +793,111 @@ fn a_long_list_scrolls_along_and_says_what_is_not_shown() {
             assert!(more.is_none_or(|more| text.contains(&more)), "{text}");
         }
         assert!(!text.contains("↑↓"), "{text}");
+        // It moves in the order of the list, from 29 to 10, so the list only goes down.
+        let pictures = session.terminal.pictures.iter();
+        let pictures = pictures.filter(|picture| picture.contains("Moving to the Trash"));
+        let mut tops: Vec<_> = pictures.filter_map(|picture| top(picture)).collect();
+        tops.dedup();
+        assert!(
+            tops.len() > 3 && tops.is_sorted_by(|a, b| a > b),
+            "{tops:?}"
+        );
     }
+}
+
+/// The first `Item` in a picture.
+fn top(picture: &str) -> Option<u32> {
+    let (_, name) = picture.split_once("Item ")?;
+    name[..2].parse().ok()
+}
+
+/// Two large files that take long to compare, right before the first one moves.
+fn slow_demo() -> Demo {
+    let demo = Demo::new();
+    let now = SystemTime::now();
+    let fixture = demo.fixture;
+    let fixture = fixture.file("me/Documents/v.mp4", 2_000_000, now);
+    let fixture = fixture.file("me/Downloads/v.mp4", 2_000_000, now);
+    let demo = Demo { fixture, ..demo };
+    for folder in ["Documents", "Downloads"] {
+        let path = demo.path(folder).join("v.mp4");
+        let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_len(400_000_000).unwrap();
+        file.set_modified(now).unwrap();
+    }
+    demo
+}
+
+#[test]
+fn ctrl_c_before_the_first_one_moved_changes_nothing() {
+    let demo = slow_demo();
+    let words = "clean --review ~/Downloads/v.mp4";
+    let mut session = Session::purgd(&demo, words, 100, 40);
+    session.wait_for("to the Trash?");
+    session.press("\r");
+    session.wait_for("0 of 1");
+    session.press(CTRL_C);
+    let (status, left) = session.end();
+    assert_eq!(status.code(), Some(130));
+    let text = left.join("\n");
+    let row = left.iter().find(|line| line.contains("v.mp4")).unwrap();
+    assert!(!row.contains('✕') && text.contains("    [✓]"), "{text}");
+    let end = [
+        "Nothing was moved.",
+        "!  Stopped. The rest stays where it was.",
+    ];
+    assert_eq!(left[left.len() - 2..], end, "{text}");
+    assert!(demo.path("Downloads/v.mp4").exists());
+}
+
+#[test]
+fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
+    let check = |columns: u16, rows: u16| {
+        let demo = long_demo();
+        let mut session = Session::purgd(&demo, "clean", 100, 50);
+        session.wait_for("to the Trash?");
+        session.press("\r");
+        session.wait_for("1 of 24");
+        let before = shown(&session.terminal).len();
+        session.resize(columns, rows);
+        let first = session.terminal.pictures.len();
+        assert!(session.finish().success());
+        // What was above the smaller window is out of reach, for every program.
+        let out_of_reach = before - (usize::from(rows) - 1);
+        let split = |lines: Vec<String>| {
+            let plan = lines.iter().rposition(|line| line.starts_with("   Plan"));
+            let below = lines[plan.unwrap()..].to_vec();
+            (plan.unwrap(), below)
+        };
+        let fits = |lines: &[String]| {
+            let mut widths = lines.iter().map(|line| line.chars().count());
+            lines.len() < rows.into() && widths.all(|width| width <= columns.into())
+        };
+        let during = &session.terminal.pictures[first..];
+        assert!(
+            during
+                .iter()
+                .any(|text| text.contains("Moving to the Trash"))
+        );
+
+        let left = shown(&session.terminal);
+        let text = left.join("\n");
+        let (above, list) = split(left);
+        assert!(
+            fits(&list) && above <= out_of_reach + 1,
+            "{above} of {before}: {text}"
+        );
+        assert!(
+            list.last().unwrap().ends_with("items, to the Trash"),
+            "{text}"
+        );
+        assert!(list.join("\n").contains("more not shown"), "{text}");
+    };
+    thread::scope(|scope| {
+        for (columns, rows) in [(60, 30), (45, 24), (80, 12)] {
+            scope.spawn(move || check(columns, rows));
+        }
+    });
 }
 
 #[test]

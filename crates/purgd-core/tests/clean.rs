@@ -217,11 +217,69 @@ fn an_inner_finding_is_not_taken_along() {
     assert!(!setup.path("me/.npm/_npx").exists());
 }
 
+/// Like the list, so that people see it go down.
+#[test]
+fn the_largest_moves_first_but_never_before_what_is_inside() {
+    // Three deep, each larger than what is inside, and one that is smaller than what is inside.
+    let sizes = [
+        ("a", 6),
+        ("a/b", 4),
+        ("a/b/c", 2),
+        ("d", 5),
+        ("e", 1),
+        ("e/f", 3),
+        ("asks", 7),
+    ];
+    let files = sizes.map(|(path, count)| {
+        let files = (0..count).map(|i| format!("me/{path}/file-{i} "));
+        files.collect::<String>()
+    });
+    let rules = sizes.map(|(path, _)| {
+        let verdict = if path == "asks" { "review" } else { "safe" };
+        format!("[[entry]]\nname = 'x'\npath = '~/{path}'\nverdict = '{verdict}'\n")
+    });
+    let new = || Setup::new(&files.concat(), &rules.concat());
+    let names = |setup: &Setup, plan: &Plan| {
+        assert!(plan.items.iter().all(|item| item.step == Step::Ready));
+        let home = setup.path("me");
+        let paths = plan.items.iter().map(|item| &item.path);
+        let names = paths.map(|path| path.strip_prefix(&home).unwrap().to_str().unwrap());
+        names.collect::<Vec<_>>().join(" ")
+    };
+    let all = "me/a me/a/b me/a/b/c me/d me/e me/e/f !me/asks";
+    let setup = new();
+    let plan = setup.plan(all);
+    assert_eq!(names(&setup, &plan), "a/b/c a/b a d e/f e asks");
+    assert!(setup.apply(&plan).iter().all(Result::is_ok));
+
+    // What stays inside keeps all of those around it, and nothing else. Only the inner one
+    // notices that it is another folder now.
+    let setup = new();
+    let plan = setup.plan(all);
+    fs::rename(setup.path("me/a/b/c"), setup.path("me/away")).unwrap();
+    fs::create_dir(setup.path("me/a/b/c")).unwrap();
+    fs::write(setup.path("me/a/b/c/new"), "mine").unwrap();
+    let results = setup.apply(&plan);
+    let stayed = plan.items.iter().zip(&results);
+    let stayed = stayed.filter(|(_, result)| result.is_err());
+    let stayed: Vec<_> = stayed.map(|(item, _)| item.path.clone()).collect();
+    assert_eq!(
+        stayed,
+        ["me/a/b/c", "me/a/b", "me/a"].map(|path| setup.path(path))
+    );
+    for path in ["a/b/c/new", "a/b/file-0", "a/file-0"] {
+        assert!(setup.path("me").join(path).exists(), "{path}");
+    }
+    for path in ["d", "e", "asks"] {
+        assert!(!setup.path("me").join(path).exists(), "{path}");
+    }
+}
+
 #[test]
 fn everything_is_checked_again_before_it_moves() {
     type Change = fn(&Setup, &Path);
     let changes: [(&str, Change); 7] = [
-        ("It's something else now", |setup, path| {
+        ("It's something else now. Scan again.", |setup, path| {
             fs::rename(path, setup.path("me/away")).unwrap();
             fs::create_dir(path).unwrap();
         }),
@@ -254,7 +312,7 @@ fn everything_is_checked_again_before_it_moves() {
         let trash = Trash::new(&setup.home, &[]);
         let results = apply(&plan, &setup.catalog, &trash, &store, &RUN, &mut |_, _| {});
         let error = results[0].as_ref().unwrap_err();
-        assert!(error.error.starts_with(reason), "{error}");
+        assert!(error.to_string().starts_with(reason), "{error}");
         assert!(trash.list().unwrap().is_empty());
         if path.join("a").exists() {
             set_mode(&path.join("a"), 0o700);

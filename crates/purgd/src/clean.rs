@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
@@ -88,6 +89,11 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
     }
     let mut seen = HashSet::new();
     chosen.retain(|item| seen.insert(*item));
+    // They also move in this order.
+    chosen.sort_by_key(|i| {
+        let item = &report.items[*i];
+        (item.group != Group::Safe, Reverse(item.finding.freed), *i)
+    });
 
     let is_checked = AtomicBool::new(false);
     let checking = || match is_checked.load(Ordering::Relaxed) {

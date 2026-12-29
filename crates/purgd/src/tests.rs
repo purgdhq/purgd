@@ -394,6 +394,16 @@ fn two_items_from_one_path_have_their_own_names() {
     assert!(demo.plain("trash restore pip-cache").is_done && path.join("new").exists());
 }
 
+/// The order in which they move, however they were named.
+#[test]
+fn named_items_are_listed_with_the_largest_first() {
+    let demo = Demo::new();
+    let shown = demo.plain("clean yarn pip npm --review old-app");
+    let names = ["npm cache", "pip cache", "Yarn cache", "Rust build output"];
+    let places = names.map(|name| shown.text.find(name).unwrap());
+    assert!(places.is_sorted(), "{}", shown.text);
+}
+
 #[test]
 fn a_whole_clean() {
     let demo = Demo::new();

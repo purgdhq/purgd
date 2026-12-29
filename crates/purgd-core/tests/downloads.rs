@@ -422,7 +422,7 @@ fn it_moves_only_after_a_look_and_comes_back() {
     fs::rename(&path, home(&fixture).join("moved")).unwrap();
     fs::write(&path, "new").unwrap();
     let actions = engine.clean(&plan, &mut |_| {}).unwrap();
-    let why = Failure::new("It's something else now.", "List the Trash again.");
+    let why = Failure::new("It's something else now.", "Scan again.");
     assert_eq!(actions[0].result.to_string(), why.to_string());
     assert_eq!(fs::read_to_string(&path).unwrap(), "new");
 }

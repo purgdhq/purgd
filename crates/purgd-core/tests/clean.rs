@@ -15,7 +15,7 @@ use purgd_core::catalog::Catalog;
 use purgd_core::clean::{Plan, Step, apply, plan};
 use purgd_core::engine::{Failure, Reason};
 use purgd_core::platform::{Family, Home, OpenFiles};
-use purgd_core::store::{Action, Store};
+use purgd_core::store::{Action, Status, Store};
 use purgd_core::trash::Trash;
 use purgd_core::walker::{Folder, Scan, Totals};
 use purgd_fixtures::Fixture;
@@ -77,19 +77,22 @@ impl Setup {
         let store = Store::open(&self.path("log/purgd.db")).unwrap();
         let mut seen = Vec::new();
         let trash = Trash::new(&self.home, &[]);
-        let results = apply(
-            plan,
-            &self.catalog,
-            &trash,
-            &store,
-            &RUN,
-            &mut |item, result| {
-                assert_eq!(item.path.exists(), result.is_err());
-                seen.push(item.path.clone());
-            },
-        );
-        assert_eq!(seen.len(), results.len());
-        results
+        let mut on_item = |action: &Action| {
+            let is_failed = matches!(action.result, Status::Failed(_));
+            assert_eq!(action.path.exists(), is_failed);
+            seen.push(action.path.clone());
+        };
+        let actions = apply(plan, &self.catalog, &trash, &store, &RUN, &mut on_item);
+        let paths: Vec<_> = actions.iter().map(|action| action.path.clone()).collect();
+        assert_eq!(seen, paths);
+        actions.into_iter().map(result).collect()
+    }
+}
+
+fn result(action: Action) -> Result<Action, Failure> {
+    match action.result {
+        Status::Failed(why) => Err(why),
+        _ => Ok(action),
     }
 }
 
@@ -374,8 +377,17 @@ fn everything_is_checked_again_before_it_moves() {
         change(&setup, &path);
         let store = Store::open(&setup.path("log/purgd.db")).unwrap();
         let trash = Trash::new(&setup.home, &[]);
-        let results = apply(&plan, &setup.catalog, &trash, &store, &RUN, &mut |_, _| {});
-        let error = results[0].as_ref().unwrap_err();
+        let mut actions = apply(&plan, &setup.catalog, &trash, &store, &RUN, &mut |_| {});
+        let logged = store.actions().unwrap().remove(0);
+        let of = |action: &Action| {
+            (
+                action.path.clone(),
+                action.item.clone(),
+                action.result.clone(),
+            )
+        };
+        assert_eq!(of(&logged), of(&actions[0]));
+        let error = result(actions.remove(0)).unwrap_err();
         assert!(error.to_string().starts_with(reason), "{error}");
         assert!(trash.list().unwrap().is_empty());
         if path.join("a").exists() {

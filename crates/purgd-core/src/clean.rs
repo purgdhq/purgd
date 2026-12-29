@@ -234,35 +234,25 @@ fn must_stay(entry: &Entry) -> Reason {
     Failure::new(format!("It has to stay: {}.", entry.name), "").into()
 }
 
-/// An item that fails a check stays where it is. Once `stop` is set, so does the rest.
+/// An item that fails a check stays where it is. Once `stop` is set, so does the rest. Returns what
+/// was tried.
 pub fn apply(
     plan: &Plan,
     catalog: &Catalog,
     trash: &Trash,
     store: &Store,
     stop: &AtomicBool,
-    on_item: &mut dyn FnMut(&PlanItem, &Result<Action, Failure>),
-) -> Vec<Result<Action, Failure>> {
+    on_item: &mut dyn FnMut(&Action),
+) -> Vec<Action> {
     let mut stayed: Vec<&Path> = Vec::new();
-    let ready = plan.items.iter().filter(|item| item.step == Step::Ready);
-    let ready = ready.take_while(|_| !stop.load(Ordering::Relaxed));
-    let results = ready.map_while(|item| {
-        let refuse = |reason: Reason| {
-            let why = Failure::from(reason);
-            // It stays either way, so it doesn't matter if this can't be logged.
-            let mut action = Action::new(
-                What::Clean,
-                &item.path,
-                item.bytes,
-                Status::Failed(why.clone()),
-            );
-            action.item = Some(item.entry.name.clone());
-            let _ = store.log(None, &action);
-            why
-        };
+    let mut all = Vec::new();
+    for item in plan.items.iter().filter(|item| item.step == Step::Ready) {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         // Otherwise it would move along with the one around it.
         let inner = stayed.iter().find(|inner| inner.starts_with(&item.path));
-        let result = match inner {
+        let checked = match inner {
             Some(inner) => {
                 let error = format!("{} is inside and has to stay.", inner.display());
                 Err(Failure::new(error, "").into())
@@ -271,22 +261,34 @@ pub fn apply(
         };
         // Comparing takes long, so it stops halfway.
         if item.copy_of.is_some() && stop.load(Ordering::Relaxed) {
-            return None;
+            break;
         }
-        let result = result.map_err(refuse).and_then(|()| {
-            let moved = trash.trash(store, &item.path, item.id, &item.name);
-            moved.map_err(Failure::from)
-        });
-        if result.is_err() {
-            stayed.push(&item.path);
-        } else {
+        let action = match checked {
+            Ok(()) => trash
+                .trash(store, &item.path, item.id, &item.name)
+                .unwrap_or_else(|error| failed(item, error.into())),
+            Err(reason) => {
+                let action = failed(item, reason.into());
+                // It stays either way, so it doesn't matter if this can't be logged.
+                let _ = store.log(None, &action);
+                action
+            }
+        };
+        match action.result {
+            Status::Failed(_) => stayed.push(&item.path),
             // One that stays behind only matters if the same comes back unchanged.
-            let _ = store.remove_reviewed(&item.path);
+            _ => drop(store.remove_reviewed(&item.path)),
         }
-        on_item(item, &result);
-        Some(result)
-    });
-    results.collect()
+        on_item(&action);
+        all.push(action);
+    }
+    all
+}
+
+fn failed(item: &PlanItem, why: Failure) -> Action {
+    let mut action = Action::new(What::Clean, &item.path, item.bytes, Status::Failed(why));
+    action.item = Some(item.entry.name.clone());
+    action
 }
 
 /// The Trash itself refuses symlinks, other drives, and anything else that is at this path now.

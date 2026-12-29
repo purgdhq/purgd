@@ -8,9 +8,9 @@ use std::sync::atomic::Ordering;
 use serde::Serialize;
 
 use super::find::slug;
-use super::{Engine, Failure, Result, done};
+use super::{Engine, Result};
 use crate::store::{Action, Status, What};
-use crate::trash::{Trash, TrashItem};
+use crate::trash::{Trash, TrashError, TrashItem};
 use crate::walker::DAY;
 
 #[derive(Debug, Serialize)]
@@ -121,8 +121,10 @@ impl Engine {
                 What::Delete => trash.delete(&store, &item.item),
                 _ => trash.restore(&store, &item.item),
             };
-            let result = result.map_err(Failure::from);
-            all.push(done(what, &item.path, item.bytes, &result));
+            let failed = |error: TrashError| {
+                Action::new(what, &item.path, item.bytes, Status::Failed(error.into()))
+            };
+            all.push(result.unwrap_or_else(failed));
             on_item(&all[all.len() - 1]);
             if is_real {
                 continue;

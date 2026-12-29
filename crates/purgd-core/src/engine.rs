@@ -17,12 +17,12 @@ pub use self::scan::Progress;
 pub use self::trash::Trashed;
 use crate::assess::Assessment;
 use crate::catalog::{Catalog, RulesError};
-use crate::clean::{self, Plan, PlanItem};
+use crate::clean::{self, Plan};
 use crate::downloads::copies;
 pub use crate::failure::{Failure, Reason, quote};
 use crate::hidden::Hidden;
 use crate::platform::{Distro, Home, Mount, MountKind, OpenFiles, Space, mount_holding, space};
-use crate::store::{Action, Status, Store, StoreError, What};
+use crate::store::{Action, Store, StoreError};
 use crate::trash::Trash;
 use crate::walker::{Scan, now};
 
@@ -121,13 +121,8 @@ impl Engine {
     /// Moves what is ready in the plan to the Trash.
     pub fn clean(&self, plan: &Plan, on_item: &mut dyn FnMut(&Action)) -> Result<Vec<Action>> {
         let (store, trash) = (self.store()?, Trash::new(&self.home, &self.mounts));
-        let mut all = Vec::new();
-        let mut each = |item: &PlanItem, result: &Result<Action, Failure>| {
-            all.push(done(What::Clean, &item.path, item.bytes, result));
-            on_item(&all[all.len() - 1]);
-        };
-        clean::apply(plan, &self.catalog, &trash, &store, &self.stop, &mut each);
-        Ok(all)
+        let (catalog, stop) = (&self.catalog, &self.stop);
+        Ok(clean::apply(plan, catalog, &trash, &store, stop, on_item))
     }
 }
 
@@ -157,9 +152,4 @@ impl Found<'_> {
     pub fn bytes(&self, items: &HashSet<usize>) -> u64 {
         self.assessment.freed(items.iter().copied())
     }
-}
-
-fn done(what: What, path: &Path, bytes: u64, result: &Result<Action, Failure>) -> Action {
-    let refused = |why| Action::new(what, path, bytes, Status::Failed(why));
-    result.clone().unwrap_or_else(refused)
 }

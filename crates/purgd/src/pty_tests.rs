@@ -5,7 +5,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write, stdin};
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, exit};
 use std::sync::Arc;
@@ -34,6 +34,7 @@ use crate::{Cli, finish, obey};
 const START: &str = "$ purgd";
 const ESCAPE: &str = "\x1b";
 const CTRL_C: &str = "\x03";
+const CTRL_Z: &str = "\x1a";
 
 /// Not a test of its own: this is what runs in the terminal.
 #[test]
@@ -249,6 +250,13 @@ impl Terminal {
     }
 }
 
+fn inside_command(demo: &Demo, words: &str) -> Command {
+    let mut command = Command::new(env::current_exe().unwrap());
+    command.args(["--exact", "pty_tests::inside", "--ignored", "--nocapture"]);
+    command.env("ROOT", demo.fixture.root()).env("WORDS", words);
+    command
+}
+
 struct Session {
     ours: File,
     theirs: File,
@@ -289,10 +297,7 @@ impl Session {
     }
 
     fn purgd(demo: &Demo, words: &str, columns: u16, rows: u16) -> Self {
-        let mut command = Command::new(env::current_exe().unwrap());
-        command.args(["--exact", "pty_tests::inside", "--ignored", "--nocapture"]);
-        command.env("ROOT", demo.fixture.root()).env("WORDS", words);
-        Self::new(command, columns, rows)
+        Self::new(inside_command(demo, words), columns, rows)
     }
 
     /// Returns whether anything came.
@@ -1546,22 +1551,32 @@ fn a_window_that_gets_narrower_leaves_nothing_behind() {
 #[test]
 fn stopping_and_going_on_draws_it_again() {
     let demo = full_demo();
-    let mut session = Session::purgd(&demo, "trash", 80, 24);
-    session.wait_for("q leave");
-    session.send(Signal::TSTP);
-    let state = format!("/proc/{}/stat", session.child.id());
-    while !fs::read_to_string(&state).unwrap().contains(") T ") {
-        thread::sleep(Duration::from_millis(10));
+    for is_key in [false, true] {
+        let mut command = inside_command(&demo, "trash");
+        // Ctrl+Z is for the whole group, and the tests are in ours.
+        command.process_group(0);
+        let mut session = Session::new(command, 80, 24);
+        session.wait_for("q leave");
+        match is_key {
+            true => session.press(CTRL_Z),
+            false => session.send(Signal::TSTP),
+        }
+        let state = format!("/proc/{}/stat", session.child.id());
+        let start = Instant::now();
+        while !fs::read_to_string(&state).unwrap().contains(") T ") {
+            thread::sleep(Duration::from_millis(10));
+            assert!(start.elapsed() < Duration::from_secs(30), "still running");
+        }
+        session.is_as_before();
+        assert!(session.terminal.text().trim_end().ends_with(START));
+        session.terminal.read(b"Stopped\r\n");
+        session.send(Signal::CONT);
+        session.wait_for("q leave");
+        session.press(ESCAPE);
+        let (status, left) = session.end();
+        assert!(status.success());
+        assert_eq!(left, ["Stopped"]);
     }
-    session.is_as_before();
-    assert!(session.terminal.text().trim_end().ends_with(START));
-    session.terminal.read(b"Stopped\r\n");
-    session.send(Signal::CONT);
-    session.wait_for("q leave");
-    session.press(ESCAPE);
-    let (status, left) = session.end();
-    assert!(status.success());
-    assert_eq!(left, ["Stopped"]);
 }
 
 /// In a container purgd can be process 1, which signals don't end by themselves. CI runs this one

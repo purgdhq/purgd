@@ -8,7 +8,7 @@ use std::{fs, iter, mem, process, thread};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::retry_on_intr;
-use rustix::process::getpgrp;
+use rustix::process::{Signal, getpgrp, kill_current_process_group};
 use rustix::termios::{LocalModes, OptionalActions, Termios, tcgetattr, tcgetpgrp, tcsetattr};
 use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP, SIGWINCH};
 use signal_hook::iterator::{Handle, Signals};
@@ -105,6 +105,7 @@ pub fn taken() -> MutexGuard<'static, Option<Taken>> {
 const MORE: Option<Duration> = Some(Duration::from_millis(30));
 
 const CTRL_C: u8 = 3;
+const CTRL_Z: u8 = 26;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -158,6 +159,11 @@ impl Keys {
         let mut wake = watch.map(|watch| &watch.wake.0);
         let key = match self.byte(wait, &mut wake)? {
             CTRL_C => Key::Interrupt,
+            CTRL_Z => {
+                // Like the terminal, also to a script that waits for purgd. `obey` does the rest.
+                let _ = kill_current_process_group(Signal::TSTP);
+                return None;
+            }
             b'\r' | b'\n' => Key::Enter,
             // Arrows send this and two more. The key itself sends nothing after it.
             0x1b => match self.byte(MORE, &mut None) {

@@ -14,6 +14,7 @@ use super::{Engine, Failure, Found, Reason, Result};
 use crate::assess::{About, Finding, Source};
 use crate::catalog::{BUILT_IN, Entry, Size, Verdict};
 use crate::clean;
+use crate::downloads::InUse;
 use crate::hidden::Hidden;
 use crate::platform::{id_of, on_disk};
 use crate::store::Store;
@@ -59,7 +60,7 @@ pub struct Report<'f> {
     /// Downloads that may have a copy, but purgd couldn't look.
     pub not_compared: &'f BTreeSet<String>,
     #[serde(skip)]
-    downloads_in_use: &'f BTreeMap<PathBuf, BTreeSet<String>>,
+    downloads_in_use: &'f BTreeMap<PathBuf, InUse>,
     pub items: Vec<Item<'f>>,
 }
 
@@ -261,14 +262,18 @@ impl Report<'_> {
         let in_use: Vec<_> = self.downloads_in_use.iter().collect();
         let paths: Vec<_> = in_use.iter().map(|(path, _)| ("", &***path)).collect();
         if let Some(i) = find(text, home, &paths)? {
-            let programs: Vec<_> = in_use[i].1.iter().cloned().collect();
-            if programs.is_empty() {
-                let error = format!("{text} is mounted as a disk, so purgd didn't look at it.");
-                return Err(Failure::new(error, "Unmount it, then run again."));
-            }
-            let names = programs.join(", ");
-            let error = format!("{text} is in use by {names}, so purgd didn't look at it.");
-            let next = Failure::from(Reason::InUse(programs)).next;
+            let (state, next) = match in_use[i].1 {
+                InUse::Mounted => (
+                    "mounted as a disk".to_owned(),
+                    "Unmount it, then run again.".to_owned(),
+                ),
+                InUse::Programs(programs) => {
+                    let programs: Vec<_> = programs.iter().cloned().collect();
+                    let state = format!("in use by {}", programs.join(", "));
+                    (state, Failure::from(Reason::InUse(programs)).next)
+                }
+            };
+            let error = format!("{text} is {state}, so purgd didn't look at it.");
             return Err(Failure::new(error, next));
         }
         Err(Failure::with_command(

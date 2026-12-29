@@ -82,8 +82,13 @@ pub(crate) struct Search<'a> {
 #[derive(Default)]
 pub(crate) struct LeftOut {
     pub not_compared: BTreeSet<PathBuf>,
-    /// By these programs. By none if it is mounted as a disk.
-    pub in_use: BTreeMap<PathBuf, BTreeSet<String>>,
+    pub in_use: BTreeMap<PathBuf, InUse>,
+}
+
+pub(crate) enum InUse {
+    Programs(BTreeSet<String>),
+    /// As a disk, such as a system image.
+    Mounted,
 }
 
 /// Adds old installers and possible copies to the findings, and takes their size off the Downloads
@@ -137,9 +142,12 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
         if !is_known {
             return None;
         }
-        let programs = open.in_use.get(&id_of(&meta));
-        if programs.is_some() || mounted.iter().any(|image| image.is(&name, &meta)) {
-            in_use.insert(path, programs.cloned().unwrap_or_default());
+        if let Some(programs) = open.in_use.get(&id_of(&meta)) {
+            in_use.insert(path, InUse::Programs(programs.clone()));
+            return None;
+        }
+        if mounted.iter().any(|image| image.is(&name, &meta)) {
+            in_use.insert(path, InUse::Mounted);
             return None;
         }
         Some(Download { path, name, meta })

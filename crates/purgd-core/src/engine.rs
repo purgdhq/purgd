@@ -18,6 +18,7 @@ pub use self::trash::Trashed;
 use crate::assess::Assessment;
 use crate::catalog::{Catalog, RulesError};
 use crate::clean::{self, Plan};
+use crate::downloads::InUse;
 use crate::downloads::copies;
 pub use crate::failure::{Failure, Reason, quote};
 use crate::hidden::Hidden;
@@ -48,7 +49,7 @@ pub struct Found<'a> {
     open: OpenFiles,
     hidden: Hidden,
     not_compared: BTreeSet<String>,
-    downloads_in_use: BTreeMap<PathBuf, BTreeSet<String>>,
+    downloads_in_use: BTreeMap<PathBuf, InUse>,
     seconds: f64,
 }
 

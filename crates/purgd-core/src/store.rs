@@ -15,7 +15,6 @@ use serde::{Serialize, Serializer};
 
 use crate::assess::Finding;
 use crate::failure::Failure;
-use crate::platform::FileId;
 use crate::walker::now;
 
 /// Add new steps at the end and never change one that was released.
@@ -244,21 +243,19 @@ impl Store {
 
     /// Remembers that the user looked at this, until it changes or is cleaned.
     pub fn add_reviewed(&self, finding: &Finding) -> Result<()> {
-        let (device, inode) = signed(finding.id);
-        let path = finding.path.as_os_str().as_bytes();
-        self.db.execute(
-            "INSERT OR REPLACE INTO reviewed VALUES (?, ?, ?, ?, ?)",
-            params![path, device, inode, finding.freed as i64, finding.newest],
-        )?;
+        let query = "INSERT OR REPLACE INTO reviewed (path, device, inode, bytes, newest)
+            VALUES (?, ?, ?, ?, ?)";
+        self.db.execute(query, reviewed(finding))?;
         Ok(())
     }
 
     pub fn is_reviewed(&self, finding: &Finding) -> Result<bool> {
-        let (device, inode) = signed(finding.id);
-        let path = finding.path.as_os_str().as_bytes();
-        let query = "SELECT count(*) FROM reviewed WHERE (path, device, inode, bytes, newest) = (?, ?, ?, ?, ?)";
-        let values = params![path, device, inode, finding.freed as i64, finding.newest];
-        Ok(self.db.query_row(query, values, |row| row.get(0))?)
+        let query = "SELECT count(*) FROM reviewed
+            WHERE (path, device, inode, bytes, newest) = (?, ?, ?, ?, ?)";
+        let found = self
+            .db
+            .query_row(query, reviewed(finding), |row| row.get(0));
+        Ok(found?)
     }
 
     pub(crate) fn remove_reviewed(&self, path: &Path) -> Result<()> {
@@ -321,8 +318,12 @@ fn number(row: &Row, column: usize) -> rusqlite::Result<u64> {
     Ok(row.get::<_, i64>(column)? as u64)
 }
 
-fn signed((device, inode): FileId) -> (i64, i64) {
-    (device as i64, inode as i64)
+/// What has to be the same for it to count as looked at: path, device, inode, bytes and newest.
+fn reviewed<'f>(finding: &'f Finding) -> (&'f [u8], i64, i64, i64, i64) {
+    let (device, inode) = finding.id;
+    let path = finding.path.as_os_str().as_bytes();
+    let bytes = finding.freed as i64;
+    (path, device as i64, inode as i64, bytes, finding.newest)
 }
 
 impl StoreError {

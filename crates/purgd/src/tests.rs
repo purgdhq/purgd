@@ -1618,10 +1618,41 @@ fn games() -> Demo {
     demo
 }
 
+/// It is for good, so this is about files that nothing brings back.
+#[test]
+fn deleting_without_names_spares_what_others_put_in_the_trash() {
+    let demo = Demo::new();
+    let trash = demo.path(".local/share/Trash");
+    fs::create_dir_all(trash.join("files")).unwrap();
+    fs::create_dir_all(trash.join("info")).unwrap();
+    let theirs = trash.join("files/photo");
+    fs::write(&theirs, "photo").unwrap();
+    let info = "[Trash Info]\nPath=/photos/photo\nDeletionDate=2026-01-01T10:00:00\n";
+    fs::write(trash.join("info/photo.trashinfo"), info).unwrap();
+    let refused = demo.plain("trash delete");
+    let reason = "Nothing that purgd moved is in the Trash.";
+    assert!(
+        !refused.is_done && refused.text.contains(reason),
+        "{}",
+        refused.text
+    );
+    assert!(demo.plain("clean --yes").is_done);
+    let listed = demo.plain("trash").text;
+    let row = listed.lines().find(|line| line.contains("/photos/photo"));
+    assert!(row.unwrap().contains("not moved by purgd"), "{listed}");
+
+    let shown = demo.show("trash delete", Some(100), &[Key::Left, YES]);
+    assert!(shown.has(&["Delete 4 items, "]).is_done && !shown.text.contains("photo"));
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "photo");
+    assert_eq!(fs::read_dir(trash.join("files")).unwrap().count(), 1);
+}
+
 /// Safety rule 3, for what purgd doesn't know.
 #[test]
 fn an_unknown_folder_only_goes_after_its_own_card_and_tick() {
     let demo = games();
+    // A card from another time is no card in a list.
+    assert!(demo.seen("explain ~/Games").is_done);
     let (down, right) = (Key::Down, Key::Right);
     let is_whole = |demo: &Demo| {
         let parts = ["World/data/a", "World/.git/a", "Maze/a"];

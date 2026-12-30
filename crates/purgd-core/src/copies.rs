@@ -1,18 +1,19 @@
 //! Files that the user has twice, in the folders for their own files. A scan only reads parts of
 //! them, which is enough to ask. Nothing is called the same before every byte was compared.
 
+mod compare;
+
 use std::borrow::Cow;
 use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File, Metadata};
+use std::fs::{self, Metadata};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use serde::Deserialize;
 
 use crate::assess::{Finding, Source};
@@ -20,9 +21,10 @@ use crate::catalog::{BUILT_IN, Catalog, Entry};
 use crate::clean::shares_all;
 use crate::downloads::{Image, Search, has_synced, is_mounted, is_named, is_unfinished};
 use crate::downloads::{menu_entries, mounted_images};
-use crate::failure::Failure;
-use crate::platform::{FileState, id_of, on_disk};
+use crate::platform::{id_of, on_disk};
 use crate::walker::NotedFile;
+use compare::open_in_place;
+pub(crate) use compare::{changed, compare, states};
 
 /// The largest are compared first, as those matter most. What is left then was not compared.
 pub(crate) const MOST_TIME: Duration = Duration::from_secs(3);
@@ -385,84 +387,6 @@ fn number(path: &Path) -> Option<u16> {
     let start = start.strip_suffix(' ').unwrap_or(start);
     let is_name = !start.is_empty() && (end.is_empty() || end.starts_with('.'));
     (is_number && is_name).then(|| digits.parse().ok())?
-}
-
-/// Fails if there is a symlink anywhere in the path.
-fn open_in_place(path: &Path) -> io::Result<(File, Metadata)> {
-    let open = |flags: OFlags| {
-        let flags = flags | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS)
-    };
-    // Not everywhere it is allowed to leave alone when it was last read.
-    let file = open(OFlags::NOATIME).or_else(|_| open(OFlags::empty()))?;
-    let file = File::from(file);
-    let meta = file.metadata()?;
-    match meta.is_file() {
-        true => Ok((file, meta)),
-        false => Err(io::Error::other("not a file")),
-    }
-}
-
-/// Of the copy and of the other one.
-pub(crate) fn states(copy: &Path, other: &Path) -> io::Result<[FileState; 2]> {
-    let state = |path| io::Result::Ok(FileState::of(&fs::symlink_metadata(path)?));
-    Ok([state(copy)?, state(other)?])
-}
-
-/// Compares every byte. Fails if they aren't the same, or if that isn't certain. `progress` gets
-/// how many bytes of the copy are done.
-pub(crate) fn compare(
-    copy: &Path,
-    other: &Path,
-    catalog: &Catalog,
-    stop: &AtomicBool,
-    progress: &dyn Fn(u64),
-) -> Result<[FileState; 2], Failure> {
-    let shown = other.display();
-    let fail = |text: String| Failure::new(text, "");
-    let unsure = |error: io::Error| match error.kind() {
-        io::ErrorKind::NotFound => fail(format!("The other one is gone: {shown}")),
-        _ => fail(format!("It can't be compared with {shown}: {error}.")),
-    };
-    if place(other, catalog).is_none() {
-        let text = format!("The other one is no longer in a place that purgd keeps: {shown}");
-        return Err(fail(text));
-    }
-    let before = states(copy, other).map_err(unsure)?;
-    let differs = || fail(format!("It isn't the same as {shown}, so it stays."));
-    let [own, kept] = &before;
-    if own.id == kept.id || own.length != kept.length {
-        return Err(differs());
-    }
-    let files = [
-        open_in_place(copy).map_err(unsure)?.0,
-        open_in_place(other).map_err(unsure)?.0,
-    ];
-    let mut buffers = [vec![0; 1 << 20], vec![0; 1 << 20]];
-    let (size, mut done) = (own.length, 0);
-    while done < size {
-        if stop.load(Ordering::Relaxed) {
-            return Err(fail("Stopped. Nothing was changed.".to_owned()));
-        }
-        let length = (size - done).min(1 << 20) as usize;
-        for (file, buffer) in files.iter().zip(&mut buffers) {
-            let buffer = &mut buffer[..length];
-            file.read_exact_at(buffer, done).map_err(unsure)?;
-        }
-        if buffers[0][..length] != buffers[1][..length] {
-            return Err(differs());
-        }
-        done += length as u64;
-        progress(done);
-    }
-    match states(copy, other).map_err(unsure)? == before {
-        true => Ok(before),
-        false => Err(changed()),
-    }
-}
-
-pub(crate) fn changed() -> Failure {
-    Failure::new("One of the two files changed just now.", "")
 }
 
 #[cfg(test)]

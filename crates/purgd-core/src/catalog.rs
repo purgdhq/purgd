@@ -1,27 +1,25 @@
 mod pattern;
+mod places;
+mod rules;
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::ErrorKind;
-use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use toml::Spanned;
 
 use crate::assess::Build;
 use crate::copies::Copies;
 use crate::downloads::Downloads;
-use crate::failure::{BAD_RULES, Failure};
-use crate::leftovers::versions::{self, Placed, Tool};
-use crate::platform::{Family, Home, is_hidden};
+use crate::leftovers::versions::{Placed, Tool};
+use crate::platform::{Family, is_hidden};
 pub use pattern::Pattern;
 pub(crate) use pattern::{Part, is_like};
+pub use rules::RulesError;
 
 /// What may happen to something, from the most to the least.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -147,13 +145,6 @@ pub(crate) struct Leftovers {
     pub kernel: Entry,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Rules {
-    #[serde(default)]
-    entry: Vec<Spanned<Entry>>,
-}
-
 pub(crate) static BUILT_IN: LazyLock<BuiltIn> = LazyLock::new(|| {
     toml::from_str(include_str!("../catalog.toml")).expect("tests check the built-in catalog")
 });
@@ -184,31 +175,6 @@ pub struct Catalog {
     rules: Vec<Entry>,
     rules_path: Option<PathBuf>,
     rules_error: Option<RulesError>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct RulesError {
-    #[serde(serialize_with = "crate::lossy")]
-    pub path: PathBuf,
-    pub line: Option<usize>,
-    /// That line, and which bytes of it are wrong.
-    pub text: String,
-    pub wrong: Range<usize>,
-    pub message: String,
-}
-
-impl std::fmt::Display for RulesError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        Failure::from(self).fmt(f)
-    }
-}
-
-impl From<&RulesError> for Failure {
-    fn from(error: &RulesError) -> Self {
-        let line = error.line.map(|line| format!(", line {line}"));
-        let (path, line) = (error.path.display(), line.unwrap_or_default());
-        Self::new(BAD_RULES, format!("{path}{line}: {}.", error.message))
-    }
 }
 
 #[derive(Debug)]
@@ -276,150 +242,6 @@ impl Entry {
 }
 
 impl Catalog {
-    pub fn new(home: &Home, family: Family) -> Self {
-        let user_dirs = fs::read(home.config().join("user-dirs.dirs")).ok();
-        let user_dirs = user_dirs.as_deref().map(String::from_utf8_lossy);
-        let entries = entries_for(family);
-        let placed_with = |trusted: &Home| -> Vec<Entry> {
-            let placed = entries.iter().flat_map(|entry| {
-                let paths = places(entry, home, trusted, user_dirs.as_deref());
-                paths.into_iter().map(|path| Entry {
-                    path,
-                    ..entry.clone()
-                })
-            });
-            placed.collect()
-        };
-        let with_all_variables = placed_with(home);
-        let without_variables = placed_with(&home.only(|_, _| false));
-        // With settings right in the home, `~/.config/*/logs` would be `~/*/logs`.
-        let trusted = home.only(|variable, folder| {
-            !home.path.starts_with(folder) && !is_stricter(&with_all_variables, variable, folder)
-        });
-        let mut built_in = placed_with(&trusted);
-        // The usual rule holds for a usual place.
-        let is_usual = |path: &Pattern| {
-            let mut usual = without_variables.iter();
-            usual.any(|entry| path.is_inside(&entry.path))
-        };
-        built_in.retain(|entry| entry.variable.is_none() || !is_usual(&entry.path));
-        Self {
-            home: home.path.clone(),
-            app_places: exact(&BUILT_IN.app_places, home)
-                // With settings right in the home, everything there would be of an app.
-                .filter(|place| !home.path.starts_with(place))
-                .collect(),
-            image_places: exact(&BUILT_IN.image_places, home).collect(),
-            versions: versions::placed(&trusted),
-            built_in,
-            rules: Vec::new(),
-            rules_path: None,
-            rules_error: None,
-        }
-    }
-
-    /// If there is an error, no rules are used: see [`rules_error`](Self::rules_error).
-    pub fn load_rules(&mut self, path: &Path) {
-        self.rules_path = Some(path.to_owned());
-        let result = self.read_rules(path);
-        (self.rules, self.rules_error) = match result {
-            Ok(rules) => (rules, None),
-            Err(error) => (Vec::new(), Some(error)),
-        };
-    }
-
-    pub(crate) fn reloaded(&self) -> Self {
-        let mut catalog = self.clone();
-        if let Some(path) = &self.rules_path {
-            catalog.load_rules(path);
-        }
-        catalog
-    }
-
-    /// While there is one, nothing may be cleaned: the rules that aren't used could protect it.
-    pub fn rules_error(&self) -> Option<&RulesError> {
-        self.rules_error.as_ref()
-    }
-
-    fn read_rules(&self, path: &Path) -> Result<Vec<Entry>, RulesError> {
-        let unreadable = |e: std::io::Error| RulesError {
-            path: path.to_owned(),
-            line: None,
-            text: String::new(),
-            wrong: 0..0,
-            message: e.to_string(),
-        };
-        let text = match fs::read_to_string(path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            result => result.map_err(unreadable)?,
-        };
-        let line = |at: usize| text[..at].matches('\n').count() + 1;
-        let error = |span: Range<usize>, message: &str| {
-            let start = text[..span.start].rfind('\n').map_or(0, |at| at + 1);
-            let shown = text[start..].lines().next().unwrap_or_default();
-            let end = |at: usize| (at - start).min(shown.len());
-            RulesError {
-                path: path.to_owned(),
-                line: Some(line(span.start)),
-                text: shown.to_owned(),
-                wrong: end(span.start)..end(span.end),
-                message: message.to_owned(),
-            }
-        };
-        let rules: Rules = toml::from_str(&text)
-            .map_err(|e| error(e.span().unwrap_or(text.len()..text.len()), e.message()))?;
-        let checked = rules.entry.into_iter().map(|rule| {
-            let span = rule.span();
-            let mut rule = self.check(rule.into_inner());
-            if let Ok(rule) = &mut rule
-                && rule.name.is_empty()
-            {
-                rule.name = format!("Your rule on line {}", line(span.start));
-            }
-            rule.map_err(|message| error(span, &message))
-        });
-        checked.collect()
-    }
-
-    fn check(&self, mut rule: Entry) -> Result<Entry, String> {
-        rule.path = rule.path.resolve(&self.home);
-        if !rule.path.is_inside(&Pattern::exactly(&self.home)) {
-            return Err("the path must be inside your home folder".into());
-        }
-        let is_built_in = rule.user_dir.is_some()
-            || !rule.known.is_empty()
-            || rule.variable.is_some()
-            || rule.families.is_some()
-            || rule.in_parts
-            || rule.tick_in_list;
-        if rule.clean == Clean::Tool || rule.tool_command.is_some() || is_built_in {
-            return Err(
-                "a rule can't have clean, tool-command, user-dir, known, variable, families, \
-                 in-parts or tick-in-list"
-                    .into(),
-            );
-        }
-        if rule.protect == rule.verdict.is_some() {
-            return Err("a rule needs either a verdict or protect = true".into());
-        }
-        if rule.verdict == Some(Verdict::SafeIf) {
-            if rule.condition.is_none() {
-                return Err("a rule with the verdict safe-if needs a condition".into());
-            }
-            // purgd can't check what the user wrote there.
-            rule.verdict = Some(Verdict::Review);
-        }
-        let clash = protected(&self.built_in)
-            .find(|entry| rule.path.is_inside(&entry.path) || rule.path.can_hold(&entry.path));
-        match clash.filter(|_| rule.verdict() != Verdict::Protected) {
-            Some(entry) => Err(format!(
-                "this is or includes “{}”, which is always protected",
-                entry.name
-            )),
-            None => Ok(rule),
-        }
-    }
-
     pub(crate) fn rules(&self) -> &[Entry] {
         &self.rules
     }
@@ -617,86 +439,6 @@ pub(crate) fn capital(name: &str) -> String {
     let mut letters = name.chars();
     let first = letters.next().into_iter().flat_map(char::to_uppercase);
     first.chain(letters).collect()
-}
-
-/// Where these are for this user.
-fn exact(places: &[Pattern], home: &Home) -> impl Iterator<Item = PathBuf> {
-    let itself = [Pattern::exactly("/")];
-    let places = places
-        .iter()
-        .flat_map(move |place| place.places(home, &itself));
-    places.filter_map(|place| place.as_path())
-}
-
-/// Also the folders that are always protected.
-fn entries_for(family: Family) -> Vec<Entry> {
-    let applies = |entry: &&Entry| {
-        let families = entry.families.as_ref();
-        families.is_none_or(|families| families.contains(&family))
-    };
-    let known = BUILT_IN.entry.iter().filter(applies).cloned();
-    let sensitive = SENSITIVE.iter().map(|path| Entry {
-        path: path.clone(),
-        ..PRIVATE.clone()
-    });
-    known.chain(sensitive).collect()
-}
-
-/// Where an entry is for this user. Only what is protected follows all variables, the rest only
-/// those in `trusted`.
-fn places(entry: &Entry, home: &Home, trusted: &Home, user_dirs: Option<&str>) -> Vec<Pattern> {
-    match (&entry.variable, &entry.user_dir, user_dirs) {
-        (Some(variable), ..) => named_by(variable, entry, trusted),
-        (_, Some(key), Some(user_dirs))
-            if let Some(folder) = user_dir(user_dirs, key, &home.path) =>
-        {
-            // The home itself is how a user says that they don't want this folder.
-            let is_home = home.path.starts_with(&folder);
-            (!is_home)
-                .then(|| Pattern::exactly(&folder))
-                .into_iter()
-                .collect()
-        }
-        _ if entry.verdict() == Verdict::Protected => entry.path.places(home, &[]),
-        _ => entry.path.places(trusted, &entry.known),
-    }
-}
-
-/// The folders in this variable whose own name is the one in the entry's path.
-fn named_by(variable: &str, entry: &Entry, trusted: &Home) -> Vec<Pattern> {
-    let listed = trusted.moved.iter().filter(|(name, _)| *name == variable);
-    let folders = listed.map(|(_, folder)| Pattern::exactly(folder));
-    let expected = entry.path.parts.last();
-    let is_named = |folder: &Pattern| {
-        let names = expected.zip(folder.parts.last());
-        names.is_some_and(|(expected, name)| expected.meets(name))
-    };
-    let named = folders.filter(is_named);
-    named.flat_map(|folder| folder.with(&entry.known)).collect()
-}
-
-/// Whether the folder that a variable names is in a place that has to stay or needs a look without
-/// it. Then the variable must not make it cleanable.
-fn is_stricter(entries: &[Entry], variable: &str, folder: &Path) -> bool {
-    let folder = Pattern::exactly(folder);
-    entries.iter().any(|entry| {
-        let is_safe = matches!(entry.verdict(), Verdict::Safe | Verdict::SafeIf);
-        let is_own = entry.variable.as_deref() == Some(variable) && entry.path == folder;
-        !is_safe && !is_own && folder.is_inside(&entry.path)
-    })
-}
-
-/// Finds a line like `XDG_MUSIC_DIR="$HOME/Musik"`. Without one that names a folder, the usual
-/// place counts, so that it never goes whole.
-fn user_dir(text: &str, key: &str, home: &Path) -> Option<PathBuf> {
-    let mut lines = text.lines().rev();
-    let value = lines.find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='))?;
-    let value = value.trim_matches('"').replace('\\', "");
-    let inside = value
-        .strip_prefix("$HOME")
-        .map(|inside| inside.trim_matches('/'));
-    let folder = inside.map_or(PathBuf::from(&value), |inside| home.join(inside));
-    folder.is_absolute().then_some(folder)
 }
 
 fn protected<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> impl Iterator<Item = &'a Entry> {

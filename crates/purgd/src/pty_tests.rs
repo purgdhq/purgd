@@ -926,9 +926,12 @@ fn a_duplicate_says_where_the_other_one_is() {
             Some(last - 1)
         );
     }
+    // The title has to be true for every row below it.
+    assert!(!line(&session, "npm cache").contains("today"));
     session.press("\x1b[A");
     session.wait_for("Each looks the same");
     assert_eq!(at(&line(&session, "Size"), "Last changed"), Some(last));
+    assert_eq!(at(&line(&session, "npm cache"), "today"), Some(last));
     session.press("q");
     session.end();
 

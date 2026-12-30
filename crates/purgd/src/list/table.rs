@@ -132,7 +132,7 @@ impl List<'_> {
         let (finding, mark) = (self.tree.finding(i), self.mark(i, self.tree.tick(i, going)));
         let last = match self.place_of_other(i, screen) {
             Some(place) => place,
-            None if self.is_all_copies(i) => String::new(),
+            None if self.is_all_copies(i) || self.last_title() == SAME_IN => String::new(),
             None => ago(finding.newest),
         };
         let name = self.name(i, screen);

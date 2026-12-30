@@ -279,7 +279,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(mut command: Command, columns: u16, rows: u16) -> Self {
-        let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC).unwrap();
         grantpt(&ours).unwrap();
         unlockpt(&ours).unwrap();
         let path = ptsname(&ours, Vec::new()).unwrap().into_string().unwrap();
@@ -387,7 +387,9 @@ impl Session {
     pub fn waiting(&mut self, gate: &Gate) -> Option<File> {
         let start = Instant::now();
         loop {
-            match open(&gate.path, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()) {
+            // Not for the programs that other tests start now: purgd reads until all have closed it.
+            let flags = OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            match open(&gate.path, flags, Mode::empty()) {
                 Ok(file) => return Some(file.into()),
                 Err(error) => assert_eq!(error, Errno::NXIO),
             }

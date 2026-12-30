@@ -1,11 +1,11 @@
 # Architecture
 
-purgd is one engine with thin front ends: today the CLI, later a desktop app. All the logic, and every safety check, lives in the engine, once. Front ends parse input, call the engine and show its results.
+purgd is one engine with thin faces: today the CLI, later a desktop app. All logic and every safety check is in the engine, once.
 
 ```
  purgd (CLI) ─┐
-              ├──▶ purgd-core::engine ──▶ platform · walker · catalog · assess · unknown · leftovers · dpkg · downloads · clean · trash · store
- desktop app ─┘       (one door in)
+              ├──▶ purgd-core
+ desktop app ─┘    (engine)
 ```
 
 ## Crates
@@ -16,35 +16,28 @@ purgd is one engine with thin front ends: today the CLI, later a desktop app. Al
 | `crates/purgd` | The `purgd` command: arguments, drawing in the terminal, prompts. |
 | `crates/purgd-fixtures` | Builds fake folder trees in temp dirs for tests. Never used outside tests. |
 
-Planned, not there yet: `purgd-app`, the desktop app, and `purgd-helper`, the read-only scanner for system folders. See the [roadmap](ROADMAP.md).
+## The engine
 
-## The engine, in the order data flows
+In the order that data flows. The details are in each module.
 
-| Module | Question it answers | Notes |
-|---|---|---|
-| `platform` | *Where am I?* | Distro family from `/etc/os-release`; mounted filesystems from `/proc/self/mountinfo`, sorted into the system's own drives, external, network, container and virtual; which files programs have open; the user's home and XDG folders. |
-| `walker` | *What is on the disk?* | A parallel walk of each system filesystem. Uses `lstat` only, never follows symlinks, and counts hardlinked files once. Checks each folder's identity when it opens it, against symlink swaps. Private folders (`walker/sensitive.rs`) are sized, never listed. |
-| `catalog` | *What is this folder?* | The built-in `catalog.toml` (data, one entry per known location) and the user's `rules.toml`. Patterns are in `catalog/pattern.rs`. Protected entries win everywhere. |
-| `assess` | *Is it safe?* | Turns a scan and the catalog into findings, each with a verdict and one exact size: the bytes freed if it alone is cleaned. Also gives the exact total for any selection. |
-| `unknown` | *What takes the rest of the space?* | Gives a row to each large folder or file that no entry is about, and says why one can't go: the home, main folders, the folders of apps, and whatever holds something Protected. It has no list of names, only the places that the catalog and the system name. |
-| `leftovers` | *What do other programs keep?* | What nothing uses any more: old Snap revisions, unused Flatpak runtimes (`leftovers/flatpak.rs`) and old kernels (`leftovers/kernels.rs`). Reads the files of snapd, flatpak and dpkg, runs nothing, and only names the command that removes them. |
-| `dpkg` | *Which version is this?* | The packages that Debian and Ubuntu have installed, what a `.deb` says about itself, and which of two versions is newer. |
-| `downloads` | *Which downloads aren't needed any more?* | Old installers and disk images (`downloads/packages.rs` for `.deb`), and copies of files that are elsewhere (`downloads/copies.rs`). [More below](#downloads). |
-| `clean` | *Remove it safely.* | Builds a plan (ready or refused, with reasons), then checks each item again at the moment it moves (`clean/look.rs`). On btrfs and XFS, space shared with other files isn't counted as freed (`clean/fiemap.rs`, the only `unsafe` in purgd). |
-| `trash` | *Remove it, but keep it.* | purgd's own freedesktop Trash: moves with `openat2` and `renameat2`, refuses symlinks anywhere in the path and other drives. Restore and permanent delete act only on items as they were listed. |
-| `store` | *What happened before?* | SQLite in `$XDG_DATA_HOME/purgd`: the totals of each scan, where the last one found something, the names and sizes of what stays, the action log (every move, restore and delete), and remembered reviews. Migrations are `store/N.sql`. |
-| `engine` | *One door in.* | The single API that front ends call: scan, explain, open a folder, plan, clean, trash, history, rules. Results serialize to JSON for `--json`. |
+| Module | What it does |
+|---|---|
+| `platform` | Finds the drives, the home folder, the Linux distribution, and the files that programs have open. |
+| `walker` | Reads the disk without changing it. Never follows symlinks, counts hardlinks once, and never lists private folders. |
+| `catalog` | Knows places: the built-in `catalog.toml` and the user's `rules.toml`. Protected always wins. |
+| `assess` | Gives each place a verdict and one exact size. |
+| `unknown` | Finds the large folders and files that no entry is about, by size and never by name. |
+| `leftovers` | Finds old Snap versions, unused Flatpak runtimes and old kernels, and names the command that removes them. |
+| `dpkg` | Reads which packages are installed, and compares versions. |
+| `downloads` | Finds old installers and copies. These always need a look. |
+| `clean` | Makes the plan, then checks each item again as it moves. `clean/fiemap.rs` has the only `unsafe`. |
+| `trash` | purgd's own freedesktop Trash: moves, restores and deletes. |
+| `store` | The history and the last scan, in SQLite. Migrations are `store/N.sql`. |
+| `engine` | The one door in, for the CLI and later the app. |
 
-### Downloads
+**Copies** are compared byte by byte before they are called copies, and again right before one moves.
 
-Everything found here always needs a look.
-
-- **Installers:** the name and the first bytes must agree, and a file stays if anything is unclear. It is offered after 30 days. A `.deb` is offered at once if that version or a newer one is installed, or a newer one is next to it.
-- **Copies:** a scan reads three small parts of files with the same size, at most 1,000 files. Every byte is compared before anything is called a copy, and again right before it moves.
-
-### The one program that purgd runs
-
-A `.deb` is compressed, and reading it ourselves would need more crates. So `dpkg/run.rs` runs the system's own `/usr/bin/dpkg-deb --ctrl-tarfile`, which only prints. It gets fixed arguments, no shell, an empty environment, and limits on time and output. Nothing in the package is run or unpacked to the disk.
+**The one program that purgd runs** is the system's own `dpkg-deb`, to read what a `.deb` says about itself. It gets fixed arguments, no shell, an empty environment, and limits on time and output.
 
 ## Where each safety rule is enforced
 
@@ -56,8 +49,8 @@ A `.deb` is compressed, and reading it ourselves would need more crates. So `dpk
 | 4. Re-check at the moment of cleaning | `clean::apply`, then `trash` checks identity again at the final step |
 | 5. No symlinks, hardlinks once, one filesystem at a time | `walker`, `trash` (`openat2` with `RESOLVE_NO_SYMLINKS`) |
 | 6. Never list private folders | `walker/sensitive.rs`, `assess` |
-| 7. Never run anything found on disk | Nothing found is ever run. The only program that purgd runs is the system's own `dpkg-deb`, in `dpkg/run.rs`, to read what a `.deb` says about itself |
-| 8. Root only through polkit | Nothing asks for root yet: purgd only shows the command. The planned `purgd-helper` will use polkit |
+| 7. Never run anything found on disk | Nothing found is ever run. `dpkg/run.rs` starts the system's own `dpkg-deb`, and nothing else does |
+| 8. Root only through polkit | Nothing asks for root yet: purgd only shows the command |
 | 9. Local only | No network code or dependency |
 | 10. Every change is logged | `trash` and `clean` write to `store`'s action log before and after |
 | 11. User rules never outrank the safety rules | `catalog` (home only, can't reach protected or private places) |
@@ -66,12 +59,12 @@ Each rule has tests that try to break it: see `crates/purgd-core/tests/`.
 
 ## Tests
 
-- `crates/purgd-core/tests/*.rs`: one file per module, on fixture trees.
-- `crates/purgd/src/tests.rs`: what people see, as plain text, on a fixture home. `pty_tests.rs`: the same in a real terminal.
-- Some tests need root: those that mount something (mount boundaries, a drive mounted inside an item, shared and hidden space on real btrfs and XFS), and purgd as process 1. CI runs them with `sudo`; locally they skip themselves if they can't run.
+- `crates/purgd-core/tests/`: the engine, on made-up folders.
+- `crates/purgd/src/tests.rs` and `pty_tests.rs`: what people see, as text and in a real terminal.
+- Tests that mount drives need root. They run in CI, and skip themselves elsewhere.
 
 ## Adding things
 
-- **A known location:** add an entry to `crates/purgd-core/catalog.toml`. General tests cover a normal entry; some kinds need their own. See [CONTRIBUTING.md](../CONTRIBUTING.md#tests-for-an-entry).
-- **A command:** add the operation to `engine`, then a file in `crates/purgd/src/` that calls it and draws the result.
-- **A dependency:** discuss it in an issue first. Licenses are checked by `cargo deny` (`deny.toml`).
+- **A place:** an entry in `catalog.toml`. See [CONTRIBUTING.md](../CONTRIBUTING.md#catalog-entries).
+- **A command:** the work goes in `engine`, then a file in `crates/purgd/src/` that shows the result.
+- **A dependency:** open an issue first.

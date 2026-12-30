@@ -4,7 +4,7 @@ Rules for anyone working on purgd — people and AI coding agents alike. Read th
 
 ## What purgd is
 
-A Linux disk cleaner that explains before it cleans. One Rust engine, used by a CLI and a Tauri desktop app. Free and open source. See [README.md](README.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+A Linux disk cleaner that explains before it cleans. One Rust engine, used by a CLI and a Tauri desktop app. Free and open source.
 
 ## Safety rules (non-negotiable)
 
@@ -50,20 +50,50 @@ The CLI and the app must never implement their own cleanup logic; both call core
 
 ## UI and copy
 
-- Simple, calm, minimal: only the information needed to decide. Details behind a disclosure.
+### Words
+
+- Simple and calm: only what is needed to decide. Short sentences, plain words: "build output", "moved to Trash". Never "junk", "boost", "optimize".
 - The name is always lowercase: purgd, also at the start of a sentence.
-- Plain words: "build output", "moved to Trash". Never "junk", "boost", "optimize".
-- Destructive buttons are red and always confirm with the exact size and path.
-- Back/forward and reload restore the exact view.
-- Short sentences. No "·" separators between pieces of text: use words, commas or layout.
-- A hint only stands where there is a real next step that people couldn't guess, at most one per screen, and it is one line: a green bar, a short label with the exact number when there is one, then the command. For example "┃ You can free 5.6 GB with purgd clean". Everything else ends with its result. In a list the dim line with the keys comes first, and the hint is the last thing on the screen.
-- A picture that changes, such as a question or progress, is replaced in one write and never wiped in between. Its lines keep their places, and the last state of every step is shown, however short it was. Nothing ever waits for a picture.
-- The question about a clean, a restore or a deletion shows only what goes: size and name, the largest first, all of it within reach of ↑↓. Its buttons are on a line of their own, with the keys below. After a yes those rows keep their places and get ✓. The last picture stays as a record, no taller than the window: what failed with its reason, then what is done, then the result. A no or Ctrl+C at a question removes the picture and leaves one line at most, without a hint. A signal that ends purgd removes it too. A list is never printed again. Of what failed, at most three are shown with their reason, then "N more stayed".
+- No "·" separators between pieces of text: use words, commas or layout.
+- What can't be ticked says why, in a plain sentence on its card.
+
+### Signs and colours
+
+- Each sign has one meaning, with two spaces after it: ✓ done, ✕ failed, ! look here, ? a question, ● a verdict, · not started yet, ▶ a folder that opens, ▼ an open one.
+- [✓] and [ ] are ticked and not, [-] is ticked in part. [!] is not ticked and needs a look: it is amber, and so is its [✓].
+- Green only ever means safe. What purgd doesn't know has a white box. What can't be ticked itself has none.
+- Destructive buttons are red, and always confirm with the exact size and path.
+
+### Screens
+
+- A picture that changes is replaced in one write and never wiped in between. Its lines keep their places. The last state of every step is shown, however short it was, and nothing waits for a picture.
 - A result or an error starts at the very left with its sign, right below the command. What belongs to it is three cells in. Text that wraps lines up with its own first line.
-- Each sign has one meaning, with two spaces after it: ✓ done, ✕ failed, ! look here, ? a question, ● a verdict, · not started yet, ▶ a folder that opens, ▼ an open one. [✓] and [ ] are ticked and not, [-] is ticked in part. [!] is not ticked and needs a look: it is amber, and so is its [✓]. Green only ever means safe. What purgd doesn't know has a white box. What can't be ticked itself has none, and its card says why in a plain sentence.
-- `scan` and `clean` show the same list, with only the Safe items ticked. A new list always starts with what is safe, then what needs a look, then the others. Whatever it is sorted by, the largest is first among equal ones, and what was changed "last week" is equal. The titles say which: "Item, safest first", or ↓ at Size or at Last changed. What purgd doesn't know has a row from 1 % of what was scanned. In the list of the whole computer a row is something to tick or to open. All else is one line at the end, with its size, and is in `purgd explain`. In one folder everything large has a row, also what can't go. A list has at most three columns: size, item and when. A name never shifts. One folder is open at a time, next to those that it is in: ▶ or ▼ is right before its name, and what is in it has a dim │. Where there is more, a dim ↑ is at the right end of the first row that is shown, and ↓ at the end of the last one, in every list and question. With nothing ticked the green line is empty, but keeps its place. The Trash is named beside the line of the scan, or right below it. A dim line below says more about the row that you are on. What stays, and why, is in `purgd explain`.
-- Keys mean the same in every list of items: ↑↓ move, → and ← open and close, Space ticks, Enter explains, s sorts (safest, largest, oldest), c cleans, r scans again, Esc goes back, q leaves. In the Trash, r restores, d deletes for good, s sorts (moved, size), and → only shows what is in a folder. Only while a question is open, ←→ choose and Enter confirms. Before a clean, Esc goes back to the list, and Cancel leaves purgd.
+- At most one hint per screen, only for a real next step that people couldn't guess. It is one line and the last thing on the screen: a green bar, a short label with the exact number, then the command. For example "┃ You can free 5.6 GB with purgd clean".
+- In a list, the dim line with the keys comes before the hint. With nothing ticked the green line is empty, but keeps its place.
+- Back/forward and reload restore the exact view.
+
+### Lists
+
+- `scan` and `clean` show the same list, with only the Safe items ticked. At most three columns: size, item and when. A name never shifts.
+- A new list starts with what is safe, then what needs a look, then the others. Whatever it is sorted by, the largest is first among equal ones, and what was changed "last week" is equal. The titles say which: "Item, safest first", or ↓ at Size or at Last changed.
+- In the list of the whole computer, a row is something to tick or to open. What purgd doesn't know has a row from 1 % of what was scanned. All else is one line at the end, with its size, and is in `purgd explain`: what stays, and why. In one folder everything large has a row, also what can't go.
+- One folder is open at a time, next to those that it is in. ▶ or ▼ is right before its name, and what is in it has a dim │.
+- Where there is more, a dim ↑ is at the right end of the first row that is shown, and ↓ at the end of the last one, in every list and question.
+- A dim line below says more about the row that you are on. The Trash is named beside the line of the scan, or right below it.
 - A saved scan only says where to look. A list says how old its scan is, with ! after an hour.
+
+### Questions
+
+- The question about a clean, a restore or a deletion shows only what goes: size and name, the largest first, all of it within reach of ↑↓. Its buttons are on a line of their own, with the keys below.
+- After a yes those rows keep their places and get ✓. The last picture stays as a record, no taller than the window: what failed with its reason, then what is done, then the result. A list is never printed again.
+- Of what failed, at most three are shown with their reason, then "N more stayed".
+- A no or Ctrl+C at a question removes the picture and leaves one line at most, without a hint. A signal that ends purgd removes it too.
+
+### Keys
+
+- The same in every list of items: ↑↓ move, → and ← open and close, Space ticks, Enter explains, s sorts (safest, largest, oldest), c cleans, r scans again, Esc goes back, q leaves.
+- In the Trash, r restores, d deletes for good, s sorts (moved, size), and → only shows what is in a folder.
+- Only while a question is open, ←→ choose and Enter confirms. Before a clean, Esc goes back to the list, and Cancel leaves purgd.
 
 ## Git
 

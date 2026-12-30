@@ -1,68 +1,30 @@
-# Contributing to purgd
+# Contributing
 
-Thanks for your interest in purgd. It's a disk cleaner, so every change can affect people's files. This guide explains how to contribute safely and get your work merged.
+Thanks for helping. purgd moves people's files, so careful beats fast.
 
 ## Ways to help
 
-- **Report a bug:** open an issue with what you ran, what happened, what you expected, your distribution and version, and the output of `purgd scan --json` if relevant. Remove anything private first.
-- **Add or fix a catalog entry:** the most valuable contribution. See [Catalog entries](#catalog-entries).
-- **Improve the docs or the wording** of messages.
-- **Fix a bug or build a feature:** open an issue first for anything bigger than a small fix, so we can agree on the approach before you spend time on it.
-- **Security problems:** never in a public issue. See [SECURITY.md](SECURITY.md).
+- **Report a bug:** [open an issue](https://github.com/purgdhq/purgd/issues/new/choose) with what you ran and what happened. Leave out anything private.
+- **Add a place that purgd doesn't know:** a good first contribution. See [below](#catalog-entries).
+- **Fix something small,** or improve a text: send a pull request.
+- **Build something bigger:** open an issue first, so we agree before you spend time on it.
+- **Security problems:** never in public. See [SECURITY.md](SECURITY.md).
 
-## The safety rules
+## Start
 
-The rules in [AGENTS.md](AGENTS.md) protect people's files and are not negotiable: scanning changes nothing, cleaning only moves to the Trash, and every item is checked again as it moves. Read all eleven before you change anything near cleaning.
-
-A pull request that weakens any rule will not be merged unless the maintainer has agreed to it in an issue first.
-
-## Setting up
-
-You need Linux, Rust stable (edition 2024) and a C compiler that runs as `cc`, such as `gcc`. It builds SQLite, and a small library for one of the tests.
+You need Linux, [Rust](https://rustup.rs) stable and a C compiler such as `gcc`.
 
 ```sh
 git clone https://github.com/purgdhq/purgd
 cd purgd
-cargo build
 cargo test --workspace
 ```
 
-`cargo-deny` checks licenses and advisories: `cargo install cargo-deny`, then `cargo deny check`.
-
-## Project layout
-
-All logic and every safety check live in one engine, `purgd-core`. The CLI, `purgd`, only parses arguments, calls the engine and prints. [ARCHITECTURE.md](docs/ARCHITECTURE.md) shows what each module does and where each safety rule is enforced.
-
-## Code guidelines
-
-- **Format and lint:** `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings` must pass.
-- **No `unsafe`.** The one exception is the isolated FIEMAP module.
-- **Small, deep modules.** No abstractions, options or configuration for things that don't vary.
-- **Errors are values** with a plain message that says what to do next.
-- **Comments explain why,** not what.
-- **Fix problems properly.** Never write a comment that excuses a limitation ("known issue", "revisit later"). If a real fix isn't possible yet, raise it in the issue.
-- **No new dependencies** without discussing them first. Every crate must have a GPL-compatible license.
-- **Local only.** No network calls, telemetry or accounts, ever.
-
-## Tests
-
-- **Every catalog entry is tested.** General tests cover most of them. See [which entries need their own](#tests-for-an-entry).
-- **Every safety rule has a test that tries to break it:** symlink escapes, `..`, other filesystems, open files, protected paths, Keep items.
-- **Tests build their own fixture folders in temp directories** and never touch a real home folder or Trash.
-- **Before sending:** run the full check:
-
-  ```sh
-  cargo fmt --all --check
-  cargo clippy --workspace --all-targets -- -D warnings
-  cargo test --workspace
-  cargo deny check
-  ```
+Read the [safety rules](AGENTS.md#safety-rules-non-negotiable) before you change anything. A change that weakens one needs the maintainer's yes in an issue first. The code rules are in the same file, and [ARCHITECTURE.md](docs/ARCHITECTURE.md) shows where things are.
 
 ## Catalog entries
 
-The catalog (`crates/purgd-core/catalog.toml`) is data: one entry per known location, with a name, a path pattern, a verdict, and plain answers to "what is it?", "what happens if it's removed?" and "does it come back?".
-
-A complete entry looks like this:
+Every place that purgd knows is an entry in `crates/purgd-core/catalog.toml`. The top of that file explains each field.
 
 ```toml
 [[entry]]
@@ -75,43 +37,41 @@ comes-back = true
 condition = "Only when no Rust project is building"
 ```
 
-The top of `catalog.toml` explains every field. Build output in projects goes in a `[[build]]` entry, with the file that marks a project and the folders next to it. The scan finds new markers by itself.
+Pick the most careful verdict that is true:
 
-When adding one:
-- **Be sure.** Link the app's documentation or source showing the folder is a cache or otherwise safe to remove.
-- **Choose the most careful verdict that's true:**
-  - `safe` only for data the app recreates by itself;
-  - `safe-if` when purgd can check the condition, such as "only when the app isn't running";
-  - `review` when only the user can judge;
-  - `keep` or `protected` otherwise.
-- **Write for everyone.** Use plain words: "build output", "moved to Trash". Never "junk", "boost" or "optimize".
+| Verdict | Use it when |
+|---|---|
+| `safe` | The app makes it again by itself |
+| `safe-if` | The same, but only while a condition holds that purgd can check |
+| `review` | Only the user can decide |
+| `keep`, `protected` | It has to stay |
+
+- **Show your source:** link the app's docs or code that says what the folder is.
+- **Use plain words,** such as "build output". Never "junk", "boost" or "optimize".
 
 ### Tests for an entry
 
-`cargo test -p purgd-core` checks every entry in the file: that its path is found, that its fields are complete, that its condition is worded like the others, and that it isn't listed twice. It also makes every `[[build]]` folder and checks that it is found. So a normal entry needs no test of its own.
+A normal entry needs no test, as `cargo test -p purgd-core` checks them all. Write one in `crates/purgd-core/tests/` for:
 
-Add one in `crates/purgd-core/tests/` for:
-- an entry with `variable`, `known` or `user-dir`: that the moved folder is found, and nothing next to it;
-- an entry inside a protected folder: that only this folder is open, and all around it stays protected;
-- something only the user can replace, such as models or environments: add its path to `what_the_user_chose_or_made_needs_a_look`;
-- a `[leftover]` entry, or anything else that needs new code.
+- an entry with `variable`, `known` or `user-dir`: the moved folder is found, and nothing next to it;
+- an entry inside a protected folder: all around it stays protected;
+- something only the user can replace, such as AI models: add its path to `what_the_user_chose_or_made_needs_a_look`;
+- a `[leftover]` entry, or anything that needs new code.
 
-## Commits and pull requests
+## Pull requests
 
-- **Small commits** using [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, lowercase, imperative, no trailing period. For example: `fix(walker): count hardlinks once`. Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`.
-- **One topic per pull request,** with a description of what changed, why, and how you tested it.
-- **CI must pass.**
-- **Add a line to [CHANGELOG.md](CHANGELOG.md)** under Unreleased when users will notice the change.
-- **Expect review comments,** especially on anything near cleanup. That's how purgd stays trustworthy, not a judgement of your work.
+Run this first. For `cargo deny`, install it once with `cargo install cargo-deny`.
 
-## Using AI tools
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check
+```
 
-AI coding tools are welcome. You are responsible for every line you submit: read it, understand it, test it, and make sure it follows the rules above. Agents working in this repository read [AGENTS.md](AGENTS.md).
+- **One topic each,** with what you changed, why, and how you tested it.
+- **Commit messages** follow [Conventional Commits](https://www.conventionalcommits.org/), such as `fix(walker): count hardlinks once`.
+- **Add a line to the [changelog](CHANGELOG.md)** under Unreleased if users will notice the change.
+- **AI tools are welcome.** You answer for every line you send.
 
-## Conduct
-
-Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
-
-## License
-
-purgd is licensed under GPL-3.0-or-later. By contributing, you agree your contribution is licensed the same way.
+By contributing, you agree to the [Code of Conduct](CODE_OF_CONDUCT.md) and to the [GPL-3.0-or-later](LICENSE) for your work.

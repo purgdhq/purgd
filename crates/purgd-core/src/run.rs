@@ -105,6 +105,8 @@ pub(crate) struct Ended {
     pub is_started: bool,
     /// The last thing that it complained about.
     pub complaint: String,
+    /// Nothing asked for a password, as nothing could.
+    pub has_no_agent: bool,
 }
 
 /// Asks for the password in the terminal, for a `pkexec` that purgd starts.
@@ -184,21 +186,31 @@ pub(crate) fn as_root(
     }
     let words = [&["--disable-internal-agent".as_ref(), path.as_ref()], words].concat();
     let ask = || in_terminal(&tools.join("pkexec"), &words, Some(program), on_start);
+    with_password(tools, ask)
+}
+
+/// `ask` runs a program for which the desktop asks for the password in a window of its own. If
+/// nothing could ask, it runs once more, with the question in the terminal.
+pub(crate) fn with_password(
+    tools: &Path,
+    ask: impl Fn() -> io::Result<Ended>,
+) -> io::Result<Ended> {
     let ended = ask()?;
-    if !ended.has_no_agent() {
+    // Flatpak says the same if it was refused.
+    let complaints = [
+        "No authentication agent found",
+        "Flatpak system operation Uninstall not allowed for user",
+    ];
+    let is_complaint = |text| ended.complaint.contains(text);
+    if ended.is_started || !complaints.into_iter().any(is_complaint) {
         return Ok(ended);
     }
     match Agent::start(&tools.join("pkttyagent")) {
         Some(_agent) => ask(),
-        None => Ok(ended),
-    }
-}
-
-impl Ended {
-    /// Nothing asked for a password, as nothing could.
-    pub fn has_no_agent(&self) -> bool {
-        let is_refused = self.code == Some(127) && !self.is_started;
-        is_refused && self.complaint.contains("No authentication agent found")
+        None => Ok(Ended {
+            has_no_agent: true,
+            ..ended
+        }),
     }
 }
 
@@ -255,5 +267,6 @@ pub(crate) fn in_terminal(
         code: status.code(),
         is_started,
         complaint: last.unwrap_or_default().to_owned(),
+        has_no_agent: false,
     })
 }

@@ -10,7 +10,7 @@ use super::{
 use crate::catalog::capital;
 use crate::leftovers::is_plain;
 use crate::platform::{OpenFiles, modified};
-use crate::run::Ended;
+use crate::run::{Ended, with_password};
 
 /// Where the apps of this tool are.
 fn apps(tool: Tool, computer: Computer) -> PathBuf {
@@ -134,5 +134,10 @@ pub(super) fn remove(
         _ => ("--system", None),
     };
     let words = ["uninstall", "--assumeyes", option];
-    run(&root.join("usr/bin/flatpak"), &words, parts, real, on_start)
+    let tools = root.join("usr/bin");
+    let ask = || run(&tools.join("flatpak"), &words, parts, real, on_start);
+    match tool {
+        Tool::FlatpakUser => ask(),
+        _ => with_password(&tools, ask),
+    }
 }

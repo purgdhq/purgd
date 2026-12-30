@@ -4,7 +4,7 @@
 root=${0%/usr/bin/pkexec}
 [ "$1" = --disable-internal-agent ] || exit 2
 shift
-if [ -e "$root/no-window" ] && ! kill -0 "$(cat "$root/agent" 2> /dev/null)" 2> /dev/null; then
+if [ -e "$root/no-window" ] && ! { [ -s "$root/agent" ] && kill -0 "$(cat "$root/agent")"; }; then
     echo "Error executing command as another user: No authentication agent found." >&2
     exit 127
 fi

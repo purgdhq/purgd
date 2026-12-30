@@ -532,23 +532,44 @@ fn without_a_window_the_question_is_in_the_terminal() {
     if rustix::process::geteuid().is_root() {
         return;
     }
-    for (has_agent, answer, reason) in [
-        (true, "", None),
+    for (app, has_agent, answer, reason) in [
+        ("slack", true, "", None),
+        ("clock", true, "", None),
         (
+            "slack",
             true,
             "exit 126",
             Some("The question for the password was cancelled."),
         ),
-        (true, "exit 127", Some("Your system didn't allow it.")),
-        (false, "", Some("Nothing here can ask for the password.")),
+        (
+            "slack",
+            true,
+            "exit 127",
+            Some("Your system didn't allow it."),
+        ),
+        (
+            "slack",
+            false,
+            "",
+            Some("Nothing here can ask for the password."),
+        ),
+        (
+            "clock",
+            false,
+            "",
+            Some("Nothing here can ask for the password."),
+        ),
     ] {
-        let fixture = slack().text("no-window", "").text("password", answer);
+        let fixture = Fixture::new()
+            .with_apps()
+            .text("no-window", "")
+            .text("password", answer);
         let root = fixture.root();
         if !has_agent {
             fs::remove_file(root.join("usr/bin/pkttyagent")).unwrap();
         }
         let engine = engine(&fixture);
-        let plan = plan_all(&leaving(&engine, &["slack"]).unwrap());
+        let plan = plan_all(&leaving(&engine, &[app]).unwrap());
         let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
         match (action.result, reason) {
             (Status::Done, None) => {}

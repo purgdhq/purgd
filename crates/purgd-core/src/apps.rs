@@ -278,6 +278,8 @@ impl Leaving {
         };
         let ended = ended.map_err(|error| Failure::new(format!("{error}."), ""))?;
         let is_there = self.app.is_there(computer);
+        let refused =
+            |error| Failure::with_command(error, "Remove it yourself.", tool.command(package));
         match ended {
             Ended { code: Some(0), .. } if !is_there => {
                 Ok(copies().difference(&before).max().copied())
@@ -292,17 +294,13 @@ impl Leaving {
                 "",
             )),
             Ended {
+                has_no_agent: true, ..
+            } => Err(refused("Nothing here can ask for the password.")),
+            Ended {
                 code: Some(127),
                 is_started: false,
                 ..
-            } => {
-                let error = match ended.has_no_agent() {
-                    true => "Nothing here can ask for the password.",
-                    false => "Your system didn't allow it.",
-                };
-                let command = tool.command(package);
-                Err(Failure::with_command(error, "Remove it yourself.", command))
-            }
+            } => Err(refused("Your system didn't allow it.")),
             Ended { code: None, .. } => Err(Failure::new("It was stopped.", "")),
             Ended { complaint, .. } => {
                 let error = format!("{} couldn't remove {name}.", tool.name());

@@ -156,8 +156,11 @@ pub(super) fn leaving(
     let is_system = !fs::symlink_metadata(&system).is_err_and(is_missing);
     let files = is_system.then(|| has_files(&system, computer.catalog));
     let has_unseen = matches!(files, Some(Err(_)));
-    if has_unseen || matches!(files, Some(Ok(true))) {
-        bytes_of_data += scan(&system, computer, open).1;
+    if is_system {
+        let (scan, bytes) = scan(&system, computer, open);
+        let has_any = scan.folders.first().is_some_and(|all| all.totals.files > 0);
+        // Folders alone say nothing about how much there is.
+        bytes_of_data += if has_any { bytes } else { 0 };
     }
     let revisions = revisions(package, root)?;
     let sizes = revisions

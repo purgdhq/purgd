@@ -1,6 +1,10 @@
 #!/bin/sh
-# Stands in for flatpak.
+# Stands in for flatpak, for which the system asks for the password as for pkexec.
 root=${0%/usr/bin/flatpak}
 [ "$1 $2 $3" = "uninstall --assumeyes --system" ] || exit 2
+if [ -e "$root/no-window" ] && ! { [ -s "$root/agent" ] && kill -0 "$(cat "$root/agent")"; }; then
+    echo "error: Flatpak system operation Uninstall not allowed for user" >&2
+    exit 1
+fi
 id=${4#app/}
 mv "$root/var/lib/flatpak/app/${id%%/*}" "$root/gone"

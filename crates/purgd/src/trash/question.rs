@@ -75,6 +75,7 @@ pub(super) fn rows(items: &[&Trashed], screen: &Screen) -> Vec<Row> {
                 _ => format!("{path}  {}", item.id),
             },
             note: String::new(),
+            needs_look: false,
         }
     });
     rows.collect()

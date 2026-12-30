@@ -52,7 +52,12 @@ impl List<'_> {
         let mut rows: Vec<_> = sizes.into_iter().collect();
         rows.sort_by(|(one, a), (other, b)| {
             let path = |i: &usize| &self.tree.finding(*i).path;
-            let rank = |i: &usize| (!self.is_unknown(*i), !self.tree.is_app(*i));
+            let rank = |i: &usize| match self.tree.group(*i) {
+                Group::Unknown => 3,
+                Group::Review => 2,
+                _ if self.tree.is_app(*i) => 0,
+                _ => 1,
+            };
             (rank(one), b, path(one)).cmp(&(rank(other), a, path(other)))
         });
         let unknown = rows.iter().filter(|(i, _)| self.is_unknown(*i)).count();
@@ -102,7 +107,12 @@ impl List<'_> {
                 true => note,
                 false => " ".repeat(space) + &note,
             };
-            Row { bytes, name, note }
+            Row {
+                bytes,
+                name,
+                note,
+                needs_look: matches!(self.tree.group(i), Group::Review | Group::Unknown),
+            }
         });
         rows.collect()
     }

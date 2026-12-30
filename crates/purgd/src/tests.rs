@@ -1679,7 +1679,7 @@ fn downloads_opens_and_only_ticked_files_go() {
         "[!]    2 MB   │ a.iso ",
         "[-]    3 MB ▼ Downloads ",
         "[✓]    2 MB   │ a.iso ",
-        "!  purgd doesn't know this one, so check it:\n          2 MB   ~/Downloads/a.iso\n",
+        "   purgd doesn't know this one, so make sure you check it:\n   !      2 MB   ~/Downloads/a.iso\n\n?  ",
         "Move 1 item, 2 MB to",
         "✓     2 MB   ~/Downloads/a.iso\n",
         "✓  Moved 2 MB, 1 item to the Trash",
@@ -1735,7 +1735,7 @@ fn deleting_without_names_spares_what_others_put_in_the_trash() {
 
 /// Safety rule 3, for what purgd doesn't know.
 #[test]
-fn an_unknown_folder_only_goes_with_a_tick_and_leads_the_question() {
+fn an_unknown_folder_only_goes_with_a_tick_and_ends_the_question() {
     let demo = games();
     for words in [
         "clean --yes",
@@ -1757,7 +1757,9 @@ fn an_unknown_folder_only_goes_with_a_tick_and_leads_the_question() {
         shown.has(&["[!]   38 MB ▶ Games", "Move 1 item, 2 MB to"]);
     }
     let shown = demo.show("scan", Some(100), &[SORT, SPACE, CLEAN, LEAVE]);
-    shown.has(&["!  purgd doesn't know this one, so check it:\n         38 MB   ~/Games\n\n          2 MB   pip cache\n"]);
+    let text = "          2 MB   pip cache\n\n   \
+        purgd doesn't know this one, so make sure you check it:\n   !     38 MB   ~/Games\n\n?  ";
+    shown.has(&[text]);
     assert!(!shown.text.contains("▼"), "{}", shown.text);
     let keys = [YES, Key::Escape, SPACE, CLEAN, YES];
     let shown = demo.show("clean ~/Games", Some(100), &keys);

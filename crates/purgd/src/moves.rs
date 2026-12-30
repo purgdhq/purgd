@@ -19,11 +19,13 @@ pub struct Row {
     pub name: String,
     /// Beside the name if there is room for all of them.
     pub note: String,
+    /// It isn't Safe, so the user should look at it before the yes.
+    pub needs_look: bool,
 }
 
 pub struct Moves {
     rows: Vec<Row>,
-    /// How many of the first rows purgd doesn't know.
+    /// How many of the last rows purgd doesn't know.
     unknown: usize,
     /// For each thing that moves, in this order, the row that it is in.
     order: Vec<usize>,
@@ -96,15 +98,11 @@ impl Moves {
 
     /// All that moves, as far as the user scrolled. The window has so many `others` lines.
     pub fn asked(&self, others: usize, screen: &Screen) -> Vec<Line> {
-        let rows = self.rows.iter().map(|row| lines(row, plain(""), screen));
-        let rows = self.with_heading(rows.collect(), screen);
-        let (shown, lines) = fit(
-            &rows,
-            self.first.load(Ordering::Relaxed),
-            screen.room(others),
-        );
-        self.first.store(shown.rows.start, Ordering::Relaxed);
-        shown.with_arrows(lines, self.edge(screen))
+        let rows = self.rows.iter().map(|row| lines(row, waiting(row), screen));
+        let first = self.first.load(Ordering::Relaxed);
+        let (first, lines) = self.fit(&rows.collect::<Vec<_>>(), first, others, screen);
+        self.first.store(first, Ordering::Relaxed);
+        lines
     }
 
     /// The same rows, each with ✓ once it is done.
@@ -115,29 +113,47 @@ impl Moves {
             .iter()
             .zip(&states)
             .map(|(row, state)| match state {
-                State::Waiting(_) => lines(row, plain(""), screen),
+                State::Waiting(_) => lines(row, waiting(row), screen),
                 State::Done => lines(row, green(" ✓ "), screen),
                 State::Failed(_) => lines(row, red(" ✕ "), screen),
             });
-        let rows = self.with_heading(rows.collect(), screen);
-        let (shown, lines) = fit(&rows, 0, screen.room(others));
-        shown.with_arrows(lines, self.edge(screen))
+        self.fit(&rows.collect::<Vec<_>>(), 0, others, screen).1
     }
 
-    /// Safety rule 3: what purgd doesn't know is apart from the rest and says so.
-    fn with_heading(&self, mut rows: Vec<Vec<Line>>, screen: &Screen) -> Vec<Vec<Line>> {
+    /// Safety rule 3: what purgd doesn't know is right above the question and says so. It stays in
+    /// view, and the user scrolls the rows above it first. Returns how far they could scroll.
+    fn fit(
+        &self,
+        rows: &[Vec<Line>],
+        first: usize,
+        others: usize,
+        screen: &Screen,
+    ) -> (usize, Vec<Line>) {
+        let (room, edge) = (screen.room(others), self.edge(screen));
+        let (known, unknown) = rows.split_at(rows.len() - self.unknown);
         let text = match self.unknown {
-            0 => return rows,
-            1 => "purgd doesn't know this one, so check it:",
-            _ => "purgd doesn't know these, so check them:",
+            0 => {
+                let (shown, lines) = fit(known, first, room);
+                return (shown.rows.start, shown.with_arrows(lines, edge));
+            }
+            1 => "purgd doesn't know this one, so make sure you check it:",
+            _ => "purgd doesn't know these, so make sure you check them:",
         };
-        let line = vec![yellow("!  "), plain(text)];
-        let heading = screen.fold(line, screen.width.saturating_sub(1));
-        rows[0].splice(..0, heading);
-        if self.unknown < rows.len() {
-            rows[self.unknown - 1].push(Vec::new());
+        let line = vec![plain("   "), plain(text)];
+        let mut heading = screen.fold(line, screen.width.saturating_sub(1));
+        let (mut start, mut above) = (0, Vec::new());
+        if !known.is_empty() {
+            heading.insert(0, Vec::new());
+            let below = heading.len() + unknown.iter().map(Vec::len).sum::<usize>();
+            let (shown, lines) = fit(known, first, room.saturating_sub(below).max(1));
+            start = shown.rows.start;
+            above = shown.with_arrows(lines, edge);
         }
-        rows
+        let room = room.saturating_sub(above.len() + heading.len()).max(1);
+        let (shown, lines) = fit(unknown, first - start, room);
+        let lines = shown.with_arrows(lines, edge);
+        let start = start + shown.rows.start;
+        (start, [above, heading, lines].concat())
     }
 
     /// Where a list with these names has its arrows, or further right if a name goes on there.
@@ -201,6 +217,14 @@ fn below_names(text: String) -> Line {
     vec![plain(" ".repeat(START)), dim(text)]
 }
 
+/// In front of a row that didn't move yet.
+fn waiting(row: &Row) -> Span {
+    match row.needs_look {
+        true => yellow("!"),
+        false => plain(""),
+    }
+}
+
 /// A name is never shortened here, since people have to see all that goes.
 fn lines(row: &Row, sign: Span, screen: &Screen) -> Vec<Line> {
     let room = match screen.is_piped() {
@@ -230,6 +254,7 @@ fn failure(row: &Row, why: &Reason, screen: &Screen) -> Vec<Line> {
         bytes: row.bytes,
         name: row.name.clone(),
         note: String::new(),
+        needs_look: row.needs_look,
     };
     let mut lines = lines(&row, red(" ✕ "), screen);
     let (why, room) = (why.to_string(), room_for_names(screen));
@@ -272,6 +297,7 @@ mod tests {
             bytes: 2_000_000,
             name: (*name).to_owned(),
             note: String::new(),
+            needs_look: false,
         });
         Moves::new(rows.collect(), order.to_vec(), 0)
     }
@@ -328,6 +354,31 @@ mod tests {
         (0..5).for_each(|i| moves.set(i, &Status::Done));
         let rows = texts(moves.ended(Vec::new(), 18, &screen));
         assert_eq!(rows.last().unwrap().trim_start(), "and 2 more");
+    }
+
+    /// Safety rule 3.
+    #[test]
+    fn what_purgd_does_not_know_stays_in_view() {
+        let names = ["one", "two", "three", "four", "~/a", "~/b"];
+        // Everything fits, then only some of the first, then only some of all.
+        for (others, is_in_view) in [(4, true), (14, true), (19, false)] {
+            let mut moves = moves(&names, &[0, 1, 2, 3, 4, 5]);
+            moves.unknown = 2;
+            moves.rows[4].needs_look = true;
+            let (screen, mut seen) = (screen(60), String::new());
+            for _ in 0..9 {
+                let rows = texts(moves.asked(others, &screen));
+                assert!(rows.len() <= 23 - others, "{rows:?}");
+                let heading = "   purgd doesn't know these, so make sure you check them:";
+                let at = rows.iter().position(|row| row == heading).unwrap();
+                assert_eq!(rows[at - 1], "");
+                let is_all = rows[at + 1..].len() == 2 && rows[at + 1].starts_with("   !  ");
+                assert_eq!(is_all, is_in_view, "{rows:?}");
+                seen += &rows.concat();
+                moves.scroll(true);
+            }
+            assert!(names.iter().all(|name| seen.contains(name)), "{seen}");
+        }
     }
 
     #[test]

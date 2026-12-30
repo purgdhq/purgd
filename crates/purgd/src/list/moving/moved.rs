@@ -295,7 +295,12 @@ impl List<'_> {
             let name = self.path_name(i, screen);
             let bytes = self.tree.finding(i).freed;
             let note = String::new();
-            return Row { bytes, name, note };
+            return Row {
+                bytes,
+                name,
+                note,
+                needs_look: false,
+            };
         }
         let mut items = self.tree.report.items.iter();
         let item = items.find(|item| item.finding.path == path);
@@ -303,6 +308,7 @@ impl List<'_> {
             bytes: item.map_or(0, |item| item.finding.freed),
             name: item.map_or_else(|| screen.tidy(path), |item| item.finding.entry.name.clone()),
             note: String::new(),
+            needs_look: false,
         }
     }
 }

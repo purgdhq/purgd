@@ -1581,10 +1581,10 @@ fn what_purgd_does_not_know_is_in_view_in_a_small_window() {
     session.wait_for("Move 25 items");
     let text = session.terminal.text();
     let (_, first) = text
-        .split_once("purgd doesn't know this one, so check it:")
+        .split_once("purgd doesn't know this one, so make sure you check it:")
         .unwrap();
     let path: String = first.lines().take(4).map(|line| line.trim()).collect();
-    let path = path.replace(' ', "");
+    let path = path.replace([' ', '!'], "");
     let expected = format!("30MB~/Workoflastyear/{}", name.replace(' ', ""));
     assert!(path.starts_with(&expected), "{path} in {text}");
     session.press("q");

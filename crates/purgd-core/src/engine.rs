@@ -24,7 +24,7 @@ pub use self::remove::Leaver;
 pub use self::report::{Group, Item, NoRow, Report, Rule, Stay, Sum};
 pub use self::scan::Progress;
 pub use self::trash::Trashed;
-pub use crate::apps::{App, Leaving, Tool};
+pub use crate::apps::{App, Data, Leaving, Tool};
 use crate::assess::Assessment;
 use crate::catalog::{Catalog, RulesError};
 use crate::clean::{self, Checks, Plan, Watch};

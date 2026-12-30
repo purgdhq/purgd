@@ -6,6 +6,7 @@ use purgd_core::engine::{Group, Order, Report};
 
 use super::List;
 use super::tree::{Tick, What};
+use crate::remove::about;
 use crate::scan::SMALL;
 use crate::screen::rows::{Columns, GAP, Place, Sorted, room_for_names};
 use crate::screen::{Line, Screen, Span, bold, dim, green, plain, yellow};
@@ -153,7 +154,7 @@ impl List<'_> {
             .as_ref()
             .filter(|_| self.tree.item(i).group == Group::App)
         {
-            return screen.about_row("", &app.about(), "");
+            return screen.about_row("", &about(app), "");
         }
         // There the row only has a path.
         let what = match self.is_folder && self.tree.is_offered(i) {

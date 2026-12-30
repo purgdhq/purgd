@@ -1970,6 +1970,53 @@ fn remove_with_yes_takes_only_the_named_apps() {
 }
 
 #[test]
+fn the_question_says_that_a_snap_loses_its_data() {
+    let snap = || {
+        Fixture::new()
+            .with_apps()
+            .with_snap("notes", "Notes", "strict")
+    };
+    let demo = |fixture: Fixture| {
+        let engine = Demo::engine(&fixture);
+        Demo { fixture, engine }
+    };
+    let with_data = demo(snap());
+    with_data.add("snap/notes/common/a", 6_000_000);
+    let why = "Notes stays: its data would go too, 6 MB.";
+    with_data.refuses("remove notes --yes", &[why, "purgd remove snap:notes"]);
+    with_data.refuses(
+        "remove notes",
+        &["notes from Snap", "its data goes too, 6 MB"],
+    );
+    with_data
+        .show("remove notes", Some(200), &[CLEAN, YES])
+        .has(&[
+            "Its data goes too, 6 MB, for everyone on this computer, and can't be restored.",
+            "✓  Removed Notes, 9 MB",
+            "snap kept a copy of the data of Notes. To get it back: sudo snap restore 7",
+        ]);
+    // What only root can read is data too, and no size is all of it then.
+    let locked = |fixture: Fixture| demo(fixture.unreadable_dir("var/snap/notes/common"));
+    let unseen = locked(snap());
+    unseen.refuses(
+        "remove notes --yes",
+        &["Notes stays: its data would go too."],
+    );
+    unseen.add("snap/notes/common/a", 6_000_000);
+    let question = "Its data goes too, at least 6 MB, for everyone";
+    let keys = [CLEAN, LEAVE];
+    unseen
+        .show("remove notes", Some(200), &keys)
+        .has(&[question]);
+    unseen.refuses("remove notes", &["its data goes too, at least 6 MB"]);
+
+    let people = "you:x:1001:1001::/people/you:/bin/sh\n";
+    let with_others = demo(snap().text("etc/passwd", people).dir("people/you"));
+    with_others.refuses("remove notes --yes", &["other people on this computer"]);
+    assert!(demo(snap()).plain("remove notes --yes").is_done);
+}
+
+#[test]
 fn a_name_that_fits_several_apps_ticks_none() {
     let fixture = Fixture::new().with_apps();
     let fixture = fixture

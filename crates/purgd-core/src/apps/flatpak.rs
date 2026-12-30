@@ -2,16 +2,15 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 
-use super::{App, Computer, Entry, Folder, Installed, Leaving, Result, Tool, run};
+use super::{
+    App, Computer, Entry, Folder, Installed, Leaving, Result, Tool, names_in, programs_in, run,
+    scan,
+};
 use crate::catalog::capital;
-use crate::clean::{Watch, check_unused};
-use crate::failure::Reason;
 use crate::leftovers::is_plain;
 use crate::platform::{OpenFiles, modified};
 use crate::run::Ended;
-use crate::walker::Walk;
 
 /// Where the apps of this tool are.
 fn apps(tool: Tool, computer: Computer) -> PathBuf {
@@ -20,16 +19,6 @@ fn apps(tool: Tool, computer: Computer) -> PathBuf {
         _ => computer.root.join("var/lib/flatpak"),
     };
     folder.join("app")
-}
-
-fn names_in(folder: &Path) -> Vec<String> {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let folders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
-    let mut names: Vec<_> = folders
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
-    names.sort_unstable();
-    names
 }
 
 /// The architecture and branch of all that is installed under this id, such as `x86_64/stable`.
@@ -77,35 +66,19 @@ pub(super) fn is_there(app: &App, computer: Computer) -> bool {
 pub(super) fn leaving(app: &App, computer: Computer, open: &OpenFiles) -> Result<Leaving> {
     let versions = versions(&app.place).into_iter();
     let parts = versions.map(|version| format!("app/{}/{version}", app.package));
-    let scan = Walk {
-        roots: std::slice::from_ref(&app.place),
-        only: None,
-        mounts: computer.mounts,
-        homes: &[],
-        open: &open.in_use,
-        stop: &AtomicBool::new(false),
-        progress: &|_| {},
-    }
-    .run();
-    let all = scan.folders.first().map_or(0, |folder| folder.totals.disk);
+    let (scan, all) = scan(&app.place, computer, open);
     // One other name is in the store of Flatpak, which it cleans too. With more, others use it.
     let shared = scan.links().filter(|(_, link)| link.missing > 1);
     let shared = shared.map(|(_, link)| link.disk).sum();
-    let watch = Watch {
-        stop: &AtomicBool::new(false),
-        on_file: &|| {},
-    };
-    let in_use = match check_unused(&app.place, open, watch) {
-        Err(Reason::InUse(programs)) => programs.into_iter().collect(),
-        _ => BTreeSet::new(),
-    };
     Ok(Leaving {
         app: app.clone(),
         is_gone: false,
         others: Vec::new(),
+        data: None,
+        has_other_people: false,
         bytes: all.saturating_sub(shared),
         newest: modified(&app.place.join("current")),
-        in_use,
+        in_use: programs_in(&app.place, open).into_iter().collect(),
         parts: parts.collect(),
     })
 }

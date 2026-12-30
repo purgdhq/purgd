@@ -3,6 +3,7 @@
 
 mod apt;
 mod flatpak;
+mod snap;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -11,14 +12,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use rustix::process::geteuid;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::Catalog;
+use crate::clean::{Watch, check_unused};
 use crate::dpkg::Status;
 use crate::failure::{Failure, Reason};
 use crate::key_file::KeyFile;
 use crate::platform::{Home, Mount, OpenFiles};
 use crate::run::{Ended, in_terminal};
+use crate::walker::{Scan, Walk};
 
 type Result<T, E = Failure> = std::result::Result<T, E>;
 
@@ -31,6 +35,7 @@ pub enum Tool {
     Flatpak,
     /// Only for this user.
     FlatpakUser,
+    Snap,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,11 +73,22 @@ pub struct Leaving {
     pub is_gone: bool,
     /// Other packages that need it, and apps in the same package.
     pub others: Vec<String>,
+    /// What the tool deletes of its data. `None` if it leaves that.
+    pub data: Option<Data>,
+    /// Other people have a home here, and the tool deletes their data of it too.
+    pub has_other_people: bool,
     pub(crate) bytes: u64,
     pub(crate) newest: i64,
     pub(crate) in_use: BTreeSet<String>,
     /// Exactly what the tool is told to remove.
     parts: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Data {
+    pub bytes: u64,
+    /// purgd can't read some of it, so there is more.
+    pub has_unseen: bool,
 }
 
 /// A folder of an app, right in one of the places where apps keep their data.
@@ -89,6 +105,7 @@ pub struct Computer<'c> {
     pub root: &'c Path,
     pub home: &'c Home,
     pub mounts: &'c [Mount],
+    pub catalog: &'c Catalog,
 }
 
 /// All that is installed.
@@ -107,6 +124,8 @@ struct Entry {
     program: String,
     /// Not in the menu, such as one page of the settings.
     is_hidden: bool,
+    /// The snap that it is of. Mostly empty.
+    snap: String,
 }
 
 impl Tool {
@@ -114,6 +133,7 @@ impl Tool {
         match self {
             Self::Apt => "apt",
             Self::Flatpak | Self::FlatpakUser => "Flatpak",
+            Self::Snap => "Snap",
         }
     }
 
@@ -123,6 +143,7 @@ impl Tool {
             Self::Apt => format!("sudo apt remove {package}"),
             Self::Flatpak => format!("flatpak uninstall --system {package}"),
             Self::FlatpakUser => format!("flatpak uninstall --user {package}"),
+            Self::Snap => format!("sudo snap remove {package}"),
         }
     }
 }
@@ -147,6 +168,7 @@ impl App {
             Tool::Apt => "apt",
             Tool::Flatpak => "flatpak",
             Tool::FlatpakUser => "flatpak-user",
+            Tool::Snap => "snap",
         };
         format!("{tool}:{}", self.package)
     }
@@ -160,13 +182,15 @@ impl App {
     fn is_there(&self, computer: Computer) -> bool {
         match self.tool {
             Tool::Apt => apt::is_there(&self.package, &Status::read(computer.root)),
+            Tool::Snap => snap::is_there(&self.package, computer.root),
             _ => flatpak::is_there(self, computer),
         }
     }
 
     /// Whether its files in the home are still in use. Asked again right before they go.
     pub(crate) fn needs_files(&self, computer: Computer) -> bool {
-        let is_elsewhere = self.tool != Tool::Apt && flatpak::is_elsewhere(self, computer);
+        let is_flatpak = matches!(self.tool, Tool::Flatpak | Tool::FlatpakUser);
+        let is_elsewhere = is_flatpak && flatpak::is_elsewhere(self, computer);
         is_elsewhere || self.is_there(computer)
     }
 }
@@ -177,6 +201,8 @@ impl Leaving {
             app,
             is_gone: true,
             others: Vec::new(),
+            data: None,
+            has_other_people: false,
             bytes: 0,
             newest: 0,
             in_use: BTreeSet::new(),
@@ -190,6 +216,8 @@ impl Leaving {
         let start = format!("{package} from {}", tool.name());
         match &self.others[..] {
             _ if self.is_gone => format!("{start}, removed already"),
+            // Snap would refuse if anything needed it.
+            [] if self.data.is_some() => start,
             [] => format!("{start}, nothing else needs it"),
             others => format!("{start}, these go too: {}", others.join(", ")),
         }
@@ -203,13 +231,13 @@ impl Leaving {
 
     /// Asks the system for the password if that is needed, and removes exactly what was shown.
     /// The question can have been open for long, so everything is looked at again. `on_start` is
-    /// called once it must not be stopped any more.
+    /// called once it must not be stopped any more. Returns the number of the copy that snapd kept.
     pub(crate) fn remove(
         &self,
         computer: Computer,
         stop: &AtomicBool,
         on_start: &dyn Fn(),
-    ) -> Result<()> {
+    ) -> Result<Option<u64>> {
         let App {
             name,
             tool,
@@ -218,7 +246,10 @@ impl Leaving {
         } = &self.app;
         // Another one can have taken it along.
         if !self.app.is_there(computer) {
-            return Ok(());
+            return Ok(None);
+        }
+        if let Some(error) = computer.catalog.rules_error() {
+            return Err(error.into());
         }
         let open = OpenFiles::current()?;
         let installed = Installed::read(computer);
@@ -235,14 +266,22 @@ impl Leaving {
             let error = format!("What goes with {name} has changed since it was shown.");
             return Err(Failure::new(error, "Run purgd remove again."));
         }
+        let copies = || match tool {
+            Tool::Snap => snap::copies(package, computer.root),
+            _ => BTreeSet::new(),
+        };
+        let before = copies();
         let ended = match tool {
             Tool::Apt => apt::remove(&now.parts, computer.root, on_start),
+            Tool::Snap => snap::remove(package, computer.root, on_start),
             _ => flatpak::remove(&now.parts, *tool, computer.root, on_start),
         };
         let ended = ended.map_err(|error| Failure::new(format!("{error}."), ""))?;
         let is_there = self.app.is_there(computer);
         match ended {
-            Ended { code: Some(0), .. } if !is_there => Ok(()),
+            Ended { code: Some(0), .. } if !is_there => {
+                Ok(copies().difference(&before).max().copied())
+            }
             // What pkexec says if the user cancels, or may not do this.
             Ended {
                 code: Some(126),
@@ -279,6 +318,7 @@ impl Installed {
         };
         apt::add_all(&mut installed, computer.root);
         flatpak::add_all(&mut installed, computer);
+        snap::add_all(&mut installed, computer.root);
         installed.add_others(computer);
         installed.apps.sort_by_cached_key(App::id);
         installed
@@ -315,7 +355,7 @@ impl Installed {
         }
         let home = &computer.home.path;
         let programs = [".local/bin", ".cargo/bin", "bin"].map(|folder| home.join(folder));
-        let more = ["usr/local/bin", "snap/bin"].map(|folder| computer.root.join(folder));
+        let more = [computer.root.join("usr/local/bin")];
         for path in programs
             .iter()
             .chain(&more)
@@ -343,6 +383,7 @@ impl Installed {
     ) -> Result<Leaving> {
         match app.tool {
             Tool::Apt => apt::leaving(app, self, computer.root, open, counted, stop),
+            Tool::Snap => snap::leaving(app, self, computer, open),
             _ => flatpak::leaving(app, computer, open),
         }
     }
@@ -369,9 +410,9 @@ impl Installed {
     }
 
     /// The folders in the home that are of this app and of no other.
-    pub fn folders(&self, app: &App, computer: Computer, catalog: &Catalog) -> Vec<Folder> {
+    pub fn folders(&self, app: &App, computer: Computer) -> Vec<Folder> {
         let home = computer.home;
-        if app.tool != Tool::Apt {
+        if matches!(app.tool, Tool::Flatpak | Tool::FlatpakUser) {
             return flatpak::folder(app, computer).into_iter().collect();
         }
         let id = app.id();
@@ -382,7 +423,7 @@ impl Installed {
         };
         // In these, Flatpak and Snap say whose a folder is.
         let others = [".var/app", "snap"].map(|place| home.path.join(place));
-        let places = catalog.app_places.iter();
+        let places = computer.catalog.app_places.iter();
         let places = places.filter(|place| !others.contains(place));
         let folders = places.flat_map(|place| {
             let entries = fs::read_dir(place).into_iter().flatten().flatten();
@@ -425,6 +466,7 @@ impl Entry {
             names,
             name: get("Name").to_owned(),
             program: program(get("Exec")).to_owned(),
+            snap: get("X-SnapInstanceName").to_owned(),
             is_hidden: is_true("NoDisplay") || is_true("Hidden") || get("Name").is_empty(),
         })
     }
@@ -456,6 +498,72 @@ fn entries_in(folder: &Path) -> Vec<PathBuf> {
     let paths = entries.map(|entry| entry.path());
     let is_entry = |path: &PathBuf| path.extension().is_some_and(|end| end == "desktop");
     paths.filter(is_entry).collect()
+}
+
+fn names_in(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let folders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+    let mut names: Vec<_> = folders
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// With how much it takes.
+fn scan(folder: &Path, computer: Computer, open: &OpenFiles) -> (Scan, u64) {
+    let scan = Walk {
+        roots: &[folder.to_owned()],
+        only: None,
+        mounts: computer.mounts,
+        homes: &[],
+        open: &open.in_use,
+        stop: &AtomicBool::new(false),
+        progress: &|_| {},
+    }
+    .run();
+    let bytes = scan.folders.first().map_or(0, |folder| folder.totals.disk);
+    (scan, bytes)
+}
+
+/// Those that have something in it open.
+fn programs_in(folder: &Path, open: &OpenFiles) -> Vec<String> {
+    let watch = Watch {
+        stop: &AtomicBool::new(false),
+        on_file: &|| {},
+    };
+    match check_unused(folder, open, watch) {
+        Err(Reason::InUse(programs)) => programs,
+        _ => Vec::new(),
+    }
+}
+
+/// Fails if purgd couldn't become root to remove it.
+fn can_ask(app: &App, root: &Path) -> Result<()> {
+    if geteuid().is_root() || root.join("usr/bin/pkexec").exists() {
+        return Ok(());
+    }
+    let error = format!("purgd can't ask for the password, so {} stays.", app.name);
+    let command = app.tool.command(&app.package);
+    Err(Failure::with_command(error, "Remove it yourself.", command))
+}
+
+/// Runs it with `pkexec`, which asks for the password.
+fn run_as_root(
+    root: &Path,
+    program: &str,
+    words: &[&str],
+    parts: &[String],
+    on_start: &dyn Fn(),
+) -> io::Result<Ended> {
+    let path = root.join("usr/bin").join(program);
+    if geteuid().is_root() {
+        return run(&path, words, parts, Some(program), on_start);
+    }
+    let path = path.to_string_lossy();
+    let words = [&[&*path], words].concat();
+    let pkexec = root.join("usr/bin/pkexec");
+    run(&pkexec, &words, parts, Some(program), on_start)
 }
 
 /// Runs the tool, with the parts at the end of the words.

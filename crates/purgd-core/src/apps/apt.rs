@@ -7,9 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use std::{env, fs, io};
 
-use rustix::process::geteuid;
-
-use super::{App, Entry, Installed, Leaving, Result, Tool, program_name, run};
+use super::{App, Entry, Installed, Leaving, Result, Tool, can_ask, program_name, run_as_root};
 use crate::dpkg::{Installed as Package, Status};
 use crate::failure::Failure;
 use crate::platform::{OpenFiles, id_of, modified};
@@ -234,11 +232,7 @@ pub(super) fn leaving(
             }
         }
     }
-    if !geteuid().is_root() && !root.join("usr/bin/pkexec").exists() {
-        let error = format!("purgd can't ask for the password, so {name} stays.");
-        let command = Tool::Apt.command(package);
-        return Err(Failure::with_command(error, "Remove it yourself.", command));
-    }
+    can_ask(app, root)?;
     let others = parts.iter().filter(|part| name_of(part) != package);
     let mut others: Vec<_> = others.cloned().collect();
     let more = installed.apps.iter();
@@ -253,6 +247,8 @@ pub(super) fn leaving(
         app: app.clone(),
         is_gone: false,
         others,
+        data: None,
+        has_other_people: false,
         bytes,
         newest: modified(&list(root, package).0),
         in_use,
@@ -261,18 +257,5 @@ pub(super) fn leaving(
 }
 
 pub(super) fn remove(parts: &[String], root: &Path, on_start: &dyn Fn()) -> io::Result<Ended> {
-    let dpkg = root.join("usr/bin/dpkg");
-    let words = ["--remove", "--"];
-    if geteuid().is_root() {
-        return run(&dpkg, &words, parts, Some("dpkg"), on_start);
-    }
-    let dpkg = dpkg.to_string_lossy();
-    let words = [&[&*dpkg], &words[..]].concat();
-    run(
-        &root.join("usr/bin/pkexec"),
-        &words,
-        parts,
-        Some("dpkg"),
-        on_start,
-    )
+    run_as_root(root, "dpkg", &["--remove", "--"], parts, on_start)
 }

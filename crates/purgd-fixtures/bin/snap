@@ -1,0 +1,15 @@
+#!/bin/sh
+# Stands in for snap. `no-copies` turns its copies off.
+root=${0%/usr/bin/snap}
+case "$1" in
+    saved)
+        echo "Set  Snap  Age  Version  Rev  Size  Notes"
+        cat "$root/copies" 2> /dev/null
+        exit 0 ;;
+    remove)
+        mkdir -p "$root/gone"
+        mv "$root/var/lib/snapd/snaps/$2"_*.snap "$root/snap/$2" "$root/gone/" || exit 1
+        [ ! -e "$root/me/snap/$2" ] || mv "$root/me/snap/$2" "$root/gone/data"
+        [ -e "$root/no-copies" ] || echo "7    $2  0s  1.0  12  5MB  auto" >> "$root/copies" ;;
+    *) exit 2 ;;
+esac

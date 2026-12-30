@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use clap::Args;
-use purgd_core::engine::{App, Engine, Failure, Found, Group, Report, quote};
+use purgd_core::engine::{App, Data, Engine, Failure, Found, Group, Leaving, Report, quote};
 use serde_json::json;
 
 use crate::Outcome;
@@ -69,9 +69,9 @@ pub fn remove(engine: &Engine, screen: &mut Screen, args: &RemoveArgs) -> Outcom
             if !screen.options.json {
                 let head = vec![Vec::new(), head(&found, &report, is_clear), Vec::new()];
                 let others = found.apps.iter().map(|leaver| &leaver.app);
-                let others = others.filter(|app| !app.others.is_empty());
+                let others = others.filter(|app| !app.others.is_empty() || app.data.is_some());
                 let others: Vec<_> = others
-                    .map(|app| vec![yellow("!  "), plain(app.about())])
+                    .map(|app| vec![yellow("!  "), plain(about(app))])
                     .collect();
                 let gap = vec![Vec::new()];
                 let gap_before = if others.is_empty() {
@@ -111,6 +111,31 @@ fn which(name: &str, apps: &[App]) -> Failure {
     )
 }
 
+/// About the row of an app.
+pub fn about(app: &Leaving) -> String {
+    let data = app
+        .data
+        .map(|data| format!(", its data goes too{}", how_much(data)));
+    app.about() + &data.unwrap_or_default()
+}
+
+/// ", at least 6 MB", or nothing if purgd sees none.
+fn how_much(data: Data) -> String {
+    match (data.bytes, data.has_unseen) {
+        (0, _) => String::new(),
+        (bytes, true) => format!(", at least {}", size(bytes)),
+        (bytes, false) => format!(", {}", size(bytes)),
+    }
+}
+
+/// What the question says if the tool deletes the data too. `whose` is "Its" or a name.
+pub fn about_data(app: &Leaving, whose: &str) -> Option<String> {
+    let much = how_much(app.data?);
+    Some(format!(
+        "{whose} data goes too{much}, for everyone on this computer, and can't be restored.\n"
+    ))
+}
+
 /// Without a question, nothing may go that the user didn't name, and nothing that runs.
 fn check_alone(found: &Found) -> Result<(), Failure> {
     for leaver in &found.apps {
@@ -135,6 +160,22 @@ fn check_alone(found: &Found) -> Result<(), Failure> {
                     "To see all that goes with {}, run it without --yes.",
                     app.name
                 ),
+                format!("purgd remove {}", quote(&app.id())),
+            ));
+        }
+        let lost = match leaver.app.data {
+            Some(data) if data.bytes > 0 || data.has_unseen => {
+                Some(format!("its data would go too{}", how_much(data)))
+            }
+            _ if leaver.app.has_other_people => {
+                Some("other people on this computer could lose their data of it".to_owned())
+            }
+            _ => None,
+        };
+        if let Some(lost) = lost {
+            return Err(Failure::with_command(
+                format!("{} stays: {lost}.", app.name),
+                "To answer that yourself, run it without --yes.",
                 format!("purgd remove {}", quote(&app.id())),
             ));
         }

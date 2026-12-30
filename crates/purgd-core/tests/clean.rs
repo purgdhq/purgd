@@ -63,6 +63,7 @@ impl Setup {
             root: &self.fixture.root(),
             home: &self.home,
             mounts: &[],
+            catalog: &self.catalog,
         };
         let trash = Trash::new(&self.home, &[]);
         apply(plan, &self.catalog, computer, &trash, store, &RUN, on_item)

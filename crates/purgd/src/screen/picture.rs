@@ -87,7 +87,7 @@ impl Screen {
         let buttons: Vec<Line> = buttons.collect();
         let line = [&[bold("?  ")], question].concat();
         let mut lines = self.fold(line, self.width.saturating_sub(1));
-        if !more.is_empty() {
+        for more in more.lines() {
             let more = vec![plain("   "), plain(more)];
             lines.extend(self.fold(more, self.width.saturating_sub(1)));
         }

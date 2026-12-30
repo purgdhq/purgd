@@ -78,6 +78,9 @@ pub struct Action {
     pub item: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app: Option<App>,
+    /// The number of the copy that snapd kept of the data. Not in the log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy: Option<u64>,
     /// Why the log doesn't say that this was done.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unlogged: Option<String>,
@@ -152,6 +155,7 @@ impl Action {
             result,
             item: None,
             app: None,
+            copy: None,
             unlogged: None,
             run: 0,
         }
@@ -367,6 +371,7 @@ impl Store {
                     .get::<_, Option<String>>(10)?
                     .and_then(|app| serde_json::from_str::<Logged>(&app).ok())
                     .map(App::from),
+                copy: None,
                 unlogged: None,
             })
         })?;

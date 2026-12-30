@@ -435,3 +435,93 @@ fn what_dpkg_left_halfway_is_for_apt() {
         "sudo apt remove slack-desktop"
     );
 }
+
+#[test]
+fn a_snap_goes_with_its_data() {
+    let fixture = slack()
+        .with_snap("notes", "Notes", "strict")
+        .text("me/snap/notes/12/mine", "mine")
+        .text("me/.config/notes/a", "of another one");
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["notes"]).unwrap();
+    // It never keeps anything outside its own folder.
+    let menu = "var/lib/snapd/desktop/applications/notes_notes.desktop";
+    assert_eq!(rows(&found, &fixture), owned(&[(Group::App, menu)]));
+    let app = &found.apps[0].app;
+    assert!(app.data.unwrap().bytes > 0 && !app.has_other_people);
+    let plan = plan_all(&found);
+    // An older copy says nothing about this one.
+    write(
+        &fixture.root().join("copies"),
+        "3  notes  90d  1.0  9  5MB  auto\n",
+    );
+    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    assert_eq!((action.result, action.copy), (Status::Done, Some(7)));
+    assert!(action.bytes >= 9_000_000);
+    assert!(engine.gone().unwrap().apps.is_empty());
+
+    let fixture = slack()
+        .with_snap("notes", "Notes", "strict")
+        .text("no-copies", "")
+        .text("copies", "3  notes  90d  1.0  9  5MB  auto\n");
+    let engine = common::engine(&fixture);
+    let plan = plan_all(&leaving(&engine, &["notes"]).unwrap());
+    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    assert_eq!((action.result, action.copy), (Status::Done, None));
+}
+
+#[test]
+fn a_snap_with_something_that_stays_is_not_removed() {
+    let snap = || slack().with_snap("web", "Web", "strict");
+    let rule = "[[entry]]\nname = 'Mine'\npath = '~/snap/web/common/mine'\nprotect = true\n";
+    for (file, rules) in [
+        ("me/snap/web/common/.mozilla/a", ""),
+        ("me/snap/web/12/.config/chromium/a", ""),
+        ("me/snap/web/common/mine/a", rule),
+    ] {
+        let fixture = snap().text(file, "secret");
+        write_rules(&fixture, rules);
+        let error = leaving(&engine(&fixture), &["web"]).err().unwrap();
+        assert!(error.error.contains("which has to stay"), "{}", error.error);
+        assert_eq!(error.command, "sudo snap remove web");
+    }
+    // Also if that is only known after the question.
+    let fixture = snap().text("me/snap/web/common/mine/a", "secret");
+    let engine = engine(&fixture);
+    let plan = plan_all(&leaving(&engine, &["web"]).unwrap());
+    write_rules(&fixture, rule);
+    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    assert!(matches!(action.result, Status::Failed(_)));
+    assert!(home(&fixture).join("snap/web/common/mine/a").exists());
+}
+
+#[test]
+fn a_classic_snap_has_folders_with_its_name() {
+    let fixture = slack()
+        .with_snap("code", "Code", "classic")
+        .text("me/.config/Code/a", "a");
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["code"]).unwrap();
+    assert_eq!(rows(&found, &fixture)[1].1, "me/.config/Code");
+    let ticked = [found.apps[0].items[0]].into();
+    let plan = found.plan(&ticked, &HashSet::new());
+    engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    assert_eq!(engine.gone().unwrap().apps.len(), 1);
+}
+
+#[test]
+fn a_snap_can_be_of_other_people_too() {
+    let people = "root:x:0:0::/root:/bin/sh\nme:x:1000:1000::/me:/bin/sh\n\
+        nobody:x:65534:65534::/snap:/bin/sh\n";
+    let snap = slack().with_snap("notes", "Notes", "strict").dir("root");
+    let fixture = snap.text("etc/passwd", people);
+    let has_others = |fixture: &Fixture| {
+        let engine = engine(fixture);
+        let found = leaving(&engine, &["notes"]).unwrap();
+        found.apps[0].app.has_other_people
+    };
+    assert!(!has_others(&fixture));
+    let more = format!("{people}you:x:1001:1001::/people/you:/bin/sh\n");
+    let fixture = fixture.text("etc/passwd", &more).dir("people/you");
+    assert!(has_others(&fixture));
+}

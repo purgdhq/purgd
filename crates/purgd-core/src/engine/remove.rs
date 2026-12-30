@@ -31,6 +31,7 @@ impl Engine {
             root: &self.root,
             home: &self.home,
             mounts: &self.mounts,
+            catalog: &self.catalog,
         }
     }
 
@@ -54,7 +55,7 @@ impl Engine {
                         "There is no app called {} that purgd can remove.",
                         quote(name)
                     ),
-                    "Use its name in your menu. purgd removes apps from apt and Flatpak.",
+                    "Use its name in your menu. purgd removes apps from apt, Flatpak and Snap.",
                 )),
             }
         });
@@ -87,7 +88,7 @@ impl Engine {
 
     fn found_of(&self, apps: Vec<Leaving>, installed: &Installed) -> Result<Found<'_>> {
         let folders = apps.iter().map(|leaving| {
-            let folders = installed.folders(&leaving.app, self.computer(), &self.catalog);
+            let folders = installed.folders(&leaving.app, self.computer());
             let folders = folders.into_iter().map(|folder| {
                 let entry = entry_of(&folder, &leaving.app);
                 (folder.path, entry)
@@ -118,8 +119,15 @@ impl Engine {
         action.app = Some(leaving.app.clone());
         // Without a log, nothing is removed.
         let row = store.log(None, &action)?;
-        action.result = match leaving.remove(self.computer(), &self.stop, on_start) {
-            Ok(()) => Status::Done,
+        let computer = Computer {
+            catalog: &self.catalog.reloaded(),
+            ..self.computer()
+        };
+        action.result = match leaving.remove(computer, &self.stop, on_start) {
+            Ok(copy) => {
+                action.copy = copy;
+                Status::Done
+            }
             Err(why) => Status::Failed(why),
         };
         if action.result == Status::Done {
@@ -175,7 +183,11 @@ impl Found<'_> {
             ("<package>", package),
             ("<tool>", tool.name()),
         ];
-        let entry: Cow<Entry> = Cow::Owned(filled(&BUILT_IN.app.itself, &texts));
+        let mut entry = filled(&BUILT_IN.app.itself, &texts);
+        if app.data.is_some() {
+            entry.if_removed += ". Its data goes too and can't be restored";
+        }
+        let entry: Cow<Entry> = Cow::Owned(entry);
         // One that is gone is where it left something.
         let place = folders
             .first()

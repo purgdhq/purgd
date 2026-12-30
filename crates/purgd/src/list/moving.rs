@@ -12,6 +12,7 @@ use super::List;
 use super::tree::What;
 use crate::Outcome;
 use crate::moves::{Moves, Row};
+use crate::remove::about_data;
 use crate::screen::{FEW, Line, NAME, Screen, Span, Style, bold, dim, green, next, plain, red};
 use crate::text::{count, names, size, width_of};
 
@@ -169,7 +170,7 @@ impl List<'_> {
             [] => {
                 let what = format!("{}, {bytes}", count(going.moves.len(), "item"));
                 let question = [plain("Move "), bold(what), plain(" to the Trash?")];
-                (question, "", "Move to Trash")
+                (question, String::new(), "Move to Trash")
             }
             apps => {
                 let what = format!("{}, {bytes}", names(apps, apps.len(), " and "));
@@ -177,6 +178,12 @@ impl List<'_> {
                     1 => "The app can't be restored from the Trash. You can install it again.",
                     _ => "The apps can't be restored from the Trash. You can install them again.",
                 };
+                let gone = going.nodes.iter().filter_map(|i| self.app_of(*i));
+                let data = gone.filter_map(|app| match apps.len() {
+                    1 => about_data(app, "Its"),
+                    _ => about_data(app, &format!("{}'s", app.app.name)),
+                });
+                let more = data.collect::<String>() + more;
                 ([plain("Remove "), bold(what), plain("?")], more, "Remove")
             }
         };
@@ -189,7 +196,7 @@ impl List<'_> {
         }
         lines.extend(self.notes(screen));
         let keys = "Enter confirms, Esc edits the list";
-        lines.extend(screen.question(&question, more, &buttons, going.button, keys));
+        lines.extend(screen.question(&question, &more, &buttons, going.button, keys));
         lines
     }
 
@@ -350,6 +357,14 @@ impl List<'_> {
         }
         if !removed.is_empty() {
             self.say_what_stayed(&removed, going, &is_done, screen);
+            let is_quiet = screen.options.quiet;
+            for action in results.iter().filter(|_| !is_quiet) {
+                if let (Some(copy), Some(app)) = (action.copy, &action.app) {
+                    let text = format!("   snap kept a copy of the data of {}. ", app.name);
+                    let command = format!("sudo snap restore {copy}");
+                    screen.print([plain(text + "To get it back: "), bold(command)]);
+                }
+            }
             if results
                 .iter()
                 .any(|a| a.what == Kind::Clean && a.result == Status::Done)

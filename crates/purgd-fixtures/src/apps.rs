@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use super::Fixture;
 
-const TOOLS: [&str; 4] = ["apt-get", "dpkg", "flatpak", "pkexec"];
+const TOOLS: [&str; 5] = ["apt-get", "dpkg", "flatpak", "pkexec", "snap"];
 
 impl Fixture {
     /// Slack from apt, and Clock from Flatpak. The home is `me`.
@@ -57,6 +57,32 @@ impl Fixture {
         fixture
             .text("var/lib/dpkg/status", &text)
             .text(&format!("var/lib/dpkg/info/{name}.list"), &list)
+    }
+
+    /// A snap in two revisions, in the menu as `title`, that did not save anything yet.
+    pub fn with_snap(self, name: &str, title: &str, confinement: &str) -> Self {
+        let now = SystemTime::now();
+        let entry = format!("Name={title}\nExec=/snap/bin/{name} %U\nX-SnapInstanceName={name}");
+        let about = format!("name: {name}\nconfinement: {confinement}\n");
+        self.file(
+            &format!("var/lib/snapd/snaps/{name}_11.snap"),
+            4_000_000,
+            now,
+        )
+        .file(
+            &format!("var/lib/snapd/snaps/{name}_12.snap"),
+            5_000_000,
+            now,
+        )
+        .text(&format!("snap/{name}/12/meta/snap.yaml"), &about)
+        .symlink(&format!("snap/{name}/current"), "12")
+        .symlink(&format!("snap/bin/{name}"), "/usr/bin/snap")
+        .symlink(&format!("me/snap/{name}/current"), "12")
+        .dir(&format!("me/snap/{name}/common"))
+        .text(
+            &format!("var/lib/snapd/desktop/applications/{name}_{name}.desktop"),
+            &entry_text(&entry),
+        )
     }
 
     /// For everyone, in the menu.

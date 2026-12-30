@@ -195,7 +195,6 @@ fn an_inner_finding_is_not_taken_along() {
     let rules = "[[entry]]\nname = 'Inner'\npath = '~/.npm/_npx/mine'\nwhat = 'x'\nif-removed = 'x'\n\
         verdict = 'review'\n";
     let setup = Setup::new("me/.npm/_npx/mine/a me/.npm/_npx/b", rules);
-    let inner = setup.path("me/.npm/_npx/mine");
     let steps = |paths: &str| {
         let plan = setup.plan(paths);
         plan.items
@@ -204,7 +203,7 @@ fn an_inner_finding_is_not_taken_along() {
             .collect::<Vec<_>>()
     };
     let names_inner = |step: &Step| match step {
-        Step::Refused(reason) => reason.to_string().starts_with(inner.to_str().unwrap()),
+        Step::Refused(reason) => reason.to_string().starts_with("~/.npm/_npx/mine is inside"),
         _ => false,
     };
     assert!(names_inner(&steps("me/.npm/_npx")[0]));
@@ -214,7 +213,7 @@ fn an_inner_finding_is_not_taken_along() {
     let both = setup.plan("me/.npm/_npx !me/.npm/_npx/mine");
     assert!(both.items.iter().all(|item| item.step == Step::Ready));
     // The inner one is in use, so the outer one stays as well.
-    let program = Running::holding(&inner.join("a"));
+    let program = Running::holding(&setup.path("me/.npm/_npx/mine/a"));
     let results = setup.apply(&both);
     assert!(
         results[0]

@@ -658,7 +658,8 @@ fn one_always_stays() {
         });
         let refused: Vec<_> = refused.collect();
         assert_eq!(refused.len(), 2);
-        assert!(refused[0].ends_with("in/kept would move too, and then both are gone."));
+        let why = "~/Downloads/in/kept would move too, and then both are gone.";
+        assert_eq!(refused[0], why);
         // A folder around both is a folder like any other, ticked with the copy or alone.
         for ticked in [
             &["Downloads/in"][..],

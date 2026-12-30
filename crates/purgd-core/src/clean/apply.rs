@@ -11,6 +11,7 @@ use crate::apps::Computer;
 use crate::assess::Source;
 use crate::catalog::Catalog;
 use crate::copies;
+use crate::failure::shown;
 use crate::failure::{Failure, Reason};
 use crate::leftovers::versions::{is_version, old_versions};
 use crate::platform::{FileId, OpenFiles, id_of};
@@ -43,7 +44,7 @@ pub fn apply(
         let inner = stayed.iter().find(|inner| inner.starts_with(&item.path));
         let checked = match inner {
             Some(inner) => {
-                let error = format!("{} is inside and has to stay.", inner.display());
+                let error = format!("{} is inside and has to stay.", shown(inner, &catalog.home));
                 Err(Failure::new(error, "").into())
             }
             None => check(

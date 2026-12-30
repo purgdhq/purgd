@@ -230,9 +230,9 @@ fn a_folder_with_something_that_stays_is_not_cleaned_as_a_whole() {
     let Assessment { findings, .. } = judge(&scan, &catalog);
     list(&scan, &findings);
     for (path, reason) in [
-        ("go/pkg/mod", "me/go/pkg/mod/mine"),
-        (".cargo/registry", "me/.cargo/registry/kept"),
-        ("rust/target", "me/rust/target/keep"),
+        ("go/pkg/mod", "~/go/pkg/mod/mine"),
+        (".cargo/registry", "~/.cargo/registry/kept"),
+        ("rust/target", "~/rust/target/keep"),
         (".npm/_cacache", "My note"),
         (".npm/_npx", "Your rule on line 14"),
     ] {

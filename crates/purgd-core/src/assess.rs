@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::apps::Leaving;
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, Verdict};
+use crate::failure::shown;
 use crate::platform::{FileId, OpenFiles, is_hidden};
 use crate::unknown;
 pub use crate::unknown::Rows;
@@ -514,7 +515,7 @@ impl<'a> Assessor<'a, '_> {
         for (i, finding) in self.findings.iter_mut().enumerate().rev() {
             let mut kept = mem::take(&mut inside[i]);
             if finding.verdict.stays() {
-                kept = vec![finding.path.display().to_string()];
+                kept = vec![shown(&finding.path, &self.catalog.home)];
             } else {
                 if kept.is_empty() && finding.source != Source::OfApp {
                     // Not in the scan. It could be a small file, or not exist.

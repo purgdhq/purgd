@@ -16,6 +16,7 @@ pub(crate) use self::look::{check_unused, open_quietly, shares_all};
 use crate::apps::Leaving;
 use crate::assess::{Assessment, Finding, Source};
 use crate::catalog::{Catalog, Clean, Entry, Verdict};
+use crate::failure::shown;
 use crate::failure::{Failure, Reason};
 use crate::platform::{FileId, OpenFiles};
 
@@ -71,8 +72,11 @@ impl Plan {
         is_asked: bool,
         inner: Option<&Path>,
     ) {
+        let home = &checks.catalog.home;
         let step = match next_step(finding, checks, is_asked) {
-            Step::Ready => inner.map_or(Step::Ready, |inner| Step::Refused(would_move_too(inner))),
+            Step::Ready => inner.map_or(Step::Ready, |inner| {
+                Step::Refused(would_move_too(inner, home))
+            }),
             step => step,
         };
         let mut item = plan_item(finding, step);
@@ -87,7 +91,7 @@ impl Plan {
                 if let Some(other) = &copy.copy_of
                     && other.starts_with(&item.path)
                 {
-                    copy.step = Step::Refused(both_would_move(other));
+                    copy.step = Step::Refused(both_would_move(other, home));
                 }
             }
             let shared = shared([&item.path], &HashSet::new(), checks.watch);
@@ -172,7 +176,7 @@ pub fn plan(
     let mut items = Vec::new();
     for (i, finding) in findings.iter().enumerate().rev() {
         let step = steps.remove(&i).map(|step| match step {
-            Step::Ready => alone(finding, stays[i], &may_move),
+            Step::Ready => alone(finding, stays[i], &may_move, &checks.catalog.home),
             step => step,
         });
         // A folder can go with all copies in it.
@@ -216,28 +220,28 @@ fn leave_out_inside(items: &mut Vec<PlanItem>) {
 
 /// Refuses what is ready if something else in the plan speaks against it: `inner` is inside it and
 /// doesn't move on its own.
-fn alone(finding: &Finding, inner: Option<&Path>, may_move: &HashSet<&Path>) -> Step {
+fn alone(finding: &Finding, inner: Option<&Path>, may_move: &HashSet<&Path>, home: &Path) -> Step {
     let other = finding.may_be_duplicate_of.as_deref();
     if let Some(inner) = inner {
-        return Step::Refused(would_move_too(inner));
+        return Step::Refused(would_move_too(inner, home));
     } else if let Some(other) = other.filter(|other| {
         let mut around = other.ancestors();
         around.any(|path| may_move.contains(path))
     }) {
-        return Step::Refused(both_would_move(other));
+        return Step::Refused(both_would_move(other, home));
     }
     Step::Ready
 }
 
-fn would_move_too(inner: &Path) -> Reason {
-    let error = format!("{} is inside and would move too.", inner.display());
+fn would_move_too(inner: &Path, home: &Path) -> Reason {
+    let error = format!("{} is inside and would move too.", shown(inner, home));
     Failure::new(error, "Select both.").into()
 }
 
-fn both_would_move(other: &Path) -> Reason {
+fn both_would_move(other: &Path, home: &Path) -> Reason {
     let error = format!(
         "{} would move too, and then both are gone.",
-        other.display()
+        shown(other, home)
     );
     Failure::new(error, "Choose only one.").into()
 }

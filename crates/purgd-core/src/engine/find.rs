@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use super::{Failure, Result};
+use crate::failure::shown;
 
 /// Finds the only item a text can mean: by path, id, its first words, its own name, or a folder
 /// that it is in.
@@ -35,7 +36,7 @@ pub fn find(text: &str, home: &Path, items: &[(&str, &Path)]) -> Result<Option<u
             let is_one_path = found.iter().all(|i| items[*i].1 == items[found[0]].1);
             let names = found.iter().take(5).map(|i| match is_one_path {
                 true => items[*i].0.to_owned(),
-                false => items[*i].1.display().to_string(),
+                false => shown(items[*i].1, home),
             });
             let names = names.collect::<Vec<_>>().join(", ");
             let error = format!("{text} can mean {} things: {names}.", found.len());

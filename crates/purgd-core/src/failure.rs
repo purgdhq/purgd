@@ -1,5 +1,6 @@
 use std::fmt;
 use std::io;
+use std::path::Path;
 
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
@@ -22,6 +23,14 @@ pub enum Reason {
     /// By these programs.
     InUse(Vec<String>),
     Other(Failure),
+}
+
+/// A path as people read it, with `~` for their home.
+pub(crate) fn shown(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(inside) if !inside.as_os_str().is_empty() => format!("~/{}", inside.display()),
+        _ => path.display().to_string(),
+    }
 }
 
 pub(crate) const BAD_RULES: &str =

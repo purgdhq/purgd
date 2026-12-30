@@ -11,6 +11,7 @@ use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use super::place;
 use crate::catalog::Catalog;
 use crate::failure::Failure;
+use crate::failure::shown;
 use crate::platform::FileState;
 
 /// Fails if there is a symlink anywhere in the path.
@@ -44,7 +45,7 @@ pub(crate) fn compare(
     stop: &AtomicBool,
     progress: &dyn Fn(u64),
 ) -> Result<[FileState; 2], Failure> {
-    let shown = other.display();
+    let shown = shown(other, &catalog.home);
     let fail = |text: String| Failure::new(text, "");
     let unsure = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound => fail(format!("The other one is gone: {shown}")),

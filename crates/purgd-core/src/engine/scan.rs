@@ -12,6 +12,7 @@ use crate::assess::{Assessment, Source, assess};
 use crate::copies::{self, LeftOut};
 use crate::downloads::{self, InUse, Search};
 use crate::dpkg;
+use crate::failure::shown;
 use crate::hidden::{self, Hidden};
 use crate::leftovers::versions::{self, is_pin, is_version, old_versions};
 use crate::leftovers::{self, Places};
@@ -61,7 +62,7 @@ impl Engine {
     ) -> Result<Found<'_>> {
         let folder = self.real_path(folder)?;
         if !folder.is_dir() {
-            let error = format!("{} is not a folder.", folder.display());
+            let error = format!("{} is not a folder.", shown(&folder, &self.home.path));
             return Err(Failure::new(error, "Name the folder that it is in."));
         }
         let items = [folder.clone()].into();
@@ -162,18 +163,21 @@ impl Engine {
         if let Some(failure) = self.not_scanned(&full) {
             return Err(failure);
         }
-        let shown = full.display();
+        let named = shown(&full, &self.home.path);
         match fs::canonicalize(&full) {
             Ok(real) if real == full => Ok(full),
             Ok(real) => {
-                let error = format!("{shown} goes through a link.");
-                let next = format!("Use the real path instead: {}", real.display());
+                let error = format!("{named} goes through a link.");
+                let next = format!(
+                    "Use the real path instead: {}",
+                    shown(&real, &self.home.path)
+                );
                 Err(Failure::new(error, next))
             }
             Err(error) => {
                 let next = "Check that it exists and that you are allowed to read it.";
                 Err(Failure::new(
-                    format!("Can't look at {shown}: {error}."),
+                    format!("Can't look at {named}: {error}."),
                     next,
                 ))
             }
@@ -185,7 +189,7 @@ impl Engine {
         let mount = mount_holding(&self.mounts, path)?;
         let home = mount_holding(&self.mounts, &self.home.path);
         let is_home = home.is_some_and(|home| home.id == mount.id);
-        let shown = path.display();
+        let named = shown(path, &self.home.path);
         let kind = match mount.kind {
             MountKind::Network => "a network drive",
             MountKind::External if !is_home => "a separate drive",
@@ -193,13 +197,13 @@ impl Engine {
             MountKind::Virtual if !is_home => "something other than a disk",
             _ => {
                 let other = mount.duplicate_of.as_ref().filter(|_| !is_home)?;
-                let error = format!("{shown} is also somewhere else, and purgd looks there.");
-                let next = format!("It is what is in {}.", other.display());
+                let error = format!("{named} is also somewhere else, and purgd looks there.");
+                let next = format!("It is what is in {}.", shown(other, &self.home.path));
                 return Some(Failure::new(error, next));
             }
         };
         Some(Failure::new(
-            format!("{shown} is on {kind} that purgd doesn't scan."),
+            format!("{named} is on {kind} that purgd doesn't scan."),
             "It only scans the drives that your system and your home folder are on.",
         ))
     }

@@ -16,6 +16,7 @@ use crate::assess::{About, Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, Size, Verdict};
 use crate::clean::CANNOT_READ;
 use crate::downloads::InUse;
+use crate::failure::shown;
 use crate::hidden::Hidden;
 use crate::platform::id_of;
 use crate::store::SavedScan;
@@ -124,13 +125,6 @@ pub(super) fn cannot_move(finding: &Finding) -> Option<&'static str> {
         Some(UNREAD)
     } else {
         None
-    }
-}
-
-fn shown(path: &Path, home: &Path) -> String {
-    match path.strip_prefix(home) {
-        Ok(inside) if !inside.as_os_str().is_empty() => format!("~/{}", inside.display()),
-        _ => path.display().to_string(),
     }
 }
 

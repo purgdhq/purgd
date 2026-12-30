@@ -13,6 +13,7 @@ use super::{Failure, Found, Item, Order, Report, Result};
 use crate::assess::{Finding, Source};
 use crate::catalog::{Clean, Verdict};
 use crate::clean::open_quietly;
+use crate::failure::shown;
 use crate::platform::{entries, id_of, is_folder, on_disk};
 use crate::unknown::{self, HAS_TO_STAY, Lock};
 use crate::walker::{Totals, last_change};
@@ -229,7 +230,10 @@ impl Found<'_> {
         let mut all = known.here.iter().chain(&known.inside);
         match all.find(|finding| finding.verdict.stays()) {
             Some(finding) => {
-                let why = format!("This has to stay: {}.", finding.path.display());
+                let why = format!(
+                    "This has to stay: {}.",
+                    shown(&finding.path, &self.engine.home.path)
+                );
                 Some(Lock::new(HAS_TO_STAY, why))
             }
             // purgd knows it, but it has no row, such as when a program uses it.
@@ -274,7 +278,7 @@ impl Found<'_> {
         match found.scan.find(path) {
             Some(at) => work(&found, at),
             None => Err(Failure::new(
-                format!("Can't look at {}.", path.display()),
+                format!("Can't look at {}.", shown(path, &self.engine.home.path)),
                 "Check that it exists and that you are allowed to read it.",
             )),
         }

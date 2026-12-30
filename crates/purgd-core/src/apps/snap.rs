@@ -14,6 +14,7 @@ use super::{
 };
 use crate::catalog::Catalog;
 use crate::failure::Failure;
+use crate::failure::shown;
 use crate::platform::{OpenFiles, PEOPLE, entries, folders_in, is_missing, modified, on_disk};
 use crate::run::{Ended, Output, output};
 use crate::walker::NEVER;
@@ -106,7 +107,7 @@ fn has_files(folder: &Path, catalog: &Catalog) -> Result<bool> {
         if catalog.has_name(name) && catalog.kept_of_app(&path).is_some() {
             let error = format!(
                 "Snap would also delete {}, which has to stay.",
-                path.display()
+                shown(&path, &catalog.home)
             );
             return Err(Failure::new(error, ""));
         }
@@ -133,7 +134,7 @@ pub(super) fn leaving(
         let kept = computer.catalog.kept_of_app(&folder).map(|_| {
             let error = format!(
                 "Snap would also delete {}, which has to stay.",
-                folder.display()
+                shown(&folder, home)
             );
             Failure::new(error, "")
         });

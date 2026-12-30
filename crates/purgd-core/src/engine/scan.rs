@@ -384,7 +384,8 @@ impl Engine {
             now: (self.now)(),
             stop: &self.stop,
         };
-        let left_out = copies::add(&search, &mut assessment.findings, copies::MOST_TIME);
+        let mut left_out = copies::add(&search, &mut assessment.findings, copies::MOST_TIME);
+        assessment.same = std::mem::take(&mut left_out.same);
         let in_use = downloads::add(&search, &mut assessment.findings);
         (assessment, left_out, in_use)
     }

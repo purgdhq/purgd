@@ -14,7 +14,7 @@ pub use self::look::Watch;
 use self::look::shared;
 pub(crate) use self::look::{check_unused, open_quietly, shares_all};
 use crate::apps::Leaving;
-use crate::assess::{Assessment, Finding, Source};
+use crate::assess::{Assessment, Finding, SameFiles, Source};
 use crate::catalog::{Catalog, Clean, Entry, Verdict};
 use crate::failure::shown;
 use crate::failure::{Failure, Reason};
@@ -63,6 +63,37 @@ impl Plan {
             .sort_by_key(|item| (!item.is_app(), item.itself().is_none()));
     }
 
+    /// Safety rule 3: of files that are the same, one always stays, whatever a list has ticked. If
+    /// only folders around them go, those are folders like any other.
+    pub(crate) fn keep_one_of(&mut self, same: &[SameFiles], home: &Path) {
+        for same in same {
+            let going: Vec<_> = self.ready().map(|item| &*item.path).collect();
+            let goes = |path: &&Path| path.ancestors().any(|around| going.contains(&around));
+            let stay: Vec<_> = same.paths().filter(|path| !goes(path)).collect();
+            let stay: Vec<_> = stay.into_iter().map(Path::to_owned).collect();
+            let is_one = |path: &Path| same.paths().any(|one| one == path);
+            // The folder that takes the last other one along.
+            let mut folders = going.iter().filter(|path| !is_one(path));
+            let folder = folders.find(|folder| same.paths().any(|one| one.starts_with(folder)));
+            let error = match folder {
+                Some(folder) => {
+                    let folder = shown(folder, home);
+                    format!("{folder} goes with its last other copy, and one has to stay.")
+                }
+                None => "All copies of it would go, and one has to stay.".to_owned(),
+            };
+            let items = self.items.iter_mut();
+            let items = items.filter(|item| is_one(&item.path));
+            for item in items.filter(|item| item.step == Step::Ready) {
+                if stay.is_empty() {
+                    let why = Failure::new(error.clone(), "Untick one.");
+                    item.step = Step::Refused(why.into());
+                }
+                item.same.clone_from(&stay);
+            }
+        }
+    }
+
     /// Puts one more in its place in the order, after all that is inside it. It must not be in
     /// another one. `inner` is inside and doesn't move on its own.
     pub(crate) fn add(
@@ -74,26 +105,13 @@ impl Plan {
     ) {
         let home = &checks.catalog.home;
         let step = match next_step(finding, checks, is_asked) {
-            Step::Ready => inner.map_or(Step::Ready, |inner| {
-                Step::Refused(would_move_too(inner, home))
-            }),
+            Step::Ready => alone(inner, home),
             step => step,
         };
         let mut item = plan_item(finding, step);
         if item.step == Step::Ready {
             self.items
-                .retain(|copy| copy.copy_of.is_none() || !copy.path.starts_with(&item.path));
-            for copy in self
-                .items
-                .iter_mut()
-                .filter(|other| other.step == Step::Ready)
-            {
-                if let Some(other) = &copy.copy_of
-                    && other.starts_with(&item.path)
-                {
-                    copy.step = Step::Refused(both_would_move(other, home));
-                }
-            }
+                .retain(|copy| copy.source != Source::Copy || !copy.path.starts_with(&item.path));
             let shared = shared([&item.path], &HashSet::new(), checks.watch);
             self.may_free_more |= shared > 0;
             item.bytes = item.bytes.saturating_sub(shared);
@@ -117,8 +135,8 @@ pub struct PlanItem {
     pub entry: Entry,
     /// What it is called once it was checked.
     name: String,
-    /// It only moves if this one is still the same.
-    pub copy_of: Option<PathBuf>,
+    /// Files that are the same and not in the plan. A copy only moves if one of them still is.
+    same: Vec<PathBuf>,
     /// When it was last changed, for what is judged by itself and not by its place. It only moves
     /// if that is still so.
     last_change: Option<i64>,
@@ -168,15 +186,12 @@ pub fn plan(
         .iter()
         .map(|i| (*i, next_step(&findings[*i], checks, is_asked)));
     let mut steps: HashMap<_, _> = steps.collect();
-    let is_used = |i: &usize| matches!(steps[i], Step::Refused(Reason::InUse(_)));
-    let may_move = selection.iter().filter(|i| !is_used(i));
-    let may_move: HashSet<_> = may_move.map(|i| &*findings[*i].path).collect();
     // For each finding, one inside it that doesn't move on its own.
     let mut stays: Vec<Option<&Path>> = vec![None; findings.len()];
     let mut items = Vec::new();
     for (i, finding) in findings.iter().enumerate().rev() {
         let step = steps.remove(&i).map(|step| match step {
-            Step::Ready => alone(finding, stays[i], &may_move, &checks.catalog.home),
+            Step::Ready => alone(stays[i], &checks.catalog.home),
             step => step,
         });
         // A folder can go with all copies in it.
@@ -214,36 +229,16 @@ fn leave_out_inside(items: &mut Vec<PlanItem>) {
     let going: HashSet<_> = going.map(|item| item.path.clone()).collect();
     items.retain(|item| {
         let mut around = item.path.ancestors().skip(1);
-        item.copy_of.is_none() || !around.any(|folder| going.contains(folder))
+        item.source != Source::Copy || !around.any(|folder| going.contains(folder))
     });
 }
 
-/// Refuses what is ready if something else in the plan speaks against it: `inner` is inside it and
-/// doesn't move on its own.
-fn alone(finding: &Finding, inner: Option<&Path>, may_move: &HashSet<&Path>, home: &Path) -> Step {
-    let other = finding.may_be_duplicate_of.as_deref();
-    if let Some(inner) = inner {
-        return Step::Refused(would_move_too(inner, home));
-    } else if let Some(other) = other.filter(|other| {
-        let mut around = other.ancestors();
-        around.any(|path| may_move.contains(path))
-    }) {
-        return Step::Refused(both_would_move(other, home));
-    }
-    Step::Ready
-}
-
-fn would_move_too(inner: &Path, home: &Path) -> Reason {
-    let error = format!("{} is inside and would move too.", shown(inner, home));
-    Failure::new(error, "Select both.").into()
-}
-
-fn both_would_move(other: &Path, home: &Path) -> Reason {
-    let error = format!(
-        "{} would move too, and then both are gone.",
-        shown(other, home)
-    );
-    Failure::new(error, "Choose only one.").into()
+/// Refuses what is ready if `inner` is inside it and doesn't move on its own.
+fn alone(inner: Option<&Path>, home: &Path) -> Step {
+    inner.map_or(Step::Ready, |inner| {
+        let error = format!("{} is inside and would move too.", shown(inner, home));
+        Step::Refused(Failure::new(error, "Select both.").into())
+    })
 }
 
 /// Goes down the list in as few rounds as possible: only an inner one that is listed below the
@@ -276,7 +271,7 @@ fn plan_item(finding: &Finding, step: Step) -> PlanItem {
         bytes: finding.freed,
         entry: finding.entry.clone().into_owned(),
         name: finding.exact_name().to_owned(),
-        copy_of: finding.may_be_duplicate_of.clone(),
+        same: Vec::new(),
         last_change: is_by_itself.then_some(finding.last_change),
         app: finding.app.clone(),
         source: finding.source,

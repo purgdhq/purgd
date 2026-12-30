@@ -611,10 +611,13 @@ fn plan(found: &Found, home: &Path, ticked: &[&str]) -> (Plan, Vec<PathBuf>) {
     let downloads = &report.items[at(&home.join("Downloads")).unwrap()];
     let parts = found.parts(downloads).unwrap();
     let (mut items, mut picked) = (HashSet::new(), Vec::new());
+    let parts = parts.iter().map(|part| &part.finding);
+    let parts = parts.chain(found.same_files().iter().map(|same| &same.best));
+    let parts: Vec<_> = parts.collect();
     for path in ticked.iter().map(|path| home.join(path)) {
         match at(&path) {
             Some(item) => drop(items.insert(item)),
-            None => picked.push(parts.iter().find(|part| part.finding.path == path).unwrap()),
+            None => picked.push(*parts.iter().find(|part| part.path == path).unwrap()),
         }
     }
     let plan = found.plan_with_parts(&items, &picked, true, &|| {});
@@ -649,6 +652,11 @@ fn one_always_stays() {
         // Two of them.
         let two = ["Downloads/fourth", "Downloads/third"];
         assert_eq!(ready(&two), paths(&two));
+        // All of them, as a list with a mistake would have it.
+        let every = ["Downloads/in/kept", "Downloads/in/second", two[0], two[1]];
+        let (all, moves) = plan(&found, &home, &every);
+        assert!(moves.is_empty() && all.items.len() == 4, "{all:?}");
+        assert_eq!(ready(&every[..3]), paths(&[two[0], every[0], every[1]]));
         // The folder of the one that stays: it goes with the copy in it, and all others stay.
         let (all, moves) = plan(&found, &home, &["Downloads/in", two[0], two[1]]);
         assert_eq!(moves, paths(&["Downloads/in"]));
@@ -658,7 +666,7 @@ fn one_always_stays() {
         });
         let refused: Vec<_> = refused.collect();
         assert_eq!(refused.len(), 2);
-        let why = "~/Downloads/in/kept would move too, and then both are gone.";
+        let why = "~/Downloads/in goes with its last other copy, and one has to stay.";
         assert_eq!(refused[0], why);
         // A folder around both is a folder like any other, ticked with the copy or alone.
         for ticked in [
@@ -676,6 +684,107 @@ fn one_always_stays() {
         assert_eq!(moves.len(), 2);
         assert!(common::moved(&engine, &all).is_empty());
     }
+}
+
+/// Then the user picked the folders, and not the files.
+#[test]
+fn two_folders_with_a_copy_each_are_folders_like_any_other() {
+    let fixture = Fixture::new();
+    let home = home(&fixture);
+    written(&fixture, "Downloads/in/a", &text(b"a"), 0);
+    written(&fixture, "Downloads/out/a", &text(b"a"), 1);
+    let engine = engine(&fixture);
+    let found = engine.scan(&|_| {}).unwrap();
+    let folders = ["Downloads/in", "Downloads/out"];
+    let (all, moves) = plan(&found, &home, &folders);
+    assert_eq!(moves, folders.map(|path| home.join(path)));
+    assert_eq!(common::moved(&engine, &all).len(), 2);
+}
+
+/// Any of a set can go, also the one in the best place, but only while another one is there that
+/// isn't in the plan. Each change comes after the plan.
+#[test]
+fn the_last_one_has_to_be_there_and_the_same() {
+    type Change = fn(&Path);
+    let changes: [(&str, Change); 5] = [
+        ("removed", |last| fs::remove_file(last).unwrap()),
+        ("changed", |last| {
+            let mut text = fs::read(last).unwrap();
+            text[SIZE / 4] += 1;
+            fs::write(last, text).unwrap();
+        }),
+        ("a link to one that goes", |last| {
+            fs::remove_file(last).unwrap();
+            symlink("../Documents/a", last).unwrap();
+        }),
+        ("a second name of one that goes", |last| {
+            fs::remove_file(last).unwrap();
+            fs::hard_link(last.with_file_name("../Documents/a"), last).unwrap();
+        }),
+        ("nothing", |_| {}),
+    ];
+    let going = ["Documents/a", "Music/a"];
+    for (name, change) in changes {
+        let fixture = Fixture::new();
+        let home = home(&fixture);
+        let last = write(&fixture, "Downloads/a", &text(b"a"));
+        for path in going {
+            write(&fixture, path, &text(b"a"));
+        }
+        let engine = engine(&fixture);
+        let found = engine.scan(&|_| {}).unwrap();
+        let (all, moves) = plan(&found, &home, &going);
+        assert_eq!(moves, going.map(|path| home.join(path)));
+        change(&last);
+        let moved = common::moved(&engine, &all).len();
+        // The second name is still the same for the other one, so that one can go.
+        let expected = match name {
+            "nothing" => 2,
+            "a second name of one that goes" => 1,
+            _ => 0,
+        };
+        assert_eq!(moved, expected, "{name}");
+        let left = ["Downloads/a", "Documents/a", "Music/a"].map(|path| fs::read(home.join(path)));
+        assert!(
+            left.iter().flatten().any(|left| *left == text(b"a")),
+            "{name}"
+        );
+    }
+}
+
+/// With several that stay, one is enough.
+#[test]
+fn another_one_that_stays_is_enough() {
+    let fixture = Fixture::new();
+    let home = home(&fixture);
+    for folder in ["Documents", "Music", "Downloads"] {
+        write(&fixture, &format!("{folder}/a"), &text(b"a"));
+    }
+    let engine = engine(&fixture);
+    let found = engine.scan(&|_| {}).unwrap();
+    let (all, _) = plan(&found, &home, &["Downloads/a"]);
+    fs::remove_file(home.join("Documents/a")).unwrap();
+    assert_eq!(common::moved(&engine, &all), [home.join("Downloads/a")]);
+}
+
+#[test]
+fn one_on_another_drive_is_not_enough() {
+    if !common::can_mount() {
+        return;
+    }
+    let fixture = Fixture::new();
+    let home = home(&fixture);
+    write(&fixture, "Documents/a", &text(b"a"));
+    write(&fixture, "Downloads/a", &text(b"a"));
+    let engine = engine(&fixture);
+    let found = engine.scan(&|_| {}).unwrap();
+    let (all, moves) = plan(&found, &home, &["Downloads/a"]);
+    assert_eq!(moves.len(), 1);
+    let documents = home.join("Documents");
+    common::run("mount -t tmpfs tmpfs", &[&documents]);
+    let _mounted = common::Mounted(documents);
+    write(&fixture, "Documents/a", &text(b"a"));
+    assert!(common::moved(&engine, &all).is_empty());
 }
 
 #[test]
@@ -696,22 +805,12 @@ fn two_downloads_never_go_together() {
     };
     let both = HashSet::from([at(&first), at(&copy)]);
     let plan = found.plan(&both, true);
-    let step = |path: &Path| {
-        &plan
-            .items
-            .iter()
-            .find(|item| item.path == path)
-            .unwrap()
-            .step
-    };
-    assert_eq!(step(&first), &Step::Ready);
-    assert!(
-        matches!(step(&copy), Step::Refused(Reason::Other(why)) if why.next == "Choose only one.")
-    );
-    engine.clean(&plan, &mut |_| {}).unwrap();
-    assert!(!first.exists() && copy.exists());
+    assert!(plan.ready().next().is_none() && plan.items.len() == 2);
 
     // Two plans from one scan.
+    let plan = found.plan(&HashSet::from([at(&first)]), true);
+    engine.clean(&plan, &mut |_| {}).unwrap();
+    assert!(!first.exists());
     let plan = found.plan(&HashSet::from([at(&copy)]), true);
     let actions = engine.clean(&plan, &mut |_| {}).unwrap_or_default();
     assert!(actions.iter().all(|action| action.result != Status::Done));

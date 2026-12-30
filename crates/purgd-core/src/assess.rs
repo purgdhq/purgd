@@ -4,9 +4,9 @@ use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
-use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::{iter, mem};
 
 use serde::{Deserialize, Serialize};
 
@@ -74,7 +74,7 @@ pub struct Finding<'a> {
     pub verdict: Verdict,
     /// Why it can't be cleaned, or not without a look.
     pub reason: Option<String>,
-    /// The file that stays. Only parts of the two were compared.
+    /// The one in the best place, or for that one the next. Only parts of the two were compared.
     #[serde(serialize_with = "crate::lossy_or_none")]
     pub may_be_duplicate_of: Option<PathBuf>,
     /// `None` if it must not be cleaned.
@@ -106,9 +106,26 @@ pub struct Finding<'a> {
     pub app: Option<Arc<Leaving>>,
 }
 
+/// Files that look the same. Of each set, one always stays: see safety rule 3.
+pub struct SameFiles {
+    /// The one in the best place. It isn't in the findings as a copy.
+    pub best: Finding<'static>,
+    /// The others, each with a finding.
+    pub others: Vec<PathBuf>,
+}
+
+impl SameFiles {
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &Path> {
+        iter::once(&self.best.path)
+            .chain(&self.others)
+            .map(|path| &**path)
+    }
+}
+
 pub struct Assessment<'a> {
     /// Outer ones before those inside them.
     pub findings: Vec<Finding<'a>>,
+    pub(crate) same: Vec<SameFiles>,
     shared: Shared,
     /// The files that say which versions of tools are needed.
     pub(crate) pins: BTreeSet<PathBuf>,
@@ -167,6 +184,7 @@ pub fn assess<'a>(
     let findings = assessor.findings;
     Assessment {
         findings,
+        same: Vec::new(),
         shared,
         pins: BTreeSet::new(),
     }
@@ -217,9 +235,9 @@ impl<'a> Finding<'a> {
 
     /// For a possible copy, only once every byte was compared.
     pub fn exact_name(&self) -> &str {
-        match self.may_be_duplicate_of {
-            Some(_) => &BUILT_IN.copies.exact,
-            None => &self.entry.name,
+        match self.source {
+            Source::Copy => &BUILT_IN.copies.exact,
+            _ => &self.entry.name,
         }
     }
 }

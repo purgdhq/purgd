@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::assess::{Finding, Source};
+use crate::assess::{Finding, SameFiles, Source};
 use crate::catalog::{BUILT_IN, Catalog, Entry};
 use crate::clean::shares_all;
 use crate::downloads::{Image, Search, has_synced, is_mounted, is_named, is_unfinished};
@@ -65,6 +65,7 @@ pub(crate) struct LeftOut {
     pub not_compared: HashMap<u32, usize>,
     /// Whole folders are there twice.
     pub has_folders: bool,
+    pub same: Vec<SameFiles>,
 }
 
 /// A file that was read.
@@ -76,10 +77,11 @@ struct Candidate {
     meta: Metadata,
 }
 
-struct Copy {
-    file: Candidate,
-    /// This one stays.
-    other: PathBuf,
+/// Files that look the same.
+struct Same {
+    /// The one in the best place.
+    best: Candidate,
+    others: Vec<Candidate>,
 }
 
 /// Adds what may be a copy to the findings.
@@ -100,56 +102,78 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>, time: Duration) 
     let is_out = left_out_folders(search);
     let files = search.scan.noted.files.iter();
     let files: Vec<_> = files.filter(|file| !is_out[file.folder as usize]).collect();
-    let mut copies = Vec::new();
+    let mut same = Vec::new();
     let same_size = files.chunk_by(|one, other| one.length == other.length);
     for files in same_size.filter(|files| files.len() > 1) {
-        copies.extend(finder.same_in(files));
+        same.extend(finder.same_in(files));
     }
     let not_compared = finder.not_compared;
     if search.stop.load(Ordering::Relaxed) {
         return LeftOut::default();
     }
-    let before = copies.len();
-    leave_out_folders(&mut copies, search.catalog);
-    let has_folders = copies.len() < before;
+    let has_folders = leave_out_folders(&mut same, search.catalog);
     let places = findings.iter().enumerate();
     let places: HashMap<_, _> = places.map(|(i, found)| (found.path.clone(), i)).collect();
-    for copy in copies {
-        add_one(copy, &places, findings);
-    }
+    let same = same.into_iter();
+    let same = same.filter_map(|Same { best, others }| {
+        let mut best = finding(&best, others.first()?.path.clone());
+        if !can_go_alone(findings.get(*around(&best.path, &places)?)?) {
+            best.clean = None;
+        }
+        let others = others.into_iter();
+        let others = others.map(|file| finding(&file, best.path.clone()));
+        let others = others.filter_map(|copy| add_one(copy, &places, findings));
+        let others: Vec<_> = others.collect();
+        (!others.is_empty()).then_some(SameFiles { best, others })
+    });
     LeftOut {
+        same: same.collect(),
         not_compared,
         has_folders,
     }
 }
 
-/// Takes its size off the folder of the user that it is in. Any other folder can go with all that
-/// is inside, so there the copy still counts.
-fn add_one(copy: Copy, places: &HashMap<PathBuf, usize>, findings: &mut Vec<Finding>) {
-    let Copy { file, other } = copy;
-    let Some(i) = file.path.ancestors().find_map(|path| places.get(path)) else {
-        return;
-    };
-    let around = &mut findings[*i];
+fn finding(file: &Candidate, other: PathBuf) -> Finding<'static> {
     let (disk, newest) = (on_disk(&file.meta), file.meta.mtime());
     let entry = Cow::Borrowed(&BUILT_IN.copies.one);
     let id = id_of(&file.meta);
-    let copy = Finding {
+    Finding {
         may_be_duplicate_of: Some(other),
-        outer: Some(*i),
-        ..Finding::new(Source::Copy, entry, file.path, id, disk, newest)
-    };
+        ..Finding::new(Source::Copy, entry, file.path.clone(), id, disk, newest)
+    }
+}
+
+/// The finding that a file is in, or that is about it.
+fn around<'p>(path: &Path, places: &'p HashMap<PathBuf, usize>) -> Option<&'p usize> {
+    path.ancestors().find_map(|path| places.get(path))
+}
+
+/// Everything else around a file is offered already, or has to stay.
+fn can_go_alone(around: &Finding) -> bool {
+    around.is_main_folder() || around.source == Source::Unknown
+}
+
+/// Takes its size off the folder of the user that it is in. Any other folder can go with all that
+/// is inside, so there the copy still counts. Returns its path if it was added.
+fn add_one(
+    copy: Finding<'static>,
+    places: &HashMap<PathBuf, usize>,
+    findings: &mut Vec<Finding>,
+) -> Option<PathBuf> {
+    let i = *around(&copy.path, places)?;
+    let around = findings.get_mut(i).filter(|around| can_go_alone(around))?;
+    let path = copy.path.clone();
     if around.source == Source::Unknown && around.path == copy.path {
         // Now purgd knows it, and its space was taken off already.
         let outer = around.outer;
         *around = Finding { outer, ..copy };
+        return Some(path);
     } else if around.is_main_folder() {
-        around.freed = around.freed.saturating_sub(disk);
-        findings.push(copy);
-    } else if around.source == Source::Unknown {
-        findings.push(copy);
+        around.freed = around.freed.saturating_sub(copy.freed);
     }
-    // Everything else around it is offered already, or has to stay.
+    let outer = Some(i);
+    findings.push(Finding { outer, ..copy });
+    Some(path)
 }
 
 /// For each folder of the scan, whether nothing in it counts: projects, and programs.
@@ -202,8 +226,8 @@ struct Finder<'s, M, I> {
 }
 
 impl<M: FnOnce() -> Option<String>, I: FnOnce() -> Vec<Image>> Finder<'_, M, I> {
-    /// The copies among files with the same size.
-    fn same_in(&mut self, files: &[&NotedFile]) -> Vec<Copy> {
+    /// Among files with the same size.
+    fn same_in(&mut self, files: &[&NotedFile]) -> Vec<Same> {
         let length = files[0].length;
         let is_small = length <= 3 * PART;
         let first = if is_small { length } else { PART };
@@ -217,10 +241,10 @@ impl<M: FnOnce() -> Option<String>, I: FnOnce() -> Vec<Image>> Finder<'_, M, I> 
                 same.entry(text).or_default().push(file);
             }
         }
-        let mut copies = Vec::new();
+        let mut all = Vec::new();
         for files in same.into_values().filter(|files| files.len() > 1) {
             if is_small {
-                copies.extend(self.all_but_one(files));
+                all.extend(self.sorted(files));
                 continue;
             }
             let mut same: HashMap<u64, Vec<Candidate>> = HashMap::new();
@@ -233,9 +257,9 @@ impl<M: FnOnce() -> Option<String>, I: FnOnce() -> Vec<Image>> Finder<'_, M, I> 
                     _ => self.leave_out(file.folder),
                 }
             }
-            copies.extend(same.into_values().flat_map(|files| self.all_but_one(files)));
+            all.extend(same.into_values().filter_map(|files| self.sorted(files)));
         }
-        copies
+        all
     }
 
     fn is_late(&self) -> bool {
@@ -281,8 +305,8 @@ impl<M: FnOnce() -> Option<String>, I: FnOnce() -> Vec<Image>> Finder<'_, M, I> 
         is_fine.then_some((text, file))
     }
 
-    /// The one that stays is the one in the best place.
-    fn all_but_one(&mut self, files: Vec<Candidate>) -> Vec<Copy> {
+    /// Without those that have to stay where they are, and those whose space isn't their own.
+    fn sorted(&mut self, files: Vec<Candidate>) -> Option<Same> {
         let mut free = Vec::new();
         for file in files {
             if self.is_late() {
@@ -301,16 +325,11 @@ impl<M: FnOnce() -> Option<String>, I: FnOnce() -> Vec<Image>> Finder<'_, M, I> 
             )
         });
         let mut files = free.into_iter();
-        let Some(Candidate { path: other, .. }) = files.next() else {
-            return Vec::new();
-        };
-        let files =
+        let best = files.next()?;
+        let others =
             files.filter(|file| on_disk(&file.meta) > 0 && !shares_all(&file.path, &file.meta));
-        let copies = files.map(|file| Copy {
-            file,
-            other: other.clone(),
-        });
-        copies.collect()
+        let others: Vec<_> = others.collect();
+        (!others.is_empty()).then_some(Same { best, others })
     }
 
     fn is_used(&self, file: &Candidate) -> bool {
@@ -355,24 +374,33 @@ fn read_parts(path: &Path, parts: &[(u64, u64)]) -> io::Result<Option<(u64, Meta
     Ok(Some((hasher.finish(), meta)))
 }
 
-/// Whoever has a whole folder twice probably wants that.
-fn leave_out_folders(copies: &mut Vec<Copy>, catalog: &Catalog) {
+/// Whoever has a whole folder twice probably wants that. Returns whether there were any.
+fn leave_out_folders(same: &mut Vec<Same>, catalog: &Catalog) -> bool {
     let dropped = BUILT_IN.copies.kept_in.len();
     let dropped = catalog.copy_places().filter(|(rank, _)| *rank >= dropped);
     let dropped: Vec<_> = dropped.map(|(_, path)| path).collect();
-    let folders = |copy: &Copy| {
-        let (mut one, mut other) = (copy.file.path.clone(), copy.other.clone());
+    let folders = |one: &Candidate, other: &Candidate| {
+        let (mut one, mut other) = (one.path.clone(), other.path.clone());
         while one.file_name() == other.file_name() && one.pop() && other.pop() {}
         [one, other]
     };
     let mut number: HashMap<_, usize> = HashMap::new();
-    for copy in &*copies {
-        *number.entry(folders(copy)).or_default() += 1;
+    for Same { best, others } in &*same {
+        for file in others {
+            *number.entry(folders(file, best)).or_default() += 1;
+        }
     }
-    copies.retain(|copy| {
-        let folders = folders(copy);
-        number[&folders] < WHOLE_FOLDER || dropped.contains(&folders[0])
-    });
+    let mut has_any = false;
+    for Same { best, others } in &mut *same {
+        others.retain(|file| {
+            let folders = folders(file, best);
+            let is_one = number[&folders] < WHOLE_FOLDER || dropped.contains(&folders[0]);
+            has_any |= !is_one;
+            is_one
+        });
+    }
+    same.retain(|same| !same.others.is_empty());
+    has_any
 }
 
 /// The one that a browser adds if there is a file with that name: `a (1).deb` or `a(1).deb`.

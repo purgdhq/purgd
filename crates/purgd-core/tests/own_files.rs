@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use common::{MB, engine, home, moved, write_rules};
-use purgd_core::clean::{Plan, Step};
+use purgd_core::clean::Plan;
 use purgd_core::engine::{Engine, Found, Group, Part};
 use purgd_fixtures::Fixture;
 
@@ -39,7 +39,7 @@ fn names(parts: &[Part]) -> Vec<(&str, Option<&str>)> {
 
 /// As if every one of them was ticked, also those that can't be.
 fn plan_all(found: &Found, parts: &[Part]) -> Plan {
-    let parts: Vec<_> = parts.iter().collect();
+    let parts: Vec<_> = parts.iter().map(|part| &part.finding).collect();
     found.plan_with_parts(&HashSet::new(), &parts, true, &|| {})
 }
 
@@ -173,11 +173,8 @@ fn of_two_equal_files_one_stays() {
     let (_, parts) = downloads(&found, &engine);
     let copies = report.in_group(Group::Review);
     assert_eq!((copies.len(), parts.len()), (1, 1));
-    let plan = found.plan_with_parts(&[copies[0]].into(), &[&parts[0]], true, &|| {});
-    let ready: Vec<_> = plan.ready().map(|item| &*item.path).collect();
-    assert_eq!(ready, [&*parts[0].finding.path], "{plan:#?}");
-    let is_refused = |step: &Step| matches!(step, Step::Refused(_));
-    assert!(plan.items.iter().any(|item| is_refused(&item.step)));
+    let plan = found.plan_with_parts(&[copies[0]].into(), &[&parts[0].finding], true, &|| {});
+    assert!(plan.ready().next().is_none(), "{plan:?}");
 }
 
 /// With another name elsewhere, a file takes its space until that one is gone too.

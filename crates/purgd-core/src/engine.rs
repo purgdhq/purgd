@@ -30,7 +30,8 @@ pub use self::scan::Progress;
 pub use self::trash::Trashed;
 pub use self::update::Version;
 pub use crate::apps::{App, Data, Leaving, Tool};
-use crate::assess::{Assessment, Source};
+pub use crate::assess::SameFiles;
+use crate::assess::{Assessment, Finding, Source};
 use crate::catalog::{Catalog, RulesError};
 use crate::clean::{self, Checks, Plan, Watch};
 use crate::copies;
@@ -197,7 +198,7 @@ impl Found<'_> {
     pub fn plan_with_parts(
         &self,
         items: &HashSet<usize>,
-        parts: &[&Part],
+        parts: &[&Finding],
         is_asked: bool,
         on_file: &dyn Fn(),
     ) -> Plan {
@@ -205,27 +206,28 @@ impl Found<'_> {
         let mut plan = clean::plan(&self.assessment, checks, items, is_asked);
         let mut parts = parts.to_vec();
         // Outer ones before those inside them.
-        parts.sort_by_key(|part| &part.finding.path);
+        parts.sort_by_key(|part| &part.path);
         for part in parts {
             let going: HashSet<&Path> = plan.ready().map(|item| &*item.path).collect();
-            if part
-                .finding
-                .path
-                .ancestors()
-                .any(|path| going.contains(path))
-            {
+            if part.path.ancestors().any(|path| going.contains(path)) {
                 continue;
             }
             let findings = self.assessment.findings.iter();
             let mut inside = findings.filter(|finding| {
-                finding.source != Source::Copy && finding.path.starts_with(&part.finding.path)
+                finding.source != Source::Copy && finding.path.starts_with(&part.path)
             });
             let inner = inside.find(|finding| !going.contains(&*finding.path));
             let inner = inner.map(|finding| finding.path.clone());
-            plan.add(&part.finding, checks, is_asked, inner.as_deref());
+            plan.add(part, checks, is_asked, inner.as_deref());
         }
+        plan.keep_one_of(&self.assessment.same, &self.engine.home.path);
         plan.put_apps_first();
         plan
+    }
+
+    /// All sets of files that look the same, in no order.
+    pub fn same_files(&self) -> &[SameFiles] {
+        &self.assessment.same
     }
 
     fn checks<'c>(&'c self, on_file: &'c dyn Fn()) -> Checks<'c> {

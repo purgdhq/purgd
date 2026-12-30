@@ -377,7 +377,7 @@ fn a_part_passes_the_same_checks_as_an_item() {
     let sum: u64 = parts.iter().map(|part| part.finding.freed).sum();
     let all = report.items[at].finding.freed;
     assert_eq!(sum, all - common::disk(&folder));
-    let all: Vec<_> = parts.iter().collect();
+    let all: Vec<_> = parts.iter().map(|part| &part.finding).collect();
     let none = HashSet::new();
     // With the whole item they go already.
     assert_eq!(

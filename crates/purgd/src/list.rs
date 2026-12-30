@@ -448,7 +448,7 @@ impl<'v> List<'v> {
         for i in self.tree.ticked() {
             match &self.tree.node(i).what {
                 What::Item(item) => drop(whole.insert(*item)),
-                What::Part(part) => parts.push(&**part),
+                What::Part(part) => parts.push(&part.finding),
                 What::Copies(_) => {}
             }
         }

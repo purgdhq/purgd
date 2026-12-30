@@ -132,10 +132,10 @@ fn check(
         }
         _ => check_entry(item, catalog, pins)?,
     }
-    match (item.last_change, &item.copy_of) {
-        (Some(last_change), _) => check_unchanged(item, last_change, touched, watch),
-        (None, Some(other)) => check_copy(path, other, catalog, watch),
-        (None, None) => check_unused(path, &open_files()?, watch),
+    match item.last_change {
+        _ if item.source == Source::Copy => check_copy(path, &item.same, catalog, watch),
+        Some(last_change) => check_unchanged(item, last_change, touched, watch),
+        None => check_unused(path, &open_files()?, watch),
     }
 }
 
@@ -193,7 +193,7 @@ fn check_entry(item: &PlanItem, catalog: &Catalog, pins: &BTreeSet<PathBuf>) -> 
             return Err(Failure::new(error, "Scan again.").into());
         }
         // It is in a folder of the user, which stays.
-        false if item.copy_of.is_some() && copies::place(path, catalog).is_some() => None,
+        false if item.source == Source::Copy && copies::place(path, catalog).is_some() => None,
         false => found.map(|found| found.entry),
     };
     let stays = entry.filter(|entry| entry.verdict().stays());
@@ -204,8 +204,24 @@ fn check_entry(item: &PlanItem, catalog: &Catalog, pins: &BTreeSet<PathBuf>) -> 
     }
 }
 
-/// Whether the `other` one is still the same, byte for byte.
-fn check_copy(path: &Path, other: &Path, catalog: &Catalog, watch: Watch) -> Result<(), Reason> {
+/// Whether one of the `others` is still the same, byte for byte. If not, says why the first isn't.
+fn check_copy(
+    path: &Path,
+    others: &[PathBuf],
+    catalog: &Catalog,
+    watch: Watch,
+) -> Result<(), Reason> {
+    let mut why = None;
+    for other in others {
+        match check_same(path, other, catalog, watch) {
+            Ok(()) => return Ok(()),
+            Err(reason) => drop(why.get_or_insert(reason)),
+        }
+    }
+    Err(why.unwrap_or_else(|| Failure::new("No other copy of it stays.", "").into()))
+}
+
+fn check_same(path: &Path, other: &Path, catalog: &Catalog, watch: Watch) -> Result<(), Reason> {
     let compared = copies::compare(path, other, catalog, watch.stop, &|_| {})?;
     let open = open_files()?;
     check_unused(path, &open, watch)?;

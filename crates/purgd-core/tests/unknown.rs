@@ -83,7 +83,7 @@ fn plan_for(found: &Found, path: &Path) -> Plan {
             .find(|part| path.starts_with(&part.finding.path));
         let inner = inner.expect("a part");
         if inner.finding.path == path {
-            return found.plan_with_parts(&HashSet::new(), &[&inner], true, &|| {});
+            return found.plan_with_parts(&HashSet::new(), &[&inner.finding], true, &|| {});
         }
         parts = found.parts_in(&inner).unwrap();
     }
@@ -345,7 +345,7 @@ fn nothing_takes_it_but_a_tick() {
     // Even if a list without a question had a tick on it, or on what is inside.
     assert_eq!(found.plan(&unknown, false).ready().count(), 0);
     let parts = found.parts(&report.items[games]).unwrap();
-    let parts: Vec<_> = parts.iter().collect();
+    let parts: Vec<_> = parts.iter().map(|part| &part.finding).collect();
     let plan = |is_asked| found.plan_with_parts(&HashSet::new(), &parts, is_asked, &|| {});
     assert_eq!(
         (plan(false).ready().count(), plan(true).ready().count()),
@@ -452,7 +452,7 @@ fn a_part_of_what_goes_is_not_in_the_plan_again() {
     let games = report.find("~/Spiele", &home).unwrap();
     let parts = found.parts(&report.items[games]).unwrap();
     let inner = found.parts_in(part(&parts, "one")).unwrap();
-    let all = [&inner[0], &parts[0], &parts[1]];
+    let all = [&inner[0], &parts[0], &parts[1]].map(|part| &part.finding);
     let paths = |plan: &Plan| {
         plan.items
             .iter()

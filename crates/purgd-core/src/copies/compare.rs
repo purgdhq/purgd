@@ -58,6 +58,10 @@ pub(crate) fn compare(
     let before = states(copy, other).map_err(unsure)?;
     let differs = || fail(format!("It isn't the same as {shown}, so it stays."));
     let [own, kept] = &before;
+    // As in the scan. A drive can be gone tomorrow.
+    if own.id.0 != kept.id.0 {
+        return Err(fail(format!("It isn't on the same drive as {shown}.")));
+    }
     if own.id == kept.id || own.length != kept.length {
         return Err(differs());
     }

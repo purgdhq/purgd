@@ -878,11 +878,78 @@ fn a_list_that_scrolls_ends_with_its_hint_in_every_window() {
     }
 }
 
+/// The columns are where they were while the user moves into the group and out of it.
+#[test]
+fn a_duplicate_says_where_the_other_one_is() {
+    let demo = copy_demo();
+    demo.add("Videos/holiday.mp4", 3_000_000);
+    demo.add("Desktop/holiday.mp4", 3_000_000);
+    demo.add("Downloads/note.txt", 5);
+    demo.add("Downloads/note (1).txt", 5);
+    let mut session = Session::purgd(&demo, "scan", 80, 24);
+    session.wait_for("Possible duplicates, 3 files");
+    let line = |session: &Session, text: &str| {
+        let mut lines = shown(&session.terminal).into_iter();
+        let line = lines.find(|line| line.contains(text));
+        line.unwrap_or_else(|| panic!("{text} is not in {}", session.terminal.text()))
+    };
+    let at = |line: &str, text: &str| {
+        line.split_once(text)
+            .map(|(start, _)| start.chars().count())
+    };
+    let last = at(&line(&session, "Size"), "Last changed").unwrap();
+    while !line(&session, "›").contains("Possible duplicates") {
+        let before = line(&session, "›");
+        session.press("\x1b[B");
+        session.wait_until("the next row", |terminal| {
+            shown(terminal)
+                .iter()
+                .any(|line| line.contains('›') && *line != before)
+        });
+    }
+    session.wait_for("Each looks the same as another file of yours");
+    session.press("\x1b[C");
+    session.wait_for("Desktop/holiday.mp4");
+    session.press("\x1b[B");
+    session.wait_for("Looks the same as ~/Videos/holiday.mp4");
+    assert_eq!(
+        at(&line(&session, "Size"), "The same file is in"),
+        Some(last)
+    );
+    for (name, place) in [
+        ("│ Desktop/holiday.mp4", "Videos"),
+        ("│ Downloads/v.mp4", "Documents"),
+        ("│ Downloads/note (1).txt", "Downloads, as note.txt"),
+    ] {
+        assert_eq!(
+            at(&line(&session, name), &format!(" {place}")),
+            Some(last - 1)
+        );
+    }
+    session.press("\x1b[A");
+    session.wait_for("Each looks the same");
+    assert_eq!(at(&line(&session, "Size"), "Last changed"), Some(last));
+    session.press("q");
+    session.end();
+
+    let mut session = Session::purgd(&demo, "clean ~/Downloads/v.mp4", 100, 40);
+    session.wait_for("Possible duplicate, looks the same as ~/Documents/v.mp4");
+    assert!(line(&session, "›").contains("Downloads/v.mp4 "));
+    assert!(line(&session, "›").contains(" Documents"));
+    session.press("q");
+    session.end();
+    let mut session = Session::purgd(&demo, "clean ~/Downloads/v.mp4", 60, 40);
+    session.wait_for("looks the same as ~/Documents/v.mp4");
+    assert!(!session.terminal.text().contains("The same file is in"));
+    session.press("q");
+    session.end();
+}
+
 #[test]
 fn a_copy_is_compared_when_it_is_opened() {
     let demo = copy_demo();
     let mut session = Session::purgd(&demo, "clean ~/Downloads/v.mp4", 100, 40);
-    session.wait_for("Possible copy");
+    session.wait_for("Possible duplicate");
     session.press("\r");
     session.wait_for("every byte compared");
     never_empty(&session.terminal);
@@ -1044,7 +1111,7 @@ fn a_long_clean_keeps_the_largest_in_view_and_counts_all() {
 fn ctrl_c_before_the_first_one_moved_changes_nothing() {
     let demo = copy_demo();
     let mut session = Session::purgd(&demo, "clean ~/Downloads/v.mp4", 100, 40);
-    session.wait_for("Possible copy");
+    session.wait_for("Possible duplicate");
     session.press(" c");
     session.wait_for("to the Trash?");
     let gate = Gate::new(&demo, String::new());
@@ -1060,7 +1127,7 @@ fn ctrl_c_before_the_first_one_moved_changes_nothing() {
     let (status, left) = session.end();
     assert_eq!(status.code(), Some(130));
     let text = left.join("\n");
-    assert!(!text.contains("Exact copy"), "{text}");
+    assert!(!text.contains("Exact duplicate"), "{text}");
     let end = [
         "Nothing was moved.",
         "!  Stopped. 1 item stays where it was.",

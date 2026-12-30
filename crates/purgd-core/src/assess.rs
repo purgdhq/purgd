@@ -75,7 +75,7 @@ pub struct Finding<'a> {
     pub reason: Option<String>,
     /// The file that stays. Only parts of the two were compared.
     #[serde(serialize_with = "crate::lossy_or_none")]
-    pub may_be_copy_of: Option<PathBuf>,
+    pub may_be_duplicate_of: Option<PathBuf>,
     /// `None` if it must not be cleaned.
     #[serde(skip)]
     pub clean: Option<Clean>,
@@ -190,7 +190,7 @@ impl<'a> Finding<'a> {
             clean: Some(entry.clean),
             entry,
             reason: None,
-            may_be_copy_of: None,
+            may_be_duplicate_of: None,
             freed,
             newest,
             last_change: 0,
@@ -216,7 +216,7 @@ impl<'a> Finding<'a> {
 
     /// For a possible copy, only once every byte was compared.
     pub fn exact_name(&self) -> &str {
-        match self.may_be_copy_of {
+        match self.may_be_duplicate_of {
             Some(_) => &BUILT_IN.copies.exact,
             None => &self.entry.name,
         }

@@ -248,7 +248,7 @@ fn about(group: Group, finding: &Finding, details: &Details, screen: &Screen) ->
     if !entry.what.is_empty() {
         about.push(fact("What it is", sentence(&entry.what)));
     }
-    if let Some(other) = &finding.may_be_copy_of {
+    if let Some(other) = &finding.may_be_duplicate_of {
         let text = format!("{}, every byte compared", screen.tidy(other));
         about.push(fact("The same as", text));
     }
@@ -317,7 +317,7 @@ pub fn comparing<T: Send>(
     item: &Item,
     work: impl FnOnce(&dyn Fn(u64)) -> Result<T, Failure> + Send,
 ) -> Result<T, Failure> {
-    if item.finding.may_be_copy_of.is_none() {
+    if item.finding.may_be_duplicate_of.is_none() {
         return work(&|_| {});
     }
     let (all, compared) = (item.finding.freed, AtomicU64::new(0));

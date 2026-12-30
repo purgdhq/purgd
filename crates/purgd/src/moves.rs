@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use purgd_core::engine::Reason;
 use purgd_core::store::Status;
 
-use crate::screen::rows::{Columns, GAP, START, Shown, room_for_names};
+use crate::screen::rows::{AGE, Columns, GAP, START, Shown, room_for_names};
 use crate::screen::{FEW, Line, Screen, Span, bar, bold, dim, green, plain, red, width_of_line};
 use crate::text::{count, size, split, width_of, wrap};
 
@@ -127,7 +127,7 @@ impl Moves {
         let widest = self.rows.iter().map(|row| width_of(&row.name)).max();
         let widest = widest.unwrap_or(0);
         let end = START + widest.min(room_for_names(screen));
-        Columns::new(widest, screen).edge().max(end)
+        Columns::new(widest, AGE, screen).edge().max(end)
     }
 
     /// The last picture: what `also` failed and what failed now with the reasons, then what moved.

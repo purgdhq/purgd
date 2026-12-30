@@ -252,7 +252,7 @@ impl Found<'_> {
         let mut entry = BUILT_IN.copies.all.clone();
         entry.name += &format!(", {} files", copies.len());
         if let Some(why) = entry.condition.as_mut().filter(|_| self.has_copied_folders) {
-            *why += ". Copies of whole folders are left out";
+            *why += ". Whole folders that are there twice are left out";
         }
         let bytes = copies.iter().map(|copy| copy.freed).sum();
         let newest = copies.iter().map(|copy| copy.newest).max();

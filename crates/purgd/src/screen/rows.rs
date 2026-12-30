@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use super::{Line, NAME, Screen, bold, dim, plain, width_of_line};
 use crate::screen::Span;
-use crate::text::{shorten, size, width_of};
+use crate::text::{shorten, shorten_name, size, width_of};
 
 /// Where the names start.
 pub const START: usize = 17;
@@ -13,13 +13,17 @@ pub const GAP: &str = "   ";
 /// Room for names, so that short ones don't bring the last column close.
 const SHORTEST: usize = 28;
 /// "Last changed ↓", which is wider than "12 months ago".
-const AGE: usize = 14;
+pub const AGE: usize = 14;
+/// The title of the last column for a duplicate.
+pub const SAME_IN: &str = "The same file is in";
+/// "Downloads, as note.txt", so that this has room next to names.
+pub const PLACE: usize = 22;
 
-/// How wide the names and the times are. The same for every state of a list, so that nothing moves
-/// to the side.
+/// How wide the names and the last column are. The same for every state of a list, so that nothing
+/// moves to the side.
 pub struct Columns {
     name: usize,
-    age: usize,
+    last: usize,
 }
 
 /// Where a row is in a list whose folders open.
@@ -47,40 +51,51 @@ pub struct Shown {
 }
 
 impl Columns {
-    /// For names that are at most `widest`.
-    pub fn new(widest: usize, screen: &Screen) -> Self {
+    /// For names that are at most `widest`, and texts in the last column that are at most `last`.
+    pub fn new(widest: usize, last: usize, screen: &Screen) -> Self {
         if screen.is_piped() {
             let name = widest.max(SHORTEST) + 2;
-            return Self { name, age: AGE + 2 };
+            return Self {
+                name,
+                last: last + 2,
+            };
         }
         let room = room_for_names(screen);
         let name = widest.clamp(SHORTEST, NAME) + 2;
-        match name + AGE <= room {
-            true => Self { name, age: AGE },
-            false if room >= SHORTEST + AGE => Self {
-                name: room - AGE,
-                age: AGE,
+        let last = last.min(room.saturating_sub(name).max(PLACE));
+        match name + last <= room {
+            true => Self { name, last },
+            false if room >= SHORTEST + last => Self {
+                name: room - last,
+                last,
             },
-            false => Self { name: room, age: 0 },
+            false => Self {
+                name: room,
+                last: 0,
+            },
         }
     }
 
     /// `item` is what the names are. Also says how the list is sorted.
-    pub fn titles(&self, item: &str, when: &str, sorted: Sorted) -> Line {
+    pub fn titles(&self, item: &str, last: &str, sorted: Sorted) -> Line {
+        let has_time = self.last > 0 && last != SAME_IN;
         let sign = |is_it: bool| if is_it { " ↓" } else { "" };
         let gap = format!("{:<3}", sign(sorted == Sorted::Size));
         let item = match sorted {
             Sorted::Safety if item == "Item" => "Item, safest first".to_owned(),
-            Sorted::Time(first) if self.age == 0 => format!("{item}, {first}"),
+            Sorted::Time(first) if !has_time => format!("{item}, {first}"),
             _ => item.to_owned(),
         };
-        let when = match self.age {
+        let last = match self.last {
             0 => String::new(),
-            _ => format!("{when}{}", sign(matches!(sorted, Sorted::Time(_)))),
+            _ => format!(
+                "{last}{}",
+                sign(has_time && matches!(sorted, Sorted::Time(_)))
+            ),
         };
         let start = plain(" ".repeat(6));
         let item = dim(item).left(self.name);
-        vec![start, dim("Size").right(8), dim(gap), item, dim(when)]
+        vec![start, dim("Size").right(8), dim(gap), item, dim(last)]
     }
 
     pub fn row(
@@ -90,7 +105,7 @@ impl Columns {
         bytes: u64,
         place: Place,
         name: &str,
-        age: String,
+        last: String,
     ) -> Line {
         let room = self.name.saturating_sub(2);
         // In a narrow window the deepest ones stand no further in, so that their names have room.
@@ -101,26 +116,26 @@ impl Columns {
             guides = guides.chars().take(GAP.len() + 2 * depth - 2).collect();
             guides += if place.is_open { "▼ " } else { "▶ " };
         }
-        let name = shorten(name, room - 2 * depth);
+        let name = shorten_name(name, room - 2 * depth);
         let name = if place.is_open {
             bold(name)
         } else {
             plain(name)
         };
-        let age = if self.age > 0 { age } else { String::new() };
+        let last = shorten_name(&last, self.last);
         vec![
             bold(if is_here { " › " } else { "   " }),
             mark.left(3),
             plain(size(bytes)).right(8),
             dim(guides),
             name.left(self.name - 2 * depth),
-            dim(age).left(self.age),
+            dim(last).left(self.last),
         ]
     }
 
     /// Where the arrows are.
     pub fn edge(&self) -> usize {
-        START + self.name + if self.age > 0 { self.age + 2 } else { 0 }
+        START + self.name + if self.last > 0 { self.last + 2 } else { 0 }
     }
 }
 

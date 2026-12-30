@@ -176,7 +176,7 @@ impl Found<'_> {
     /// Compares every byte of a possible copy, which can take minutes. An error says why it is none.
     /// `progress` gets how many bytes are done.
     pub fn compare(&self, item: &Item, progress: &dyn Fn(u64)) -> Result<()> {
-        let Some(other) = &item.finding.may_be_copy_of else {
+        let Some(other) = &item.finding.may_be_duplicate_of else {
             return Ok(());
         };
         let Engine { catalog, stop, .. } = self.engine;

@@ -223,7 +223,7 @@ fn leave_out_inside(items: &mut Vec<PlanItem>) {
 /// Refuses what is ready if something else in the plan speaks against it: `inner` is inside it and
 /// doesn't move on its own.
 fn alone(finding: &Finding, inner: Option<&Path>, may_move: &HashSet<&Path>) -> Step {
-    let other = finding.may_be_copy_of.as_deref();
+    let other = finding.may_be_duplicate_of.as_deref();
     if let Some(inner) = inner {
         return Step::Refused(would_move_too(inner));
     } else if let Some(other) = other.filter(|other| {
@@ -241,7 +241,10 @@ fn would_move_too(inner: &Path) -> Reason {
 }
 
 fn both_would_move(other: &Path) -> Reason {
-    let error = format!("{} would move too, and one has to stay.", other.display());
+    let error = format!(
+        "{} would move too, and then both are gone.",
+        other.display()
+    );
     Failure::new(error, "Choose only one.").into()
 }
 
@@ -271,7 +274,7 @@ fn plan_item(finding: &Finding, step: Step) -> PlanItem {
         bytes: finding.freed,
         entry: finding.entry.clone().into_owned(),
         name: finding.exact_name().to_owned(),
-        copy_of: finding.may_be_copy_of.clone(),
+        copy_of: finding.may_be_duplicate_of.clone(),
         picked: (finding.source == Source::Unknown).then_some(finding.last_change),
         app: finding.app.clone(),
         source: finding.source,

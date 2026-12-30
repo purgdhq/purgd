@@ -12,7 +12,7 @@ impl List<'_> {
             View::List => self.page(None, self.keys(screen), screen),
             View::Card(details) => {
                 let i = self.here();
-                let name = self.name(i);
+                let name = self.title_of(i, screen);
                 let going = self.tree.going_inside();
                 let keys = match self.tree.tick(i, &going) {
                     _ if details.is_err() => "Esc goes back, q leaves",
@@ -72,7 +72,7 @@ impl List<'_> {
             true => lines.extend(self.head.iter().skip(2).cloned()),
             false => lines.truncate(2),
         }
-        let titles = columns.titles(self.title, "Last changed", self.sorted_by());
+        let titles = columns.titles(self.title, self.last_title(), self.sorted_by());
         lines.extend([Vec::new(), titles]);
         let mut about = self.about(self.here(), &going, screen);
         if let Some(sign) = sign {
@@ -95,7 +95,7 @@ impl List<'_> {
         let numbers = shown.rows.clone();
         // One more than there are items is the line of the rest.
         let rows = numbers.map(|place| match rows.get(place) {
-            Some(i) => self.row(*i, place == self.at, &going, &columns),
+            Some(i) => self.row(*i, place == self.at, &going, &columns, screen),
             None => rest.clone().unwrap_or_default(),
         });
         let rows = shown.with_arrows(rows.collect(), columns.edge());

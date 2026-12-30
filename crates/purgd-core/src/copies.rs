@@ -133,7 +133,7 @@ fn add_one(copy: Copy, places: &HashMap<PathBuf, usize>, findings: &mut Vec<Find
     let entry = Cow::Borrowed(&BUILT_IN.copies.one);
     let id = id_of(&file.meta);
     let copy = Finding {
-        may_be_copy_of: Some(other),
+        may_be_duplicate_of: Some(other),
         outer: Some(*i),
         ..Finding::new(Source::Copy, entry, file.path, id, disk, newest)
     };
@@ -425,7 +425,7 @@ pub(crate) fn compare(
         _ => fail(format!("It can't be compared with {shown}: {error}.")),
     };
     if place(other, catalog).is_none() {
-        let text = format!("purgd no longer knows that the other one stays: {shown}");
+        let text = format!("The other one is no longer in a place that purgd keeps: {shown}");
         return Err(fail(text));
     }
     let before = states(copy, other).map_err(unsure)?;

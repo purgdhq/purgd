@@ -97,7 +97,7 @@ impl<'v> Tree<'v> {
     }
 
     fn put_copies_together(&mut self) {
-        let is_copy = |i: &usize| self.finding(*i).may_be_copy_of.is_some();
+        let is_copy = |i: &usize| self.finding(*i).may_be_duplicate_of.is_some();
         let (copies, others): (Vec<_>, Vec<_>) = self.top.iter().partition(|i| is_copy(i));
         if copies.len() < 2 {
             return;

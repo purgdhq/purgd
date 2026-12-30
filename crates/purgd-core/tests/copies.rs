@@ -39,10 +39,10 @@ fn copies_in(found: &Found, home: &Path) -> Vec<(String, String)> {
     let inside = |path: &Path| path.strip_prefix(home).unwrap().display().to_string();
     let report = found.report();
     let copies = report.items.iter().filter_map(|item| {
-        let other = item.finding.may_be_copy_of.as_ref()?;
+        let other = item.finding.may_be_duplicate_of.as_ref()?;
         assert_eq!(
             (item.group, &*item.finding.entry.name),
-            (Group::Review, "Possible copy")
+            (Group::Review, "Possible duplicate")
         );
         Some((inside(&item.finding.path), inside(other)))
     });
@@ -89,7 +89,10 @@ fn the_one_in_the_best_place_stays() {
     let item = &report.items[report.find("a.pdf", &engine.home.path).unwrap()];
     let details = found.explain(item, &|_| {}).unwrap();
     let other = home(&fixture).join("Documents/work/letter.pdf");
-    assert_eq!(details.exact_copy_of, Some(other.display().to_string()));
+    assert_eq!(
+        details.exact_duplicate_of,
+        Some(other.display().to_string())
+    );
 }
 
 #[test]
@@ -303,7 +306,7 @@ fn it_is_only_called_the_same_after_every_byte() {
     let report = found.report();
     let at = report.find("Downloads/a", &engine.home.path);
     let at = at
-        .or_else(|_| report.find("possible-copy", &engine.home.path))
+        .or_else(|_| report.find("possible-duplicate", &engine.home.path))
         .unwrap();
     let error = found.explain(&report.items[at], &|_| {}).err().unwrap();
     assert!(error.error.starts_with("It isn't the same as "), "{error}");
@@ -412,7 +415,7 @@ fn the_other_one_is_checked_again_right_before_the_move() {
         if name == "nothing" {
             assert_eq!(fs::read(&other).unwrap(), text(b"a"));
             let trash = engine.trash().unwrap();
-            assert_eq!(trash[0].name.as_deref(), Some("Exact copy"));
+            assert_eq!(trash[0].name.as_deref(), Some("Exact duplicate"));
             engine.restore(&[&trash[0]], &mut |_| {}).unwrap();
             assert_eq!(fs::read(&copy).unwrap(), text(b"a"));
         }
@@ -469,7 +472,7 @@ fn reading_does_not_change_when_it_was_read() {
     let copy = report
         .items
         .iter()
-        .find(|item| item.finding.may_be_copy_of.is_some());
+        .find(|item| item.finding.may_be_duplicate_of.is_some());
     found.compare(copy.unwrap(), &|_| {}).unwrap();
     assert_eq!(fs::metadata(&other).unwrap().atime(), 0);
 }
@@ -498,7 +501,7 @@ fn each_byte_counts_once_and_an_old_installer_is_listed_once() {
     };
     let (installer, copy) = (sums(b"?"), sums(DEB));
     assert_eq!(installer.0, ["Old installer"]);
-    assert_eq!(copy.0, ["Possible copy"]);
+    assert_eq!(copy.0, ["Possible duplicate"]);
     assert_eq!((installer.1, installer.2), (copy.1, copy.2));
 }
 
@@ -618,7 +621,7 @@ fn plan(found: &Found, home: &Path, ticked: &[&str]) -> (Plan, Vec<PathBuf>) {
         }
     }
     // As in a list, where no card was opened.
-    let is_copy = |item: &usize| report.items[*item].finding.may_be_copy_of.is_some();
+    let is_copy = |item: &usize| report.items[*item].finding.may_be_duplicate_of.is_some();
     let mut confirmed = report.confirmed_by_tick(&items, &HashSet::new());
     assert!(
         items
@@ -669,7 +672,7 @@ fn one_always_stays() {
         });
         let refused: Vec<_> = refused.collect();
         assert_eq!(refused.len(), 2);
-        assert!(refused[0].ends_with("in/kept would move too, and one has to stay."));
+        assert!(refused[0].ends_with("in/kept would move too, and then both are gone."));
         // A folder around both is a folder like any other, ticked with the copy or alone.
         for ticked in [
             &["Downloads/in"][..],

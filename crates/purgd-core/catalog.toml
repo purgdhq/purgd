@@ -2201,24 +2201,24 @@ kept-in = ["XDG_DOCUMENTS_DIR", "XDG_PICTURES_DIR", "XDG_VIDEOS_DIR", "XDG_MUSIC
 dropped-in = ["XDG_DESKTOP_DIR", "XDG_DOWNLOAD_DIR"]
 # .pak is of the Unreal Engine and .pck of Godot, as their documentation says.
 programs = ["*.exe", "*.dll", "*.so", "*.so.*", "*.jar", "*.pak", "*.pck"]
-exact = "Exact copy"
+exact = "Exact duplicate"
 
 [copies.one]
-name = "Possible copy"
+name = "Possible duplicate"
 verdict = "review"
 what = "A file that looks the same as another one of yours"
-if-removed = "The other one stays"
+if-removed = "Only this one goes"
 comes-back = false
 tick-in-list = true
-condition = "Only you know whether you need both, and a program can need its copy"
+condition = "Only you know whether you need both, and a program can need this one"
 
 [copies.all]
-name = "Possible copies"
+name = "Possible duplicates"
 verdict = "review"
 what = "Files that look the same as others of yours"
-if-removed = "Of each, the other one stays"
+if-removed = "Only those that you tick go"
 comes-back = false
-condition = "Only you know whether you need both, and a program can need its copy"
+condition = "Only you know whether you need both, and a program can need one of them"
 
 [[downloads.installer]]
 types = [

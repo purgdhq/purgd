@@ -1,7 +1,6 @@
 //! The rows of the list, and the line below it about the one that the user is on.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use purgd_core::engine::{Group, Order, Report};
 
@@ -9,9 +8,11 @@ use super::List;
 use super::tree::{Tick, What};
 use crate::remove::about;
 use crate::scan::SMALL;
-use crate::screen::rows::{Columns, GAP, Place, Sorted, room_for_names};
+use crate::screen::rows::{AGE, Columns, GAP, PLACE, Place, SAME_IN, Sorted, room_for_names};
 use crate::screen::{Line, Screen, Span, bold, dim, green, plain, yellow};
 use crate::text::{ago, count, size, width_of};
+
+const LAST_CHANGED: &str = "Last changed";
 
 /// All that has no row, in one line at the end.
 pub(super) struct Rest {
@@ -43,37 +44,75 @@ impl Rest {
 
 impl List<'_> {
     /// Of a row. In one folder, items are called by where they are.
-    pub(super) fn name(&self, i: usize) -> String {
+    pub(super) fn name(&self, i: usize, screen: &Screen) -> String {
         let finding = self.tree.finding(i);
-        let node = self.tree.node(i);
-        if let What::Part(part) = &node.what {
+        if let What::Part(part) = &self.tree.node(i).what {
             return part.name.clone();
         }
         if self.tree.is_app(i) {
             return "The app itself".to_owned();
         }
         let path = finding.path.strip_prefix(&self.tree.found.folder);
-        let is_whole = matches!(node.what, What::Copies(_));
-        let is_in_group = finding.may_be_copy_of.is_some() && node.depth > 0;
         match path {
-            _ if is_whole => finding.entry.name.clone(),
             Ok(path) if self.is_folder && !path.as_os_str().is_empty() => {
                 path.display().to_string()
             }
-            _ if self.is_folder || is_in_group => {
+            _ if self.is_folder && !self.is_all_copies(i) => {
                 let name = finding.path.file_name().unwrap_or_default();
                 name.to_string_lossy().into_owned()
             }
-            // Every byte was compared.
-            _ if node.was_seen => finding.exact_name().to_owned(),
+            _ if finding.may_be_duplicate_of.is_some() => screen.in_home(&finding.path),
             _ => finding.entry.name.clone(),
         }
     }
 
+    /// Where the name alone has to say what it is. A duplicate is called exact once every byte was
+    /// compared.
+    pub(super) fn title_of(&self, i: usize, screen: &Screen) -> String {
+        let finding = self.tree.finding(i);
+        match finding.may_be_duplicate_of {
+            Some(_) if self.tree.node(i).was_seen => finding.exact_name().to_owned(),
+            Some(_) => finding.entry.name.clone(),
+            None => self.name(i, screen),
+        }
+    }
+
+    fn is_all_copies(&self, i: usize) -> bool {
+        matches!(self.tree.node(i).what, What::Copies(_))
+    }
+
+    /// Of a duplicate: where the other one is, and its name if that is different.
+    fn place_of_other(&self, i: usize, screen: &Screen) -> Option<String> {
+        let finding = self.tree.finding(i);
+        let other = finding.may_be_duplicate_of.as_deref()?;
+        let folder = screen.in_home(other.parent().unwrap_or(other));
+        let name = other.file_name().unwrap_or_default();
+        Some(match Some(name) == finding.path.file_name() {
+            true => folder,
+            false => format!("{folder}, as {}", name.to_string_lossy()),
+        })
+    }
+
+    pub(super) fn last_title(&self) -> &'static str {
+        match self.tree.finding(self.here()).may_be_duplicate_of {
+            Some(_) => SAME_IN,
+            None => LAST_CHANGED,
+        }
+    }
+
+    /// Also for the duplicates that are not open yet, so that nothing moves to the side.
     pub(super) fn columns(&self, screen: &Screen) -> Columns {
-        let items = self.tree.top().iter();
-        let widest = items.map(|i| width_of(&self.name(*i))).max();
-        Columns::new(widest.unwrap_or(0), screen)
+        let copies = self.tree.top().iter().filter(|i| self.is_all_copies(**i));
+        let copies = copies.flat_map(|i| self.tree.members(*i));
+        let (mut widest, mut last) = (0, AGE);
+        for i in self.tree.top().iter().chain(copies) {
+            let depth = self.tree.node(*i).depth;
+            widest = widest.max(width_of(&self.name(*i, screen)) + 2 * depth);
+            if let Some(place) = self.place_of_other(*i, screen) {
+                last = last.max(PLACE).max(width_of(&place));
+            }
+        }
+        Columns::new(widest, last, screen)
     }
 
     pub(super) fn row(
@@ -82,6 +121,7 @@ impl List<'_> {
         is_here: bool,
         going: &HashMap<usize, u64>,
         columns: &Columns,
+        screen: &Screen,
     ) -> Line {
         let node = self.tree.node(i);
         let place = Place {
@@ -89,20 +129,14 @@ impl List<'_> {
             opens: node.opens,
             is_open: node.is_open,
         };
-        self.row_at(place, i, is_here, going, columns)
-    }
-
-    fn row_at(
-        &self,
-        place: Place,
-        i: usize,
-        is_here: bool,
-        going: &HashMap<usize, u64>,
-        columns: &Columns,
-    ) -> Line {
         let (finding, mark) = (self.tree.finding(i), self.mark(i, self.tree.tick(i, going)));
-        let age = ago(finding.newest);
-        columns.row(is_here, mark, finding.freed, place, &self.name(i), age)
+        let last = match self.place_of_other(i, screen) {
+            Some(place) => place,
+            None if self.is_all_copies(i) => String::new(),
+            None => ago(finding.newest),
+        };
+        let name = self.name(i, screen);
+        columns.row(is_here, mark, finding.freed, place, &name, last)
     }
 
     /// Green only ever means safe. What can't be ticked itself has no box.
@@ -160,8 +194,8 @@ impl List<'_> {
         {
             return screen.about_row("", &about(app), "");
         }
-        if matches!(node.what, What::Copies(_)) {
-            return screen.about_row("", "Each looks the same as another file, which stays", "");
+        if self.is_all_copies(i) {
+            return screen.about_row("", "Each looks the same as another file of yours", "");
         }
         // There the row only has a path.
         let what = match self.is_folder && self.tree.is_offered(i) {
@@ -176,20 +210,20 @@ impl List<'_> {
             .tree
             .cannot_move(i)
             .filter(|_| is_locked || !node.opens);
+        if let (None, Some(other)) = (why, &finding.may_be_duplicate_of) {
+            let is = match (node.depth, node.was_seen) {
+                (0, false) => "Possible duplicate, looks the same as ",
+                (0, true) => "Exact duplicate, is the same as ",
+                (_, false) => "Looks the same as ",
+                (_, true) => "Is the same as ",
+            };
+            return screen.about_row(is, &screen.tidy(other), "");
+        }
         let stays = going
             .get(&i)
             .map(|goes| finding.freed.saturating_sub(*goes));
         let inside = node.inside.filter(|_| !node.is_open).map(inside);
-        let other = finding.may_be_copy_of.as_deref();
         let more = match (why, stays, inside.flatten()) {
-            (None, ..) if other.is_some() => {
-                let is = if node.was_seen { "is" } else { "looks" };
-                let other = other.map(|other| self.other(&finding.path, other, screen));
-                format!(
-                    " {is} the same as {}, which stays",
-                    other.unwrap_or_default()
-                )
-            }
             (Some(why), _, _) => format!(", {why}"),
             (_, Some(1..), _) => format!(", {} stays", size(stays.unwrap_or(0))),
             (_, None, Some(inside)) => format!(", → opens its {inside}"),
@@ -198,22 +232,13 @@ impl List<'_> {
         screen.about_row(&what, &screen.tidy(&finding.path), &more)
     }
 
-    /// The one that stays, in as few words as say which it is.
-    fn other(&self, path: &Path, other: &Path, screen: &Screen) -> String {
-        let (name, folder) = (other.file_name(), other.parent());
-        match folder {
-            Some(folder) if name == path.file_name() => {
-                format!("the one in {}", screen.tidy(folder))
-            }
-            _ if folder == path.parent() => name.unwrap_or_default().to_string_lossy().into_owned(),
-            _ => screen.tidy(other),
-        }
-    }
-
     /// Without keys: every item, each with its path. There can be thousands of copies, so they only
     /// have one line.
     pub fn lines(&self, screen: &Screen) -> Vec<Line> {
-        let (columns, going) = (self.columns(screen), self.tree.going_inside());
+        let going = self.tree.going_inside();
+        let widest = self.tree.top().iter();
+        let widest = widest.map(|i| width_of(&self.title_of(*i, screen))).max();
+        let columns = Columns::new(widest.unwrap_or(0), AGE, screen);
         let all = self.tree.top().iter();
         let all = all.flat_map(|i| {
             let members = match self.tree.node(*i).what {
@@ -227,18 +252,21 @@ impl List<'_> {
                 depth: self.tree.node(i).depth,
                 ..Place::default()
             };
-            let row = self.row_at(place, i, false, &going, &columns);
+            let finding = self.tree.finding(i);
+            let mark = self.mark(i, self.tree.tick(i, &going));
+            let (name, age) = (self.title_of(i, screen), ago(finding.newest));
+            let row = columns.row(false, mark, finding.freed, place, &name, age);
             let path = match self.tree.node(i).what {
                 What::Copies(_) => {
                     let members = self.tree.members(i);
                     let first = screen.tidy(&self.tree.finding(members[0]).path);
                     format!("{first} and {} more", members.len() - 1)
                 }
-                _ => screen.tidy(&self.tree.finding(i).path),
+                _ => screen.tidy(&finding.path),
             };
             screen.row_with_path(row, &path)
         });
-        let titles = columns.titles(self.title, "Last changed", self.sorted_by());
+        let titles = columns.titles(self.title, LAST_CHANGED, self.sorted_by());
         [titles]
             .into_iter()
             .chain(rows)

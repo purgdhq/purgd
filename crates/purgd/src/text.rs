@@ -63,9 +63,20 @@ pub fn shorten(text: &str, width: usize) -> String {
     if width_of(&text) <= width {
         return text;
     }
-    if let Some(path) = shorten_path(&text, width) {
-        return path;
+    let path = shorten_path(&text, width).filter(|_| text.starts_with(['~', '/']));
+    path.unwrap_or_else(|| shorten_middle(&text, width))
+}
+
+/// A name in a list, which can be a path from the home on.
+pub fn shorten_name(name: &str, width: usize) -> String {
+    let name = printable(name);
+    if width_of(&name) <= width {
+        return name;
     }
+    shorten_path(&name, width).unwrap_or_else(|| shorten_middle(&name, width))
+}
+
+fn shorten_middle(text: &str, width: usize) -> String {
     let room = width.saturating_sub(1);
     let start = take(text.chars(), room / 2);
     let end = take(text.chars().rev(), room - width_of(&start));
@@ -74,17 +85,14 @@ pub fn shorten(text: &str, width: usize) -> String {
     format!("{start}{dots}{end}")
 }
 
-/// `None` if that isn't enough, or if it is no path.
+/// `None` if that isn't enough.
 fn shorten_path(text: &str, width: usize) -> Option<String> {
-    let is_path = text.starts_with(['~', '/']);
     let parts: Vec<_> = text.split('/').collect();
     let paths = (2..parts.len()).rev().map(|kept| {
         let (start, end) = (&parts[..kept.div_ceil(2)], &parts[parts.len() - kept / 2..]);
         format!("{}/…/{}", start.join("/"), end.join("/"))
     });
-    paths
-        .into_iter()
-        .find(|path| is_path && width_of(path) <= width)
+    paths.into_iter().find(|path| width_of(path) <= width)
 }
 
 /// All of a text that must not be shortened, whatever is in it.

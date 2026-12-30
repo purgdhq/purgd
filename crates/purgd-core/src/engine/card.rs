@@ -29,7 +29,7 @@ pub struct Details {
     pub in_use: Option<String>,
     pub shared_with: Vec<String>,
     /// Every byte was compared.
-    pub exact_copy_of: Option<String>,
+    pub exact_duplicate_of: Option<String>,
     /// What is directly inside, largest first. Not for what has to stay.
     pub inside: Vec<Inside>,
     /// Only for what purgd doesn't know.
@@ -97,8 +97,8 @@ impl Found<'_> {
         let mut details = Details {
             why_not: self.why_not(item),
             in_parts: item.group == Group::Unknown && item.cannot_move.is_some() && !item.is_locked,
-            exact_copy_of: finding
-                .may_be_copy_of
+            exact_duplicate_of: finding
+                .may_be_duplicate_of
                 .as_ref()
                 .map(|path| path.display().to_string()),
             shared_with: others.collect(),

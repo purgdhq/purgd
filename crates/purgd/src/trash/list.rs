@@ -7,7 +7,7 @@ use purgd_core::engine::{Engine, Inside, Trashed};
 
 use super::Next;
 use crate::keys::Key;
-use crate::screen::rows::{Columns, Place, Sorted};
+use crate::screen::rows::{AGE, Columns, Place, Sorted};
 use crate::screen::{Line, Screen, Span, bold, dim, label, plain, width_of_line, yellow};
 use crate::text::{ago, count, size, width_of};
 
@@ -252,7 +252,7 @@ fn name(item: &Trashed) -> String {
 
 fn columns(all: &[Trashed], screen: &Screen) -> Columns {
     let widest = all.iter().map(|item| width_of(&name(item))).max();
-    Columns::new(widest.unwrap_or(0), screen)
+    Columns::new(widest.unwrap_or(0), AGE, screen)
 }
 
 fn row(item: &Trashed, is_here: bool, mark: Span, place: Place, columns: &Columns) -> Line {

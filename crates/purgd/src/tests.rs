@@ -657,18 +657,18 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     fs::write(demo.path("Videos/holiday.mp4"), &text).unwrap();
     fs::write(demo.path("Downloads/film.mp4"), &text).unwrap();
     let scan = demo.plain("scan");
-    scan.has(&["3 MB   Possible copy ", "~/Downloads/film.mp4\n"]);
+    scan.has(&["3 MB   Possible duplicate ", "~/Downloads/film.mp4\n"]);
     assert!(!scan.text.contains("Exact") && !scan.text.contains("same"));
     let explain = demo.plain("explain film.mp4");
     explain.has(&[
-        "Exact copy",
+        "Exact duplicate",
         "~/Videos/holiday.mp4, every byte compared",
         "with purgd clean ~/Downloads/film.mp4\n",
     ]);
     let (json, _) = demo.json("explain film.mp4");
     let other = demo.path("Videos/holiday.mp4").display().to_string();
     assert_eq!(
-        (&json["exact_copy_of"], &json["may_be_copy_of"]),
+        (&json["exact_duplicate_of"], &json["may_be_duplicate_of"]),
         (&json!(other), &json!(other))
     );
 
@@ -676,12 +676,12 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     demo.refuses("clean --yes film.mp4", &["Needs a look first"]);
     let words = "clean film.mp4";
     demo.show(words, Some(100), &[YES, Key::Escape, LEAVE])
-        .has(&["Possible copy", "Exact copy", "Space ticks it"]);
+        .has(&["Possible duplicate", "Exact duplicate", "Space ticks it"]);
 
     // Between the parts that a scan reads.
     text[700_000] = 2;
     fs::write(demo.path("Videos/holiday.mp4"), &text).unwrap();
-    demo.plain("scan").has(&["Possible copy"]);
+    demo.plain("scan").has(&["Possible duplicate"]);
     demo.refuses("explain film.mp4", &["It isn't the same as "]);
     let keys = [YES, SPACE, Key::Escape, LEAVE];
     let shown = demo.show(words, Some(100), &keys);
@@ -699,7 +699,7 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     demo.show(words, Some(100), &[SPACE, CLEAN, YES])
         .has(&["Moved 3 MB, 1 item to the Trash"]);
     assert!(!demo.path("Downloads/film.mp4").exists());
-    demo.plain("trash").has(&["Exact copy"]);
+    demo.plain("trash").has(&["Exact duplicate"]);
 
     // It has the same size, but can't be read.
     fs::write(demo.path("Downloads/film.mp4"), &text).unwrap();
@@ -724,7 +724,7 @@ fn copies_are_one_row_and_get_their_ticks_inside() {
     }
     let scan = demo.plain("scan");
     scan.has(&[
-        "Possible copies, 3 files",
+        "Possible duplicates, 3 files",
         "~/Desktop/holiday.mp4 and 2 more\n",
     ]);
     assert!(!scan.text.contains("thesis.zip"));
@@ -740,13 +740,15 @@ fn copies_are_one_row_and_get_their_ticks_inside() {
     let words = "clean ~/Desktop/holiday.mp4 ~/Desktop/thesis.zip ~/Desktop/note";
     let shown = demo.show(words, Some(100), &[SPACE, YES, Key::Escape, LEAVE]);
     shown.has(&[
-        "Each looks the same as another file, which stays",
-        "Of each, the other one stays",
+        "Each looks the same as another file of yours",
+        "Only those that you tick go",
     ]);
     assert!(!shown.text.contains("[✓]") && !shown.text.contains("c cleans"));
     let keys = [Key::Down, SPACE, CLEAN, YES];
     demo.show(words, Some(100), &keys).has(&[
-        "holiday.mp4 looks the same as the one in ~/Videos, which stays",
+        "The same file is in",
+        "│ Desktop/holiday.mp4",
+        "Looks the same as ~/Videos/holiday.mp4",
         "[-]",
         "Moved 3 MB, 1 item to the Trash",
     ]);

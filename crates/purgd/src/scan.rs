@@ -272,7 +272,7 @@ fn print_all(list: &List, found: &Found, report: &Report, screen: &mut Screen) {
     }
     if report.not_compared > 0 {
         let files = count(report.not_compared, "file");
-        let text = format!("   Didn't compare {files}, so there can be more copies.");
+        let text = format!("   Didn't compare {files}, so there can be more duplicates.");
         lines.extend([Vec::new(), vec![dim(text)]]);
     }
     if screen.options.verbose && report.unreadable > 0 {

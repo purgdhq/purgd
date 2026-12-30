@@ -416,6 +416,12 @@ impl Screen {
         }
     }
 
+    /// "Desktop/a.txt", where the home is clear.
+    pub fn in_home(&self, path: &Path) -> String {
+        let path = self.tidy(path);
+        path.strip_prefix("~/").map(str::to_owned).unwrap_or(path)
+    }
+
     /// Without a window, paths are more useful whole.
     pub fn short(&self, path: &Path) -> String {
         let most = match self.is_wide() {

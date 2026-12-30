@@ -71,7 +71,10 @@ impl List<'_> {
 
     /// Two with the same name would not say which, so these are called by their paths.
     fn names(&self, rows: Vec<(usize, u64)>, screen: &Screen) -> Vec<Row> {
-        let names: Vec<_> = rows.iter().map(|(i, _)| self.path_name(*i)).collect();
+        let names: Vec<_> = rows
+            .iter()
+            .map(|(i, _)| self.path_name(*i, screen))
+            .collect();
         let mut number = HashMap::new();
         for name in &names {
             *number.entry(&**name).or_insert(0) += 1;
@@ -99,7 +102,7 @@ impl List<'_> {
     }
 
     /// "Games/Witcher 3".
-    fn path_name(&self, i: usize) -> String {
+    fn path_name(&self, i: usize, screen: &Screen) -> String {
         if let Some(app) = self.app_of(i) {
             // All that goes with it has to be in the question.
             let others = app.others.iter();
@@ -109,8 +112,10 @@ impl List<'_> {
         }
         let is_part = matches!(self.tree.node(i).what, What::Part(_));
         match self.tree.outer(i).filter(|_| is_part) {
-            Some(outer) => format!("{}/{}", self.path_name(outer), self.name(i)),
-            None => self.name(i),
+            Some(outer) => {
+                format!("{}/{}", self.path_name(outer, screen), self.name(i, screen))
+            }
+            None => self.name(i, screen),
         }
     }
 
@@ -339,7 +344,7 @@ impl List<'_> {
                 let mut ticked = self.tree.ticked();
                 let app =
                     ticked.find(|i| self.tree.is_app(*i) && self.tree.finding(*i).path == path);
-                let name = app.map_or_else(|| screen.tidy(&path), |i| self.path_name(i));
+                let name = app.map_or_else(|| screen.tidy(&path), |i| self.path_name(i, screen));
                 format!("{name} left as is. {why}")
             });
             screen.few(&red("✕  "), failed.collect(), "left as is.");
@@ -415,7 +420,7 @@ impl List<'_> {
     fn row_of_path(&self, path: &Path, screen: &Screen) -> Row {
         let mut ticked = self.tree.ticked();
         if let Some(i) = ticked.find(|i| self.tree.finding(*i).path == path) {
-            let name = self.path_name(i);
+            let name = self.path_name(i, screen);
             let bytes = self.tree.finding(i).freed;
             let note = String::new();
             return Row { bytes, name, note };

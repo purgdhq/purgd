@@ -722,6 +722,45 @@ fn with_duplicates() -> Demo {
     demo
 }
 
+#[test]
+fn all_tidy_is_only_said_if_nothing_is_in_use() {
+    let demo = Demo::new();
+    let fill = || demo.add(".cache/pip/a", 2_000_000);
+    demo.plain("clean --yes");
+    for folder in ["dev", "Documents", "Downloads"] {
+        fs::remove_dir_all(demo.path(folder)).unwrap();
+    }
+    fill();
+    let program = Running::holding(&demo.path(".cache/pip/a"));
+    demo.plain("scan");
+    for words in ["clean", "clean --yes"] {
+        let clean = demo.seen(words);
+        let text = "✓  Nothing to clean right now\n\n┃ Run purgd scan\n";
+        assert!(
+            clean.is_done && clean.text.ends_with(text),
+            "{}",
+            clean.text
+        );
+        assert!(!clean.text.contains("in use") && !clean.text.contains("MB"));
+    }
+    assert_eq!(demo.plain("clean --yes -q").text, "");
+    let folder = demo.plain("clean ~/.cache --yes");
+    folder.has(&["Nothing to clean right now", "Run purgd scan ~/.cache\n"]);
+    let scan = demo.plain("scan");
+    assert!(
+        !scan.has(&["In use, 1 item "]).text.contains("tidy"),
+        "{}",
+        scan.text
+    );
+    let scan = demo.show("scan", Some(100), &[LEAVE]);
+    assert!(!scan.text.contains("tidy"), "{}", scan.text);
+
+    drop(program);
+    fs::remove_dir_all(demo.path(".cache/pip")).unwrap();
+    demo.plain("scan").has(&["✓  All tidy.\n"]);
+    demo.plain("clean --yes").has(&["✓  All tidy.\n"]);
+}
+
 /// Safety rule 3: a word for all of them never chooses for the user.
 #[test]
 fn duplicates_only_go_if_the_user_ticks_them() {

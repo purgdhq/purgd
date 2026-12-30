@@ -102,24 +102,24 @@ fn print_all(list: &List, report: &Report, screen: &mut Screen) {
     screen.print_all(lines);
 }
 
-/// Cleans what was found in this scan.
-pub fn command(found: &Found, screen: &Screen) -> String {
+/// "purgd clean", for what was found in this scan.
+pub fn command(verb: &str, found: &Found, screen: &Screen) -> String {
     match found.folder.as_os_str().is_empty() {
-        true => "purgd clean".to_owned(),
-        false => format!("purgd clean {}", quote(&screen.tidy(&found.folder))),
+        true => format!("purgd {verb}"),
+        false => format!("purgd {verb} {}", quote(&screen.tidy(&found.folder))),
     }
 }
 
 /// The end of a scan.
 fn advise(found: &Found, report: &Report, screen: &mut Screen) {
-    let clean = command(found, screen);
+    let clean = command("clean", found, screen);
     if report.safe.items > 0 {
         screen.advise_free(next, report.safe.bytes, &clean);
     } else if report.review.items > 0 {
         screen.advise_free(look_first, report.review.bytes, &clean);
     } else if report.duplicates.items > 0 {
         duplicates::advise("You have", report.duplicates.bytes, screen);
-    } else {
+    } else if report.in_use().is_empty() {
         screen.end(all_tidy(found, report));
     }
 }

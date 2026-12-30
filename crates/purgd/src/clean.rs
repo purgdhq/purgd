@@ -8,7 +8,7 @@ use crate::Outcome;
 use crate::duplicates;
 use crate::list::{End, List, as_json, reason};
 use crate::scan::{One, all_tidy, command, find_one, last_scan, scan_now};
-use crate::screen::{FEW, Line, Screen, Span, bold, dim, look_first, plain, yellow};
+use crate::screen::{FEW, Line, Screen, Span, bold, dim, green, look_first, next, plain, yellow};
 use crate::text::{count, since, size};
 
 /// From then on, a scan is so old that people should know.
@@ -228,11 +228,18 @@ fn nothing(
     }
     if choice.is_all && report.review.items > 0 {
         screen.print([bold("Nothing was moved.")]);
-        screen.advise_free(look_first, report.review.bytes, &command(found, screen));
+        screen.advise_free(
+            look_first,
+            report.review.bytes,
+            &command("clean", found, screen),
+        );
         return Ok(true);
     }
     if choice.is_all {
-        if !screen.options.quiet {
+        if !report.in_use().is_empty() && !screen.options.quiet {
+            screen.print([green("✓  "), bold("Nothing to clean right now")]);
+            screen.advise_with(next, &[plain("Run")], &command("scan", found, screen));
+        } else if !screen.options.quiet {
             screen.print(all_tidy(found, report));
             if report.duplicates.items > 0 {
                 duplicates::advise("You have", report.duplicates.bytes, screen);

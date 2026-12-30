@@ -78,9 +78,7 @@ pub struct HiddenInside {
 
 /// As the scan saw it, since there can be millions of files in what purgd doesn't know.
 fn seen_in_use(finding: &Finding) -> Option<String> {
-    let programs = finding.in_use.iter().cloned();
-    let programs: Vec<_> = programs.collect();
-    (!programs.is_empty()).then(|| Reason::InUse(programs).to_string())
+    Reason::in_use(&finding.in_use).map(|reason| reason.to_string())
 }
 
 impl Found<'_> {

@@ -282,8 +282,7 @@ impl Leaving {
 
     /// If a program of it runs.
     pub fn why_not_now(&self) -> Option<Reason> {
-        let programs: Vec<_> = self.in_use.iter().cloned().collect();
-        (!programs.is_empty()).then_some(Reason::InUse(programs))
+        Reason::in_use(&self.in_use)
     }
 
     /// Asks the system for the password if that is needed, and removes exactly what was shown.

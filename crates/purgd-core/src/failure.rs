@@ -56,6 +56,14 @@ impl Failure {
     }
 }
 
+impl Reason {
+    /// `None` if no program uses it.
+    pub(crate) fn in_use<'p>(programs: impl IntoIterator<Item = &'p String>) -> Option<Self> {
+        let programs: Vec<_> = programs.into_iter().cloned().collect();
+        (!programs.is_empty()).then_some(Self::InUse(programs))
+    }
+}
+
 impl Serialize for Failure {
     fn serialize<S: Serializer>(&self, json: S) -> Result<S::Ok, S::Error> {
         let mut fields = json.serialize_struct("Failure", 2)?;

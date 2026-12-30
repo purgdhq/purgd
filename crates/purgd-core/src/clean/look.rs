@@ -106,10 +106,7 @@ pub(super) fn check_all(
     };
     look_at_all(path, &meta, &HashSet::new(), watch, &mut look)
         .map_err(|error| Failure::new(format!("It can't be checked: {error}."), ""))?;
-    if programs.is_empty() {
-        return Ok(());
-    }
-    Err(Reason::InUse(programs.into_iter().cloned().collect()))
+    Reason::in_use(programs).map_or(Ok(()), Err)
 }
 
 /// Never follows symlinks, and leaves out what is in `others`.

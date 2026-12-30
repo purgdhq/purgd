@@ -4,7 +4,7 @@
 
 mod info;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{self, DirBuilder, File, Permissions};
 use std::io::{self, Read, Write};
@@ -12,7 +12,6 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 
 use rustix::fs::{self as unix, AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags};
 use rustix::fs::{ResolveFlags, Stat};
@@ -256,14 +255,8 @@ impl<'a> Trash<'a> {
 
     fn measure(&self, folder: PathBuf) -> Scan {
         Walk {
-            roots: &[folder],
             mounts: self.mounts,
-            only: None,
-            homes: &[],
-            noted: &[],
-            open: &BTreeMap::new(),
-            stop: &AtomicBool::new(false),
-            progress: &|_| {},
+            ..Walk::new(&[folder])
         }
         .run()
     }

@@ -46,6 +46,26 @@ pub struct Walk<'a> {
     pub progress: &'a (dyn Fn(Totals) + Sync),
 }
 
+/// For what nobody stops.
+pub(crate) static NEVER: AtomicBool = AtomicBool::new(false);
+
+impl<'a> Walk<'a> {
+    /// All of these, with nothing known about the computer.
+    pub fn new(roots: &'a [PathBuf]) -> Self {
+        static NOTHING_OPEN: BTreeMap<FileId, BTreeSet<String>> = BTreeMap::new();
+        Self {
+            roots,
+            only: None,
+            mounts: &[],
+            homes: &[],
+            noted: &[],
+            open: &NOTHING_OPEN,
+            stop: &NEVER,
+            progress: &|_| {},
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Totals {
     pub disk: u64,
@@ -700,16 +720,7 @@ mod tests {
     fn folder_swapped_for_a_symlink_is_not_followed() {
         let fixture = Fixture::new().dir("folder").symlink_outside("swapped");
         let meta = fs::metadata(fixture.root().join("folder")).unwrap();
-        let walk = Walk {
-            roots: &[],
-            mounts: &[],
-            only: None,
-            homes: &[],
-            noted: &[],
-            open: &BTreeMap::new(),
-            stop: &AtomicBool::new(false),
-            progress: &|_| {},
-        };
+        let walk = Walk::new(&[]);
         // Found as `folder`, but by the time it is read a symlink is there.
         let job = Job::new(fixture.root().join("swapped"), &meta, false, Way::Inside);
         let mut found = Found::default();
@@ -731,14 +742,8 @@ mod tests {
             (name == "XDG_DATA_HOME").then(|| data.clone().into())
         });
         let walk = Walk {
-            roots: std::slice::from_ref(&root),
-            mounts: &[],
-            only: None,
             homes: &[home],
-            noted: &[],
-            open: &BTreeMap::new(),
-            stop: &AtomicBool::new(false),
-            progress: &|_| {},
+            ..Walk::new(std::slice::from_ref(&root))
         };
         let walker = Walker::new(&walk);
         let created = [

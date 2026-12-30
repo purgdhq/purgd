@@ -14,6 +14,7 @@ use super::{App, Installed, Leaving, Result, Tool, entries_in, run_as_root, with
 use crate::failure::Failure;
 use crate::platform::OpenFiles;
 use crate::run::{Ended, Output, PrivateFolder, output};
+use crate::walker::NEVER;
 
 const ABOUT: &str = r"%{NAME}\t%{NEVRA}\t%{VERSION}\t%{LONGSIZE}\t%{INSTALLTIME}\n";
 const PATHS: &str = r"[%{=NEVRA}\t%{FILENAMES}\n]";
@@ -40,9 +41,8 @@ struct Step {
 }
 
 fn rpm(root: &Path, words: &[&str], names: &[String]) -> Output {
-    let stop = AtomicBool::new(false);
     let words = with_parts(words, names);
-    output(&root.join("usr/bin/rpm"), &words, MOST_TIME, &stop)
+    output(&root.join("usr/bin/rpm"), &words, MOST_TIME, &NEVER)
 }
 
 /// Also if one of several names is unknown.

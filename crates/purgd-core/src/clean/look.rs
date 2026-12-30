@@ -13,6 +13,7 @@ use super::fiemap;
 use crate::failure::{Failure, Reason};
 use crate::platform::{OpenFiles, id_of, on_disk};
 use crate::trash::TrashError;
+use crate::walker::NEVER;
 
 /// How it goes, for as long as it takes.
 #[derive(Clone, Copy)]
@@ -21,6 +22,16 @@ pub struct Watch<'w> {
     pub stop: &'w AtomicBool,
     /// Called for each file and folder.
     pub on_file: &'w dyn Fn(),
+}
+
+/// Until the end, and nobody looks.
+impl Default for Watch<'_> {
+    fn default() -> Self {
+        Self {
+            stop: &NEVER,
+            on_file: &|| {},
+        }
+    }
 }
 
 /// Space in these that other files share without having the same inode. Everything, if
@@ -61,11 +72,7 @@ pub(super) fn shared<'p>(
 
 /// Then removing it frees nothing.
 pub(crate) fn shares_all(file: &Path, meta: &Metadata) -> bool {
-    let watch = Watch {
-        stop: &AtomicBool::new(false),
-        on_file: &|| {},
-    };
-    shared([&file.to_owned()], &HashSet::new(), watch) >= on_disk(meta)
+    shared([&file.to_owned()], &HashSet::new(), Watch::default()) >= on_disk(meta)
 }
 
 /// Without changing when it was last read, where that is allowed.

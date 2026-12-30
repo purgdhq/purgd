@@ -369,15 +369,10 @@ fn stop_flag_ends_the_walk() {
     let roots = [fixture.root()];
     let run = |stop: AtomicBool| {
         let walk = Walk {
-            roots: &roots,
-            mounts: &[],
-            only: None,
-            homes: &[],
-            noted: &[],
-            open: &BTreeMap::new(),
             stop: &stop,
             // Called after 1000 folders.
             progress: &|_| stop.store(true, Ordering::Relaxed),
+            ..Walk::new(&roots)
         };
         walk.run()
     };

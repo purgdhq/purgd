@@ -596,14 +596,9 @@ fn names_in(folder: &Path) -> Vec<String> {
 /// With how much it takes.
 fn scan(folder: &Path, computer: Computer, open: &OpenFiles) -> (Scan, u64) {
     let scan = Walk {
-        roots: &[folder.to_owned()],
-        only: None,
         mounts: computer.mounts,
-        homes: &[],
-        noted: &[],
         open: &open.in_use,
-        stop: &AtomicBool::new(false),
-        progress: &|_| {},
+        ..Walk::new(&[folder.to_owned()])
     }
     .run();
     let bytes = scan.folders.first().map_or(0, |folder| folder.totals.disk);
@@ -612,11 +607,7 @@ fn scan(folder: &Path, computer: Computer, open: &OpenFiles) -> (Scan, u64) {
 
 /// Those that have something in it open.
 fn programs_in(folder: &Path, open: &OpenFiles) -> Vec<String> {
-    let watch = Watch {
-        stop: &AtomicBool::new(false),
-        on_file: &|| {},
-    };
-    match check_unused(folder, open, watch) {
+    match check_unused(folder, open, Watch::default()) {
         Err(Reason::InUse(programs)) => programs,
         _ => Vec::new(),
     }

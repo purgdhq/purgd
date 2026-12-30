@@ -467,15 +467,13 @@ pub(crate) fn changed() -> Failure {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use purgd_fixtures::Fixture;
 
     use super::*;
     use crate::dpkg::Status;
     use crate::leftovers::Places;
     use crate::platform::{Family, Home, OpenFiles};
-    use crate::walker::Walk;
+    use crate::walker::{NEVER, Walk};
 
     #[test]
     fn what_there_is_no_time_for_is_counted() {
@@ -488,14 +486,8 @@ mod tests {
         let catalog = Catalog::new(&home, Family::Apt);
         let noted: Vec<_> = catalog.copy_places().map(|(_, path)| path).collect();
         let scan = Walk {
-            roots: &[fixture.root()],
-            only: None,
-            mounts: &[],
-            homes: &[],
             noted: &noted,
-            open: &BTreeMap::new(),
-            stop: &AtomicBool::new(false),
-            progress: &|_| {},
+            ..Walk::new(&[fixture.root()])
         }
         .run();
         let places = Places {
@@ -511,7 +503,7 @@ mod tests {
             open: &OpenFiles::default(),
             dpkg: &Status::read(&fixture.root()),
             now: 0,
-            stop: &AtomicBool::new(false),
+            stop: &NEVER,
         };
         let left_out = |time| {
             add(&search, &mut Vec::new(), time)

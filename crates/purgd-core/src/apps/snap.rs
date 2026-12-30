@@ -6,7 +6,6 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use super::{
@@ -17,6 +16,7 @@ use crate::catalog::Catalog;
 use crate::failure::Failure;
 use crate::platform::{OpenFiles, modified, on_disk};
 use crate::run::{Ended, Output, output};
+use crate::walker::NEVER;
 
 const MENU: &str = "var/lib/snapd/desktop/applications";
 const MOST_TIME: Duration = Duration::from_secs(10);
@@ -218,8 +218,8 @@ fn has_other_people(computer: Computer) -> bool {
 
 /// The numbers of the copies that snapd made itself when this was removed.
 pub(super) fn copies(name: &str, root: &Path) -> BTreeSet<u64> {
-    let (snap, stop) = (root.join("usr/bin/snap"), AtomicBool::new(false));
-    let Output::Whole(text) = output(&snap, &["saved", name], MOST_TIME, &stop) else {
+    let snap = root.join("usr/bin/snap");
+    let Output::Whole(text) = output(&snap, &["saved", name], MOST_TIME, &NEVER) else {
         return BTreeSet::new();
     };
     let text = String::from_utf8_lossy(&text);

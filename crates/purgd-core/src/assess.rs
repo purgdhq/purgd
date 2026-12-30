@@ -360,15 +360,10 @@ impl<'a> Assessor<'a, '_> {
             }
         };
         if let About::Folder(i) = about
-            && let Some(entry) = self.rows.of_apps.get(&i).filter(|_| !is_sensitive)
+            && !is_sensitive
+            && let Some(found) = self.of_app(i)
         {
-            let path = scan.path(i);
-            let known = self.catalog.find(&path);
-            let known = known.filter(|found| found.folder == path);
-            let is_offered = known.is_some_and(|found| !found.entry.verdict().stays());
-            if !is_offered && self.catalog.kept_of_app(&path).is_none() {
-                return Some((path, Source::OfApp, Cow::Owned(entry.clone())));
-            }
+            return Some(found);
         }
         let name = name.file_name()?;
         // What a build tool put into its own output isn't a project.
@@ -391,15 +386,14 @@ impl<'a> Assessor<'a, '_> {
             totals.is_none_or(|totals| self.applies(entry, totals))
         });
         let is_covered = found.is_some();
-        let found = found.filter(|found| found.folder == path);
-        // The walker also recognises these behind a symlink or a mount.
-        let found = found.filter(|f| !is_sensitive || f.entry.verdict() == Verdict::Protected);
-        // What only has to stay for the app goes along with it.
         let is_of_app = outer.is_some_and(|outer| self.findings[outer].source == Source::OfApp);
         let found = found.filter(|found| {
-            !is_of_app
-                || !found.entry.verdict().stays()
-                || self.catalog.kept_of_app(&path).is_some()
+            let verdict = found.entry.verdict();
+            found.folder == path
+                // The walker also recognises these behind a symlink or a mount.
+                && (!is_sensitive || verdict == Verdict::Protected)
+                // What only has to stay for the app goes along with it.
+                && (!is_of_app || !verdict.stays() || self.catalog.kept_of_app(&path).is_some())
         });
         if let Some(found) = found {
             let source = if found.is_user_rule {
@@ -415,6 +409,17 @@ impl<'a> Assessor<'a, '_> {
         }
         let entry = build.filter(|_| !is_covered)?;
         Some((path, Source::Build, Cow::Borrowed(entry)))
+    }
+
+    /// A folder of an app that goes, unless it has to stay or is offered anyway.
+    fn of_app(&self, folder: u32) -> Option<(PathBuf, Source, Cow<'a, Entry>)> {
+        let entry = self.rows.of_apps.get(&folder)?;
+        let path = self.scan.path(folder);
+        let known = self.catalog.find(&path);
+        let known = known.filter(|found| found.folder == path);
+        let is_offered = known.is_some_and(|found| !found.entry.verdict().stays());
+        let stays = is_offered || self.catalog.kept_of_app(&path).is_some();
+        (!stays).then(|| (path, Source::OfApp, Cow::Owned(entry.clone())))
     }
 
     /// Nothing has to be true for a folder to be protected.

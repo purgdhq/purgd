@@ -242,35 +242,15 @@ impl Engine {
         let (start, began) = (Instant::now(), (self.clock)());
         let mut homes = user_homes(&self.mounts);
         homes.push(self.home.clone());
-        let only: Option<BTreeSet<_>> =
-            area.map(|area| area.items.union(&area.around).cloned().collect());
-        let noted: Vec<_> = self.catalog.copy_places().map(|(_, path)| path).collect();
-        let mut scan = Walk {
-            roots: &roots,
-            only: only.as_ref(),
-            mounts: &self.mounts,
-            homes: &homes,
-            noted: &noted,
-            open: &open.in_use,
-            stop: &self.stop,
-            progress: &|totals| {
-                let (bytes, files) = (totals.disk, totals.files);
-                progress(Progress::Scanning { bytes, files });
-            },
-        }
-        .run();
+        let mut scan = self.walk(area, &roots, &homes, &open, progress);
         // Only a scan of everything can tell what is missing.
         let hidden = match area {
             None => hidden::explain(&scan, &open, &self.mounts, &self.root, self.space),
             Some(_) => Hidden::default(),
         };
-        let bytes = match area {
-            None => tops(&scan).map(|(_, bytes)| bytes).sum(),
-            Some(area) => {
-                let tops = tops(&scan).filter(|(path, _)| area.covers(path));
-                tops.map(|(_, bytes)| bytes).sum()
-            }
-        };
+        let is_wanted = |path: &Path| area.is_none_or(|area| area.covers(path));
+        let wanted = tops(&scan).filter(|(path, _)| is_wanted(path));
+        let bytes = wanted.map(|(_, bytes)| bytes).sum();
         let seconds = start.elapsed().as_secs_f64();
         progress(Progress::Explaining { bytes, seconds });
 
@@ -280,35 +260,12 @@ impl Engine {
             None => Some(versions::pins(&scan, &self.catalog)),
             Some(area) => area.pins.clone(),
         };
-        let mut rows = Rows::of(&mut scan, &self.catalog, show, &|disk| {
-            is_large(disk, bytes)
-        });
-        if let Some(pins) = &pins {
-            let old = old_versions(&self.catalog, pins).into_iter();
-            let old = old.filter_map(|(path, entry)| Some((scan.find(&path)?, entry)));
-            rows.versions = old.collect();
-        }
+        let rows = self.rows(&mut scan, show, bytes, pins.as_ref());
         let (mut assessment, left_out, mut downloads_in_use) =
             self.assess(&scan, &open, &homes, &rows);
         assessment.pins = pins.unwrap_or_default();
-        let is_wanted = |path: &Path| area.is_none_or(|area| area.covers(path));
-        for finding in &mut assessment.findings {
-            if finding.source == Source::Unknown
-                && let Some(lock) = Lock::of_time(finding.last_change, began)
-            {
-                finding.clean = None;
-                finding.reason.get_or_insert(lock.why);
-            }
-        }
-        let is_named = matches!(show, Show::Itself(_));
-        let mut smaller = 0;
-        assessment.arrange(|finding| {
-            let is_small =
-                finding.source == Source::Unknown && !is_named && !is_large(finding.freed, bytes);
-            let is_wanted = is_wanted(&finding.path);
-            smaller += usize::from(is_small && is_wanted && finding.freed > 0);
-            is_wanted && !is_small
-        });
+        lock_what_changed(&mut assessment, began);
+        let smaller = leave_out(&mut assessment, show, bytes, is_wanted);
         downloads_in_use.retain(|path, _| is_wanted(path));
         let not_compared = left_out.not_compared.into_iter();
         let not_compared = not_compared.filter(|(folder, _)| is_wanted(&scan.path(*folder)));
@@ -331,6 +288,50 @@ impl Engine {
             apps: Vec::new(),
             seconds,
         })
+    }
+
+    fn walk(
+        &self,
+        area: Option<&Area>,
+        roots: &[PathBuf],
+        homes: &[Home],
+        open: &OpenFiles,
+        progress: &(dyn Fn(Progress) + Sync),
+    ) -> Scan {
+        let only: Option<BTreeSet<_>> =
+            area.map(|area| area.items.union(&area.around).cloned().collect());
+        let noted: Vec<_> = self.catalog.copy_places().map(|(_, path)| path).collect();
+        Walk {
+            roots,
+            only: only.as_ref(),
+            mounts: &self.mounts,
+            homes,
+            noted: &noted,
+            open: &open.in_use,
+            stop: &self.stop,
+            progress: &|totals| {
+                let (bytes, files) = (totals.disk, totals.files);
+                progress(Progress::Scanning { bytes, files });
+            },
+        }
+        .run()
+    }
+
+    /// `bytes` is all that was looked at.
+    fn rows(
+        &self,
+        scan: &mut Scan,
+        show: Show,
+        bytes: u64,
+        pins: Option<&BTreeSet<PathBuf>>,
+    ) -> Rows {
+        let mut rows = Rows::of(scan, &self.catalog, show, &|disk| is_large(disk, bytes));
+        if let Some(pins) = pins {
+            let old = old_versions(&self.catalog, pins).into_iter();
+            let old = old.filter_map(|(path, entry)| Some((scan.find(&path)?, entry)));
+            rows.versions = old.collect();
+        }
+        rows
     }
 
     fn paths_to_scan(&self) -> Result<Vec<PathBuf>> {
@@ -383,6 +384,38 @@ impl Engine {
         let in_use = downloads::add(&search, &mut assessment.findings);
         (assessment, left_out, in_use)
     }
+}
+
+/// What purgd doesn't know stays if it changed after the scan `began`.
+fn lock_what_changed(assessment: &mut Assessment, began: i64) {
+    for finding in &mut assessment.findings {
+        if finding.source == Source::Unknown
+            && let Some(lock) = Lock::of_time(finding.last_change, began)
+        {
+            finding.clean = None;
+            finding.reason.get_or_insert(lock.why);
+        }
+    }
+}
+
+/// Only what is wanted gets a row, and what purgd doesn't know only if it is large. Returns how
+/// many were too small.
+fn leave_out(
+    assessment: &mut Assessment,
+    show: Show,
+    bytes: u64,
+    is_wanted: impl Fn(&Path) -> bool,
+) -> usize {
+    let is_named = matches!(show, Show::Itself(_));
+    let mut smaller = 0;
+    assessment.arrange(|finding| {
+        let is_small =
+            finding.source == Source::Unknown && !is_named && !is_large(finding.freed, bytes);
+        let is_wanted = is_wanted(&finding.path);
+        smaller += usize::from(is_small && is_wanted && finding.freed > 0);
+        is_wanted && !is_small
+    });
+    smaller
 }
 
 /// From 1 % of all that was looked at, something gets a row although purgd doesn't know it.

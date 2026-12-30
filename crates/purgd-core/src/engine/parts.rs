@@ -48,6 +48,19 @@ fn is_offered(finding: &Finding) -> bool {
     finding.source != Source::Unknown && !finding.verdict.stays() && !finding.is_main_folder()
 }
 
+/// Of the space on `disk`, what is free again if this part goes. Files with names outside of it
+/// have `shared`.
+fn freed(meta: &Metadata, disk: u64, shared: u64, known: &Known) -> u64 {
+    // It goes with the copies in it, but not with what else has a row of its own.
+    let inside = known.inside.iter();
+    let inside = inside.filter(|finding| finding.source != Source::Copy);
+    let inside: u64 = inside.map(|finding| finding.freed).sum();
+    // With another name somewhere else, its space isn't free again.
+    let is_shared = meta.is_file() && meta.nlink() > 1;
+    let elsewhere = if is_shared { disk } else { shared };
+    disk.saturating_sub(elsewhere + inside)
+}
+
 /// The paths that have a row of their own in the list.
 fn with_rows<'r>(report: &'r Report) -> HashSet<&'r Path> {
     let rows = report.rows(Order::Largest).into_iter();
@@ -164,37 +177,14 @@ impl Found<'_> {
             },
             |folder| folder.totals,
         );
-        // It goes with the copies in it, but not with what else has a row of its own.
-        let inside = known.inside.iter();
-        let inside = inside.filter(|finding| finding.source != Source::Copy);
-        let inside: u64 = inside.map(|finding| finding.freed).sum();
-        // With another name somewhere else, its space isn't free again.
-        let is_shared = meta.is_file() && meta.nlink() > 1;
-        let less = if is_shared { totals.disk } else { shared } + inside;
         let is_unread = known.is_unread
             || meta.is_dir() && folder.is_none()
             || meta.is_file() && open_quietly(&path).is_err();
 
         let is_own = !is_offered(whole);
-        let stays = known.here.into_iter().chain(known.inside.iter().copied());
-        let lock = if is_own {
-            unknown::lock(&path, &self.engine.catalog)
-        } else {
-            None
-        };
-        let lock = lock.or_else(|| match stays.into_iter().find(|f| f.verdict.stays()) {
-            Some(finding) => {
-                let why = format!("This has to stay: {}.", finding.path.display());
-                Some(Lock::new(HAS_TO_STAY, why))
-            }
-            // purgd knows it, but it has no row, such as when a program uses it.
-            None if known.here.is_some() => {
-                Some(Lock::new("it can't go right now", "It can't go right now."))
-            }
-            None => self.lock_of_disk(&path, is_unread),
-        });
         // The scan looked into the folders, and a file was looked at just now.
         let began = folder.map_or(now, |_| self.began);
+        let lock = self.lock_of_part(&path, is_own, known, is_unread);
         let lock = lock.or_else(|| Lock::of_time(totals.changed, began).filter(|_| is_own));
 
         let mut about = match is_own {
@@ -207,7 +197,7 @@ impl Found<'_> {
         } else {
             whole.source
         };
-        let bytes = totals.disk.saturating_sub(less);
+        let bytes = freed(meta, totals.disk, shared, known);
         let id = id_of(meta);
         let new = Finding::new(source, Cow::Owned(about), path, id, bytes, totals.newest);
         let finding = Finding {
@@ -234,6 +224,31 @@ impl Found<'_> {
                 reason: lock.map(|lock| lock.why),
                 ..finding
             },
+        }
+    }
+
+    /// `is_own` if purgd doesn't offer what it is in.
+    fn lock_of_part(
+        &self,
+        path: &Path,
+        is_own: bool,
+        known: &Known,
+        is_unread: bool,
+    ) -> Option<Lock> {
+        if is_own && let Some(lock) = unknown::lock(path, &self.engine.catalog) {
+            return Some(lock);
+        }
+        let mut all = known.here.iter().chain(&known.inside);
+        match all.find(|finding| finding.verdict.stays()) {
+            Some(finding) => {
+                let why = format!("This has to stay: {}.", finding.path.display());
+                Some(Lock::new(HAS_TO_STAY, why))
+            }
+            // purgd knows it, but it has no row, such as when a program uses it.
+            None if known.here.is_some() => {
+                Some(Lock::new("it can't go right now", "It can't go right now."))
+            }
+            None => self.lock_of_disk(path, is_unread),
         }
     }
 

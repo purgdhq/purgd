@@ -10,7 +10,7 @@ use std::{fs, io};
 use super::package::{self, Part, are_plain, entries};
 use super::{App, Installed, Leaving, Result, Tool, names_in, run_as_root};
 use crate::failure::Failure;
-use crate::platform::OpenFiles;
+use crate::platform::{OpenFiles, modified};
 use crate::run::{Ended, Output, output};
 
 const MOST_TIME: Duration = Duration::from_secs(60);
@@ -142,8 +142,11 @@ pub(super) fn leaving(
         stays: (one.name == "base").then_some("is part of your system"),
     });
     let note = all.iter().find(|one| one.name == app.package);
-    let note = note.map_or(PathBuf::new(), |one| one.folder.join("desc"));
-    package::leaving(app, parts.collect(), names, &note, place, counted)
+    Ok(Leaving {
+        newest: note.map_or(0, |one| modified(&one.folder.join("desc"))),
+        parts: names.clone(),
+        ..package::leaving(app, parts.collect(), names, place, counted)?
+    })
 }
 
 pub(super) fn remove(parts: &[String], root: &Path, on_start: &dyn Fn()) -> io::Result<Ended> {

@@ -11,7 +11,7 @@ use super::package::{self, Part, are_plain, entries, name_of};
 use super::{App, Installed, Leaving, Result, Tool, run_as_root};
 use crate::dpkg::{Installed as Package, Status};
 use crate::failure::Failure;
-use crate::platform::OpenFiles;
+use crate::platform::{OpenFiles, modified};
 use crate::run::{Ended, Output, output};
 
 /// With what is installed on a slow disk.
@@ -154,8 +154,11 @@ pub(super) fn leaving(
             .collect(),
         stays: has_to_stay(&one),
     });
-    let note = list(root, &app.package).0;
-    package::leaving(app, parts.collect(), names, &note, place, counted)
+    Ok(Leaving {
+        newest: modified(&list(root, &app.package).0),
+        parts: names.clone(),
+        ..package::leaving(app, parts.collect(), names, place, counted)?
+    })
 }
 
 pub(super) fn remove(parts: &[String], root: &Path, on_start: &dyn Fn()) -> io::Result<Ended> {

@@ -1,0 +1,33 @@
+#!/bin/sh
+# Stands in for dnf5. Lines of `dnf-needs` have a package and one that needs it. `dnf-refuses` lets
+# it refuse everything. `removed` gets what goes.
+root=${0%/usr/bin/dnf5}
+[ "$1 $2 $3" = "remove -y --no-autoremove" ] || exit 2
+shift 3
+store=
+case $1 in --store=*) store=${1#--store=}; shift ;; esac
+[ "$1" = -- ] || exit 2
+shift
+[ ! -e "$root/dnf-refuses" ] || exit 1
+goes=$(awk -F '\t' -v names="$*" '
+    BEGIN { n = split(names, list, " "); for (i = 1; i <= n; i++) goes[list[i]] = 1 }
+    FILENAME ~ /rpm-packages$/ { id[$1] = $2; if ($1 in goes || $2 in goes) out[$1] = 1; next }
+    { split($0, pair, " "); by[++lines] = pair[2]; needed[lines] = pair[1] }
+    END {
+        for (again = 1; again;) {
+            again = 0
+            for (i = 1; i <= lines; i++)
+                if (needed[i] in out && !(by[i] in out)) { out[by[i]] = 1; again = 1 }
+        }
+        for (name in out) print id[name]
+    }' "$root/rpm-packages" "$root/dnf-needs" | sort)
+if [ -n "$store" ]; then
+    steps=$(printf '{"nevra":"%s","action":"Remove","reason":"User"},' $goes)
+    echo "{\"rpms\":[${steps%,}],\"version\":\"1.0\"}" > "$store/transaction.json"
+    exit
+fi
+for id in $goes; do
+    echo "$id" >> "$root/removed"
+    grep -v "	$id	" "$root/rpm-packages" > "$root/rpm-left"
+    mv "$root/rpm-left" "$root/rpm-packages"
+done

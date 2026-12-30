@@ -2,6 +2,7 @@
 //! theirs. What isn't certain is left out.
 
 mod apt;
+mod dnf;
 mod flatpak;
 mod package;
 mod pacman;
@@ -33,6 +34,7 @@ type Result<T, E = Failure> = std::result::Result<T, E>;
 #[serde(rename_all = "kebab-case")]
 pub enum Tool {
     Apt,
+    Dnf,
     /// For everyone on this computer.
     Flatpak,
     /// Only for this user.
@@ -135,6 +137,7 @@ impl Tool {
     pub fn name(self) -> &'static str {
         match self {
             Self::Apt => "apt",
+            Self::Dnf => "dnf",
             Self::Flatpak | Self::FlatpakUser => "Flatpak",
             Self::Pacman => "pacman",
             Self::Snap => "Snap",
@@ -145,6 +148,7 @@ impl Tool {
     pub(crate) fn command(self, package: &str) -> String {
         match self {
             Self::Apt => format!("sudo apt remove {package}"),
+            Self::Dnf => format!("sudo dnf remove {package}"),
             Self::Flatpak => format!("flatpak uninstall --system {package}"),
             Self::FlatpakUser => format!("flatpak uninstall --user {package}"),
             Self::Pacman => format!("sudo pacman -R {package}"),
@@ -171,6 +175,7 @@ impl App {
     pub fn id(&self) -> String {
         let tool = match self.tool {
             Tool::Apt => "apt",
+            Tool::Dnf => "dnf",
             Tool::Flatpak => "flatpak",
             Tool::FlatpakUser => "flatpak-user",
             Tool::Pacman => "pacman",
@@ -188,6 +193,7 @@ impl App {
     fn is_there(&self, computer: Computer) -> bool {
         match self.tool {
             Tool::Apt => apt::is_there(&self.package, &Status::read(computer.root)),
+            Tool::Dnf => dnf::is_there(&self.package, computer.root),
             Tool::Pacman => pacman::is_there(&self.package, computer.root),
             Tool::Snap => snap::is_there(&self.package, computer.root),
             _ => flatpak::is_there(self, computer),
@@ -267,6 +273,7 @@ impl Leaving {
         // Also only those that another one took along may be missing.
         let shown = self.parts.iter().filter(|part| match tool {
             Tool::Apt => apt::is_there(package::name_of(part), &installed.dpkg),
+            Tool::Dnf => dnf::is_there(part, computer.root),
             Tool::Pacman => pacman::is_there(part, computer.root),
             _ => true,
         });
@@ -281,6 +288,7 @@ impl Leaving {
         let before = copies();
         let ended = match tool {
             Tool::Apt => apt::remove(&now.parts, computer.root, on_start),
+            Tool::Dnf => dnf::remove(&now.parts, computer.root, on_start),
             Tool::Pacman => pacman::remove(&now.parts, computer.root, on_start),
             Tool::Snap => snap::remove(package, computer.root, on_start),
             _ => flatpak::remove(&now.parts, *tool, computer.root, on_start),
@@ -331,6 +339,7 @@ impl Installed {
             dpkg: Status::read(computer.root),
         };
         apt::add_all(&mut installed, computer.root);
+        dnf::add_all(&mut installed, computer.root);
         flatpak::add_all(&mut installed, computer);
         pacman::add_all(&mut installed, computer.root);
         snap::add_all(&mut installed, computer.root);
@@ -399,6 +408,7 @@ impl Installed {
         let place = (self, computer.root, open);
         match app.tool {
             Tool::Apt => apt::leaving(app, place, counted, stop),
+            Tool::Dnf => dnf::leaving(app, place, counted, stop),
             Tool::Pacman => pacman::leaving(app, place, counted, stop),
             Tool::Snap => snap::leaving(app, self, computer, open),
             _ => flatpak::leaving(app, computer, open),

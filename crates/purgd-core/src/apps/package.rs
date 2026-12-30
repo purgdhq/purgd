@@ -1,4 +1,4 @@
-//! What the packages of apt and pacman have in common.
+//! What the packages of apt, dnf and pacman have in common.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -6,7 +6,7 @@ use std::{env, fs};
 
 use super::{App, Entry, Installed, Leaving, Result, Tool, program_name};
 use crate::failure::Failure;
-use crate::platform::{OpenFiles, id_of, modified};
+use crate::platform::{OpenFiles, id_of};
 
 const MENU: &str = "/usr/share/applications/";
 
@@ -91,6 +91,7 @@ fn has_to_stay(paths: &[String], root: &Path) -> Option<&'static str> {
     let kernels = [
         format!("/boot/vmlinuz-{release}"),
         format!("/usr/lib/modules/{release}/vmlinuz"),
+        format!("/lib/modules/{release}/vmlinuz"),
     ];
     let itself = env::current_exe().unwrap_or_default();
     let is_session = |path: &String| {
@@ -108,13 +109,12 @@ fn has_to_stay(paths: &[String], root: &Path) -> Option<&'static str> {
     }
 }
 
-/// An app that takes these `parts` along. `names` are what the tool calls them, and `note` is what
-/// it wrote when it installed the app.
+/// An app that takes these `parts` along. `names` are what the tool calls them. It has no `newest`
+/// and no `parts` yet.
 pub(super) fn leaving(
     app: &App,
     parts: Vec<Part>,
     names: Vec<String>,
-    note: &Path,
     (installed, root, open): (&Installed, &Path, &OpenFiles),
     counted: &mut BTreeSet<String>,
 ) -> Result<Leaving> {
@@ -156,9 +156,9 @@ pub(super) fn leaving(
         data: None,
         has_other_people: false,
         bytes,
-        newest: modified(note),
+        newest: 0,
         in_use,
-        parts: names,
+        parts: Vec::new(),
     })
 }
 
@@ -169,7 +169,7 @@ pub(super) fn name_of(part: &str) -> &str {
 
 /// Whether these names can't be mistaken for anything else.
 pub(super) fn are_plain(names: &[String]) -> bool {
-    let is_fine = |c: char| c.is_ascii_alphanumeric() || "+-._:@".contains(c);
+    let is_fine = |c: char| c.is_ascii_alphanumeric() || "+-._:@~^".contains(c);
     names.iter().all(|name| {
         name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(is_fine)
     })

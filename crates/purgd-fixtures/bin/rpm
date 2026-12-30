@@ -1,0 +1,19 @@
+#!/bin/sh
+# Stands in for rpm. `rpm-packages` has a line for each package, and `rpm-paths` one for each path.
+root=${0%/usr/bin/rpm}
+[ "$2" = --qf ] || exit 2
+how=$1 format=$3
+[ "$how" != -qa ] || exec cat "$root/rpm-packages"
+[ "$4" = -- ] || exit 2
+shift 4
+code=0
+for name; do
+    [ "$how" != -qf ] || name=$(awk -F '\t' -v p="$name" '$2 == p { print $1 }' "$root/rpm-paths")
+    id=$(awk -F '\t' -v n="$name" '$1 == n || $2 == n { print $2 }' "$root/rpm-packages")
+    case $id,$format in
+        ,*) echo "package $name is not installed"; code=1 ;;
+        *FILENAMES*) awk -F '\t' -v i="$id" '$1 == i' "$root/rpm-paths" ;;
+        *) echo "$name" ;;
+    esac
+done
+exit "$code"

@@ -154,6 +154,17 @@ if shutil.which("pacman"):
         lambda text: text.replace("[options]", "[options]\nHoldPkg = galculator"),
     )
     sys.exit()
+if shutil.which("dnf5"):
+    test_packages(
+        ["dnf5", "install", "-y", "--setopt=install_weak_deps=False"],
+        ["rpm", "-qa", "--qf", "%{NAME}\n"],
+        Path("/etc/dnf/protected.d/galculator.conf"),
+        lambda _: "galculator\n",
+    )
+    run("dnf5", "check")
+    history = subprocess.run(["dnf5", "history", "list"], capture_output=True, text=True).stdout
+    check("dnf's history has it", "dnf5 remove -y --no-autoremove" in history)
+    sys.exit()
 
 run("useradd", "--create-home", "--groups", "sudo", USER)
 subprocess.run(["chpasswd"], input=f"{USER}:{PASSWORD}", text=True, check=True)

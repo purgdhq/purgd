@@ -691,3 +691,99 @@ fn pacman_stops_if_more_would_go_than_was_shown() {
     assert!(why.error.contains("has changed since it was shown"));
     assert!(!fixture.root().join("removed").exists());
 }
+
+/// Like `from_pacman`, but from dnf. One has an epoch in its version.
+fn from_dnf(needs: &str) -> Fixture {
+    let package = |name: &str, version: &str| {
+        format!("{name}\t{name}-{version}-1.fc45.x86_64\t{version}\t310000\t1700000000\n")
+    };
+    let packages = [
+        ("mousepad", "2:0.7"),
+        ("libmousepad0", "0.7"),
+        ("top", "1"),
+        ("sudo", "1"),
+    ];
+    let packages: String = packages
+        .iter()
+        .map(|(name, version)| package(name, version))
+        .collect();
+    let paths = "mousepad-2:0.7-1.fc45.x86_64\t/usr/bin/mousepad
+mousepad-2:0.7-1.fc45.x86_64\t/usr/share/applications/mousepad.desktop
+sudo-1-1.fc45.x86_64\t/usr/share/applications/sudo.desktop\n";
+    let fixture = Fixture::new().with_apps();
+    fixture
+        .with_entry("mousepad", "Name=Mousepad\nExec=mousepad %U")
+        .with_entry("sudo", "Name=Sudo\nExec=sudo")
+        .with_entry("own", "Name=Own\nExec=own")
+        .text("etc/dnf/protected.d/sudo.conf", "# why\nsudo\n")
+        .text("me/.config/mousepad/a", "mine")
+        .text("rpm-packages", &packages)
+        .text("rpm-paths", paths)
+        .text("dnf-needs", needs)
+        .with_tool("rpm")
+        .with_tool("dnf5")
+}
+
+#[test]
+fn dnf_removes_an_app_with_all_that_needs_it_and_nothing_else() {
+    let fixture = from_dnf("mousepad libmousepad0\nlibmousepad0 top\n");
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["mousepad"]).unwrap();
+    let expected = owned(&[
+        (Group::App, "usr/share/applications/mousepad.desktop"),
+        (Group::Review, "me/.config/mousepad"),
+    ]);
+    assert_eq!(rows(&found, &fixture), expected);
+    let about = found.apps[0].app.about();
+    assert_eq!(about, "mousepad from dnf, these go too: libmousepad0, top");
+
+    let plan = plan_all(&found);
+    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    assert_eq!((action.result, action.bytes), (Status::Done, 3 * 310_000));
+    let removed = fs::read_to_string(fixture.root().join("removed")).unwrap();
+    let names = ["libmousepad0-0.7", "mousepad-2:0.7", "top-1"];
+    let expected = names.map(|name| format!("{name}-1.fc45.x86_64\n")).concat();
+    assert_eq!(removed, expected);
+    assert_eq!(common::moved(&engine, &plan).len(), 1);
+}
+
+#[test]
+fn dnf_keeps_what_the_system_needs() {
+    for (file, name, reason) in [
+        ("dnf-refuses", "mousepad", "dnf refuses it."),
+        (
+            "run/ostree-booted",
+            "mousepad",
+            "this system only changes as a whole.",
+        ),
+        ("other", "sudo", "it is part of your system."),
+    ] {
+        let fixture = from_dnf("").text(file, "");
+        let error = leaving(&engine(&fixture), &[name]).err().unwrap().error;
+        assert!(error.contains(reason), "{error}");
+        assert!(!fixture.root().join("removed").exists());
+    }
+    // Not a text, so nobody knows what it protects.
+    let fixture = from_dnf("");
+    fs::write(fixture.root().join("etc/dnf/protected.d/a.conf"), [0xff]).unwrap();
+    assert!(leaving(&engine(&fixture), &["mousepad"]).is_err());
+    // Something else than dnf looks after these packages.
+    let fixture = from_dnf("");
+    fs::remove_file(fixture.root().join("usr/bin/dnf5")).unwrap();
+    assert!(leaving(&engine(&fixture), &["mousepad"]).is_err());
+}
+
+#[test]
+fn dnf_stops_if_more_would_go_than_was_shown() {
+    let fixture = from_dnf("");
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["mousepad"]).unwrap();
+    let plan = plan_all(&found);
+    fs::write(fixture.root().join("dnf-needs"), "mousepad top\n").unwrap();
+    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    let Status::Failed(why) = action.result else {
+        panic!("{action:?}");
+    };
+    assert!(why.error.contains("has changed since it was shown"));
+    assert!(!fixture.root().join("removed").exists());
+}

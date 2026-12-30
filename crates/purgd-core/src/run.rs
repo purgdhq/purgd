@@ -3,10 +3,11 @@
 
 use std::env;
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Seek, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -16,6 +17,8 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::{MemfdFlags, memfd_create};
 use rustix::process::{Pid, Signal, geteuid, kill_process, kill_process_group};
+
+use crate::walker::clock;
 
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// For the one that asks for the password to be ready.
@@ -142,6 +145,24 @@ fn end_all(program: &mut Child) {
         let _ = kill_process_group(group, Signal::KILL);
     }
     let _ = program.wait();
+}
+
+/// For what a program can only write to a file. Gone again with all in it once it isn't needed.
+pub(crate) struct PrivateFolder(pub PathBuf);
+
+impl PrivateFolder {
+    pub fn new() -> io::Result<Self> {
+        let folder = env::temp_dir().join(format!("purgd-{}-{}", process::id(), clock()));
+        // Fails if somebody else made it before.
+        DirBuilder::new().mode(0o700).create(&folder)?;
+        Ok(Self(folder))
+    }
+}
+
+impl Drop for PrivateFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Another purgd, which goes on after this one and its terminal.

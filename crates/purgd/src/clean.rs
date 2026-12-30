@@ -6,7 +6,6 @@ use purgd_core::engine::{Choice, Engine, Failure, Found, Group, Reason, Report, 
 
 use crate::Outcome;
 use crate::list::{End, List, as_json, reason};
-use crate::rules::mistake;
 use crate::scan::{One, all_tidy, command, find_one, in_use_note, last_scan, scan_now};
 use crate::screen::{FEW, Line, Screen, Span, bold, dim, look_first, plain, yellow};
 use crate::text::{count, since, size};
@@ -37,10 +36,6 @@ struct Subject<'e> {
 }
 
 pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome {
-    if let Some(error) = engine.rules_error() {
-        let title = "Nothing was cleaned: your rules file has a mistake.";
-        return mistake(screen, error, title);
-    }
     let is_asked = !args.yes;
     let mut is_new = args.scan;
     loop {

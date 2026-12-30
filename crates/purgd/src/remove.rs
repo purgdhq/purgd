@@ -8,7 +8,6 @@ use serde_json::json;
 
 use crate::Outcome;
 use crate::list::{End, List};
-use crate::rules::mistake;
 use crate::screen::{Line, Screen, bold, dim, green, plain, yellow};
 use crate::text::{count, names, size};
 
@@ -22,10 +21,6 @@ pub struct RemoveArgs {
 }
 
 pub fn remove(engine: &Engine, screen: &mut Screen, args: &RemoveArgs) -> Outcome {
-    if let Some(error) = engine.rules_error() {
-        let title = "Nothing was removed: your rules file has a mistake.";
-        return mistake(screen, error, title);
-    }
     if args.apps.is_empty() {
         return left_behind(engine, screen, args.yes);
     }

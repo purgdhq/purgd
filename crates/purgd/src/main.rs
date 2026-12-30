@@ -180,6 +180,17 @@ fn run(cli: Cli, screen: &mut Screen) -> Outcome {
 
 fn obey(command: &Command, engine: &Engine, screen: &mut Screen) -> Outcome {
     screen.home.clone_from(&engine.home.path);
+    let done = match command {
+        Command::Scan { .. } | Command::Explain { .. } => Some("looked at"),
+        Command::Clean(_) => Some("cleaned"),
+        Command::Remove(_) => Some("removed"),
+        _ => None,
+    };
+    // Without the user's rules, what they protect would look like something that can go.
+    if let (Some(done), Some(error)) = (done, engine.rules_error()) {
+        let title = format!("Nothing was {done}: your rules file has a mistake.");
+        return rules::mistake(screen, error, &title);
+    }
     match command {
         Command::Scan { folder } => scan::scan(engine, screen, folder.as_deref()),
         Command::Explain { item } => explain::explain(engine, screen, item.as_deref()),

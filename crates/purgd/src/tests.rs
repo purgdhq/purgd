@@ -1558,6 +1558,27 @@ fn what_cannot_be_moved_has_no_box() {
     fs::set_permissions(&locked, Permissions::from_mode(0o700)).unwrap();
 }
 
+/// Safety rule 11: without the rules, what they protect would be shown as Safe.
+#[test]
+fn a_mistake_in_the_rules_stops_every_look() {
+    let demo = Demo::with_rules("[[entry]]\npath = '~/.npm'\nprotect = true\ncolour = 'red'\n");
+    for (words, title) in [
+        ("scan", "Nothing was looked at"),
+        ("scan ~/.npm", "Nothing was looked at"),
+        ("explain", "Nothing was looked at"),
+        ("explain npm", "Nothing was looked at"),
+        ("clean --yes", "Nothing was cleaned"),
+        ("remove", "Nothing was removed"),
+    ] {
+        let title = format!("✕  {title}: your rules file has a mistake.\n");
+        demo.refuses(words, &[&title, "line 4", "colour = 'red'"]);
+        assert!(!demo.plain(words).text.contains("3 MB"), "{words}");
+        let (json, is_done) = demo.json(words);
+        assert!(!is_done && json["error"].is_string(), "{words}: {json}");
+    }
+    assert!(demo.path(".npm/_cacache/a").exists());
+}
+
 /// Safety rule 3, for the user's own files.
 #[test]
 fn downloads_opens_and_only_ticked_files_go() {

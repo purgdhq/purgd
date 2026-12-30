@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::Outcome;
 use crate::list::{End, List};
 use crate::screen::{
-    FEW, Line, Screen, alarm, bold, dim, green, look_first, next, plain, width_of_line, yellow,
+    FEW, Line, Screen, bold, dim, green, look_first, next, plain, width_of_line, yellow,
 };
 use crate::text::{count, names, size, width_of};
 use get::took;
@@ -56,11 +56,11 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
         if let Some(trash) = trash {
             head.splice(1..2, beside_scan(head[1].clone(), &trash, screen));
         }
-        let can_pick = screen.can_ask && engine.rules_error().is_none() && !items.is_empty();
+        let can_pick = screen.can_ask && !items.is_empty();
         if !can_pick {
             screen.print_all(head);
             print_all(&list, &found, &report, screen);
-            advise(engine, &found, &report, screen);
+            advise(&found, &report, screen);
             return Ok(true);
         }
         match list.open(false, engine, screen)? {
@@ -73,7 +73,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
             }
             End::Left => {
                 screen.print_all(head);
-                advise(engine, &found, &report, screen);
+                advise(&found, &report, screen);
                 return Ok(true);
             }
         }
@@ -137,12 +137,9 @@ pub fn command(found: &Found, screen: &Screen) -> String {
 }
 
 /// The end of a scan.
-fn advise(engine: &Engine, found: &Found, report: &Report, screen: &mut Screen) {
+fn advise(found: &Found, report: &Report, screen: &mut Screen) {
     let clean = command(found, screen);
-    if engine.rules_error().is_some() {
-        let title = alarm("Your rules have a mistake, so purgd can't clean.");
-        screen.advise(title, "purgd rules check");
-    } else if report.safe.items > 0 {
+    if report.safe.items > 0 {
         screen.advise_free(next, report.safe.bytes, &clean);
     } else if report.review.items > 0 {
         screen.advise_free(look_first, report.review.bytes, &clean);

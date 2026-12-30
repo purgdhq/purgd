@@ -129,7 +129,10 @@ impl List<'_> {
             opens: node.opens,
             is_open: node.is_open,
         };
-        let (finding, mark) = (self.tree.finding(i), self.mark(i, self.tree.tick(i, going)));
+        let (finding, mark) = (
+            self.tree.finding(i),
+            self.mark(i, self.tree.tick(i, going), screen),
+        );
         let last = match self.place_of_other(i, screen) {
             Some(place) => place,
             None if self.is_all_copies(i) || self.last_title() == SAME_IN => String::new(),
@@ -140,7 +143,7 @@ impl List<'_> {
     }
 
     /// Green only ever means safe. What can't be ticked itself has no box.
-    fn mark(&self, i: usize, tick: Tick) -> Span {
+    fn mark(&self, i: usize, tick: Tick, screen: &Screen) -> Span {
         let group = self.tree.group(i);
         let on = match group {
             Group::Safe => green,
@@ -153,6 +156,8 @@ impl List<'_> {
             Tick::None if self.tree.needs_look_inside(i) => yellow("[!]"),
             Tick::None if !self.tree.can_tick(i) => plain(""),
             Tick::None if group == Group::Review => yellow("[!]"),
+            // Without colours it would look like what needs a look.
+            Tick::None if group == Group::Unknown && !screen.is_fancy => plain("[?]"),
             Tick::None if group == Group::Unknown => dim("[!]"),
             Tick::None if group == Group::Safe => dim("[ ]"),
             Tick::None => plain("[ ]"),
@@ -254,7 +259,7 @@ impl List<'_> {
                 ..Place::default()
             };
             let finding = self.tree.finding(i);
-            let mark = self.mark(i, self.tree.tick(i, &going));
+            let mark = self.mark(i, self.tree.tick(i, &going), screen);
             let (name, age) = (self.title_of(i, screen), ago(finding.newest));
             let row = columns.row(false, mark, finding.freed, place, &name, age);
             let path = match self.tree.node(i).what {

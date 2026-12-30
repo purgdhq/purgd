@@ -1704,6 +1704,7 @@ fn an_unknown_folder_only_goes_with_a_tick_and_leads_the_question() {
         }
     }
     demo.add(".cache/pip/a", 2_000_000);
+    demo.plain("scan").has(&["[?]   38 MB   Games"]);
     // Neither a look nor a tick that was taken back.
     for keys in [&[YES, Key::Escape][..], &[SPACE, SPACE]] {
         let keys = [&[SORT], keys, &[CLEAN, LEAVE]].concat();

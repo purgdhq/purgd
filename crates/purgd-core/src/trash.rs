@@ -158,7 +158,7 @@ impl<'a> Trash<'a> {
     }
 
     /// Where the item is now, with the sizes of its folders. Its own is the first.
-    pub fn look_inside(&self, item: &TrashItem) -> Result<(PathBuf, Scan)> {
+    pub(crate) fn look_inside(&self, item: &TrashItem) -> Result<(PathBuf, Scan)> {
         let path = self.path.join("files").join(&item.name);
         let scan = self.measure(path.clone());
         match scan.folders.first() {

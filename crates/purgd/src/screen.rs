@@ -276,7 +276,7 @@ impl Screen {
     }
 
     /// The end of a screen where there is a real next step: a few words and one command.
-    pub fn hint(&self, title: Span, command: &str) -> Vec<Line> {
+    fn hint(&self, title: Span, command: &str) -> Vec<Line> {
         match self.options.quiet {
             true => Vec::new(),
             false => self.next_step(title, command),

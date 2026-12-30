@@ -380,7 +380,7 @@ impl Store {
     }
 
     /// Remembers that the user looked at this, until it changes or is cleaned.
-    pub fn add_reviewed(&self, finding: &Finding) -> Result<()> {
+    pub(crate) fn add_reviewed(&self, finding: &Finding) -> Result<()> {
         let query = "INSERT OR REPLACE INTO reviewed (path, device, inode, bytes, newest)
             VALUES (?, ?, ?, ?, ?)";
         self.db.execute(query, reviewed(finding))?;
@@ -620,6 +620,7 @@ mod tests {
             assert_eq!(found.map(|action| action.result).collect::<Vec<_>>(), all);
         }
     }
+
     #[test]
     fn a_new_version_is_looked_for_once_a_day() {
         let store = Store::in_memory().unwrap();

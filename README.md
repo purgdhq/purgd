@@ -30,7 +30,7 @@ You can also [read the script first or build it yourself](#other-ways-to-install
 
 `purgd scan` shows what takes space. Only what is safe starts ticked.
 
-Use `purgd scan .` for just the folder you are in. USB and network drives are left out.
+Use `purgd scan .` for just the folder you are in.
 
 ### 2. Ask
 
@@ -73,7 +73,7 @@ Apps, system files and private folders such as `~/.ssh` always stay.
 | `purgd update` | Gets the newest purgd, after a question |
 | `purgd rules` | Shows [your own rules](#your-own-rules) |
 
-`purgd <command> --help` shows the options. For scripts, `purgd clean -y` moves only what is Safe without asking, and `--json` works with every command.
+`purgd <command> --help` shows the options.
 
 ## Your own rules
 
@@ -100,11 +100,11 @@ older-than-days = 30
 - **Every item is checked again right before it moves.** If it changed or a program is using it, it stays.
 - **Local first.** Your files and what purgd finds stay on your computer. No account, no telemetry.
 
-Every safety rule has a test that tries to break it. [See how](docs/ARCHITECTURE.md#where-each-safety-rule-is-enforced).
+[All safety rules](AGENTS.md#safety-rules-non-negotiable), each with a test that tries to break it.
 
 ## Other ways to install
 
-**Read the script first.** It downloads purgd, checks it, and puts it in `~/.local/bin`.
+**Read the script first:**
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/purgdhq/purgd/main/install.sh
@@ -112,18 +112,15 @@ less install.sh
 sh install.sh
 ```
 
-**Build it yourself.** You need [Rust](https://rustup.rs) and a C compiler such as `gcc`.
+**Build it yourself,** with [Rust](https://rustup.rs) and a C compiler:
 
 ```sh
 git clone https://github.com/purgdhq/purgd
 cd purgd
-cargo build --release
-./target/release/purgd scan
+cargo run --release -- scan
 ```
 
-**Update.** Run `purgd update`. purgd tells you when there is a new version, and `PURGD_NO_UPDATE_CHECK=1` turns that off.
-
-**Uninstall.** Delete `~/.local/bin/purgd`. Your rules are in `~/.config/purgd`, and the history is in `~/.local/share/purgd`.
+**Uninstall:** delete `~/.local/bin/purgd`.
 
 ## Help out
 

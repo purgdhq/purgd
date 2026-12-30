@@ -2,13 +2,10 @@
 
 Thanks for helping. purgd moves people's files, so careful beats fast.
 
-## Ways to help
-
-- **Report a bug:** [open an issue](https://github.com/purgdhq/purgd/issues/new/choose) with what you ran and what happened. Leave out anything private.
-- **Add a place that purgd doesn't know:** a good first contribution. See [below](#catalog-entries).
-- **Fix something small,** or improve a text: send a pull request.
-- **Build something bigger:** open an issue first, so we agree before you spend time on it.
-- **Security problems:** never in public. See [SECURITY.md](SECURITY.md).
+- **Found a bug?** [Open an issue](https://github.com/purgdhq/purgd/issues/new/choose). Leave out anything private.
+- **purgd doesn't know a place?** [Add it](#catalog-entries). A good first contribution.
+- **Something bigger?** Open an issue first.
+- **A security problem?** Never in public. See [SECURITY.md](SECURITY.md).
 
 ## Start
 
@@ -20,7 +17,7 @@ cd purgd
 cargo test --workspace
 ```
 
-Read the [safety rules](AGENTS.md#safety-rules-non-negotiable) before you change anything. A change that weakens one needs the maintainer's yes in an issue first. The code rules are in the same file, and [ARCHITECTURE.md](docs/ARCHITECTURE.md) shows where things are.
+Read the [rules](AGENTS.md) before you change anything. [ARCHITECTURE.md](docs/ARCHITECTURE.md) shows where things are.
 
 ## Catalog entries
 
@@ -46,32 +43,18 @@ Pick the most careful verdict that is true:
 | `review` | Only the user can decide |
 | `keep`, `protected` | It has to stay |
 
-- **Show your source:** link the app's docs or code that says what the folder is.
-- **Use plain words,** such as "build output". Never "junk", "boost" or "optimize".
-
-### Tests for an entry
-
-A normal entry needs no test, as `cargo test -p purgd-core` checks them all. Write one in `crates/purgd-core/tests/` for:
-
-- an entry with `variable`, `known` or `user-dir`: the moved folder is found, and nothing next to it;
-- an entry inside a protected folder: all around it stays protected;
-- something only the user can replace, such as AI models: add its path to `what_the_user_chose_or_made_needs_a_look`;
-- a `[leftover]` entry, or anything that needs new code.
+Link the app's docs or code that says what the folder is. `cargo test -p purgd-core` checks the entry.
 
 ## Pull requests
 
-Run this first. For `cargo deny`, install it once with `cargo install cargo-deny`.
+Run this first:
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo deny check
 ```
 
-- **One topic each,** with what you changed, why, and how you tested it.
-- **Commit messages** follow [Conventional Commits](https://www.conventionalcommits.org/), such as `fix(walker): count hardlinks once`.
-- **Add a line to the [changelog](CHANGELOG.md)** under Unreleased if users will notice the change.
-- **AI tools are welcome.** You answer for every line you send.
+One topic each. Say what you changed, why, and how you tested it. If users will notice, add a line to the [changelog](CHANGELOG.md). AI tools are welcome, but you answer for every line.
 
 By contributing, you agree to the [Code of Conduct](CODE_OF_CONDUCT.md) and to the [GPL-3.0-or-later](LICENSE) for your work.

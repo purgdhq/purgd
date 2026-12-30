@@ -1,6 +1,6 @@
 # Roadmap
 
-What comes next. Plans change, and [ideas are welcome](https://github.com/purgdhq/purgd/issues/new/choose). What is done is in the [changelog](../CHANGELOG.md).
+What comes next. [Ideas are welcome](https://github.com/purgdhq/purgd/issues/new/choose).
 
 ## Next: 0.3.0
 
@@ -18,10 +18,3 @@ What comes next. Plans change, and [ideas are welcome](https://github.com/purgdh
 - **Packages:** `.deb`, `.rpm` and AppImage.
 - **A desktop app.**
 - **Other drives,** each with its own Trash.
-
-## What won't change
-
-- Scanning changes nothing, and cleaning can be undone.
-- Local first: no account, no telemetry.
-- Free and open source, with no paid version.
-- Linux only.

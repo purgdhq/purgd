@@ -402,18 +402,10 @@ impl Store {
         Ok(())
     }
 
-    /// The newest version that was found, or an empty text. Nothing if the user was told within a
-    /// day.
-    pub(crate) fn news(&self, now: i64) -> Result<Option<String>> {
-        let query = "SELECT newest FROM releases WHERE ? - told NOT BETWEEN 0 AND ?";
-        let mut query = self.db.prepare(query)?;
-        let mut rows = query.query_map([now, DAY - 1], |row| row.get(0))?;
-        Ok(rows.next().transpose()?)
-    }
-
-    pub(crate) fn told_news(&self, now: i64) -> Result<()> {
-        self.db.execute("UPDATE releases SET told = ?", [now])?;
-        Ok(())
+    /// The newest version that was found, or an empty text.
+    pub(crate) fn newest(&self) -> Result<String> {
+        let query = "SELECT newest FROM releases";
+        Ok(self.db.query_row(query, [], |row| row.get(0))?)
     }
 
     /// Whether nobody looked for a new version within a day. Asking counts as looking, so only one

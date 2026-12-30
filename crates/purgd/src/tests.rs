@@ -2037,7 +2037,7 @@ fn a_name_that_fits_several_apps_ticks_none() {
 }
 
 #[test]
-fn a_new_version_is_told_once_a_day_at_the_end() {
+fn a_new_version_is_told_below_the_hint() {
     let release = "https://github.com/purgdhq/purgd/releases/tag/v99.0.1";
     let fixture = Fixture::new().with_tool("curl").text("release", release);
     let demo = Demo {
@@ -2049,24 +2049,20 @@ fn a_new_version_is_told_once_a_day_at_the_end() {
     let version = demo.engine.news().unwrap();
     let output = Output::default();
     let mut screen = Screen::new(Box::new(output.clone()), 80, true);
-    screen.has_news = true;
     obey(
         &crate::Command::Scan { folder: None },
         &demo.engine,
         &mut screen,
     )
     .unwrap();
-    update::tell(version, &demo.engine, &mut screen);
+    update::tell(version, &mut screen);
     let text = without_codes(&String::from_utf8(output.0.take()).unwrap());
     let current = env!("CARGO_PKG_VERSION");
-    let last =
-        format!("\n\nA new purgd is out: {current} → 99.0.1\nTo update, run: purgd update\n");
-    assert!(
-        text.ends_with(&last) && !text.contains("You can free"),
-        "{text}"
+    let last = format!(
+        "┃ You can free 3 MB with purgd clean\n\n\
+         A new purgd is out: {current} → 99.0.1\nTo update, run: purgd update\n"
     );
-    assert_eq!(demo.engine.news(), None);
-    demo.plain("scan").has(&["You can free 3 MB"]);
+    assert!(text.ends_with(&last), "{text}");
 }
 
 #[test]

@@ -167,12 +167,11 @@ fn run(cli: Cli, screen: &mut Screen) -> Outcome {
     if is_about_update || !update::may_look(screen, |name| env::var_os(name)) {
         return obey(command, &engine, screen);
     }
-    // A mistake in the rules is more urgent.
-    let news = engine.news().filter(|_| engine.rules_error().is_none());
-    screen.has_news = news.is_some();
     let result = obey(command, &engine, screen);
-    if let Some(version) = news.filter(|_| result.is_ok() && !screen.is_stopped) {
-        update::tell(version, &engine, screen);
+    // What went wrong is more urgent.
+    let is_calm = result.is_ok() && !screen.is_stopped;
+    if let Some(version) = engine.news().filter(|_| is_calm) {
+        update::tell(version, screen);
     }
     engine.look_aside("look-for-update");
     result

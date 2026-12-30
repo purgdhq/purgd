@@ -43,15 +43,11 @@ impl fmt::Display for Version {
 }
 
 impl Engine {
-    /// A newer version that was found before, unless the user was told within a day. What fails here
-    /// or in the next two is never worth a word.
+    /// A newer version that was found before. What fails here or in the next one is never worth a
+    /// word.
     pub fn news(&self) -> Option<Version> {
-        let newest = self.store().ok()?.news((self.now)()).ok()??;
+        let newest = self.store().ok()?.newest().ok()?;
         Version::parse(&newest).filter(|version| version.is_newer())
-    }
-
-    pub fn told_news(&self) {
-        let _ = self.store().and_then(|store| store.told_news((self.now)()));
     }
 
     /// At most once a day. Another purgd does it, so that nobody waits. It gets these `words`.

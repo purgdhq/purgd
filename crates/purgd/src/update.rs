@@ -23,7 +23,7 @@ pub fn may_look(screen: &Screen, value: impl Fn(&str) -> Option<OsString>) -> bo
 }
 
 /// The last lines after a command.
-pub fn tell(version: Version, engine: &Engine, screen: &mut Screen) {
+pub fn tell(version: Version, screen: &mut Screen) {
     screen.print([]);
     let versions = [
         plain(format!("A new purgd is out: {CURRENT} → ")),
@@ -31,7 +31,6 @@ pub fn tell(version: Version, engine: &Engine, screen: &mut Screen) {
     ];
     screen.print(versions);
     screen.print([plain("To update, run: "), bold("purgd update")]);
-    engine.told_news();
 }
 
 pub fn update(engine: &Engine, screen: &mut Screen) -> Outcome {

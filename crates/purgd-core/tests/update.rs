@@ -8,7 +8,6 @@ use common::engine;
 use purgd_core::engine::Version;
 use purgd_fixtures::Fixture;
 
-const DAY: i64 = 24 * 60 * 60;
 const RELEASE: &str = "https://github.com/purgdhq/purgd/releases/tag/v";
 
 #[test]
@@ -39,11 +38,10 @@ fn only_plain_numbers_are_a_version() {
 }
 
 #[test]
-fn news_are_told_once_a_day() {
+fn news_stay_until_something_else_is_found() {
     let fixture = Fixture::new().with_tool("curl");
     let root = fixture.root();
-    let mut engine = engine(&fixture);
-    engine.now = || 100 * DAY;
+    let engine = engine(&fixture);
     assert_eq!(engine.news(), None);
     assert!(engine.look_for_update().is_err());
 
@@ -57,14 +55,6 @@ fn news_are_told_once_a_day() {
                  https://github.com/purgdhq/purgd/releases/latest";
     assert!(asked.lines().all(|line| line == words), "{asked}");
 
-    engine.told_news();
-    engine.now = || 101 * DAY - 1;
-    assert_eq!(engine.news(), None);
-    // Also if the clock was wrong.
-    for now in [|| 101 * DAY, || 99 * DAY] {
-        engine.now = now;
-        assert_eq!(engine.news(), found);
-    }
     // Without a connection, what was found stays.
     fs::remove_file(root.join("release")).unwrap();
     assert!(engine.look_for_update().is_err() && engine.news() == found);

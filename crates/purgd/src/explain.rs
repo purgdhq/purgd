@@ -6,17 +6,18 @@ use serde_json::{Value, json};
 
 use crate::Outcome;
 use crate::card::card;
-use crate::clean::came_from;
+use crate::clean::{DUPLICATES, came_from, no_duplicates};
 use crate::hidden;
 use crate::scan::{One, SMALL, find_one, in_progress, last_scan, progress};
 use crate::screen::{FEW, Line, Screen, Span, bold, dim, label, look_first, next, plain};
 use crate::text::{count, names, size};
 
 pub fn explain(engine: &Engine, screen: &mut Screen, text: Option<&str>) -> Outcome {
-    // A folder with this name is `./hidden`.
+    // Folders with these names are `./hidden` and `./duplicates`.
     let text = match text {
         None => return stays(engine, screen),
         Some("hidden") => return hidden::explain(engine, screen),
+        Some(DUPLICATES) => return duplicates(engine, screen),
         Some(text) => text,
     };
     let One {
@@ -49,6 +50,30 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: Option<&str>) -> Outc
     screen.print_all([vec![Vec::new(), origin], card].concat());
     let short = quote(&report.short(at, &screen.home));
     offer(item, &details, &short, screen);
+    Ok(true)
+}
+
+fn duplicates(engine: &Engine, screen: &mut Screen) -> Outcome {
+    let found = last_scan(engine, screen, None, false)?;
+    let report = found.report();
+    let items = report.duplicates();
+    if screen.options.json {
+        let items = items.iter().map(|i| &report.items[*i]);
+        screen.json(&json!(items.collect::<Vec<_>>()));
+        return Ok(true);
+    }
+    if items.is_empty() {
+        screen.print(no_duplicates());
+        return Ok(true);
+    }
+    let findings: Vec<_> = items.iter().map(|i| report.items[*i].finding).collect();
+    let all = found.all_copies(&findings);
+    let (name, details) = (&all.entry.name, Details::default());
+    let card = screen.page(&card(name, Group::Review, &all, &details, screen));
+    let origin = came_from(engine, &found, true, dim);
+    screen.print_all([vec![Vec::new(), origin], card].concat());
+    let clean = format!("purgd clean {DUPLICATES}");
+    screen.advise_free(look_first, all.freed, &clean);
     Ok(true)
 }
 

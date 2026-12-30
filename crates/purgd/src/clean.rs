@@ -7,11 +7,14 @@ use purgd_core::engine::{Choice, Engine, Failure, Found, Group, Reason, Report, 
 use crate::Outcome;
 use crate::list::{End, List, as_json, reason};
 use crate::scan::{One, all_tidy, command, find_one, in_use_note, last_scan, scan_now};
-use crate::screen::{FEW, Line, Screen, Span, bold, dim, look_first, plain, yellow};
+use crate::screen::{FEW, Line, Screen, Span, bold, dim, green, look_first, plain, yellow};
 use crate::text::{count, since, size};
 
 /// From then on, a scan is so old that people should know.
 const OLD: i64 = 60 * 60;
+
+/// Names all of them at once.
+pub const DUPLICATES: &str = "duplicates";
 
 #[derive(Args)]
 pub struct CleanArgs {
@@ -37,11 +40,25 @@ struct Subject<'e> {
 
 pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome {
     let is_asked = !args.yes;
+    let is_duplicates = args.items == [DUPLICATES];
+    if is_duplicates && !is_asked {
+        let error = "Nothing was moved: only you can say which duplicates go.";
+        let next = "Run it without --yes to choose.";
+        return Err(Failure::new(error, next));
+    }
     let mut is_new = args.scan;
     loop {
         let subject = subject(engine, screen, &args.items, is_new)?;
         let Subject { found, named, .. } = &subject;
         let report = found.report();
+        // No name means everything.
+        if is_duplicates && named.is_empty() {
+            match screen.options.json {
+                true => screen.json(&as_json(0, &[], &[])),
+                false => screen.print(no_duplicates()),
+            }
+            return Ok(true);
+        }
         let mut choice = report.choose(named, is_asked);
         let can_ask = is_asked && screen.can_ask && !screen.options.json;
         let left = take_impossible(found, &report, &mut choice, can_ask, screen);
@@ -83,6 +100,10 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
     }
 }
 
+pub fn no_duplicates() -> Line {
+    vec![green("✓  "), bold("No duplicates found.")]
+}
+
 fn subject<'e>(
     engine: &'e Engine,
     screen: &mut Screen,
@@ -112,6 +133,11 @@ fn subject<'e>(
         };
         return Ok(everything(found, named));
     };
+    if text == DUPLICATES {
+        let found = last_scan(engine, screen, None, is_new)?;
+        let named = found.report().duplicates();
+        return Ok(everything(found, named));
+    }
     if let Some(folder) = engine.path_of(text)?.filter(|path| path.is_dir()) {
         let found = last_scan(engine, screen, Some(&folder), is_new)?;
         let report = found.report();

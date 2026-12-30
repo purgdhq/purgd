@@ -711,6 +711,51 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     assert_eq!(json["not_compared"], 1);
 }
 
+/// Safety rule 3: a word for all of them never chooses for the user.
+#[test]
+fn duplicates_have_a_name_for_all_of_them() {
+    let demo = Demo::new();
+    for words in ["explain duplicates", "clean duplicates"] {
+        assert!(
+            demo.plain(words)
+                .has(&["✓  No duplicates found.\n"])
+                .is_done
+        );
+    }
+    assert_eq!(demo.json("explain duplicates"), (json!([]), true));
+    assert_eq!(demo.json("clean duplicates").0["moved"], json!([]));
+    demo.add("Videos/holiday.mp4", 3_000_000);
+    demo.add("Desktop/holiday.mp4", 3_000_000);
+    demo.plain("scan");
+    demo.plain("explain duplicates")
+        .has(&["Possible duplicates, 1 file ", "purgd clean duplicates"]);
+    demo.add("Videos/thesis.zip", 2_000_000);
+    demo.add("Desktop/thesis.zip", 2_000_000);
+    demo.plain("scan");
+    demo.plain("explain duplicates").has(&[
+        "Possible duplicates, 2 files ",
+        "Needs a look",
+        "5 MB",
+    ]);
+    demo.refuses(
+        "clean duplicates --yes",
+        &["only you can say which duplicates go"],
+    );
+    demo.refuses("clean duplicates", &["Needs a look first"]);
+    assert!(demo.path("Desktop/holiday.mp4").exists());
+
+    let shown = demo.show("clean duplicates", Some(100), &[LEAVE]);
+    shown.has(&["Desktop/holiday.mp4", "Desktop/thesis.zip"]);
+    assert!(!shown.text.contains("[✓]") && !shown.text.contains("npm"));
+    let shown = demo.show("clean duplicates", Some(100), &[SPACE, CLEAN, YES]);
+    shown.has(&["Moved 5 MB, 2 items to the Trash"]);
+    assert!(demo.path("Videos/holiday.mp4").exists() && demo.path("Videos/thesis.zip").exists());
+    // A folder with this name.
+    demo.add("duplicates/a", 9_000_000);
+    demo.plain("explain ~/duplicates")
+        .has(&["A folder that purgd doesn't know."]);
+}
+
 /// Safety rule 3.
 #[test]
 fn copies_are_one_row_and_a_tick_on_it_leaves_one_of_each() {

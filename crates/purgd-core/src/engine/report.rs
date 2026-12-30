@@ -220,7 +220,10 @@ impl Found<'_> {
     /// One for all these copies together. It never goes itself.
     pub fn all_copies(&self, copies: &[&Finding]) -> Finding<'static> {
         let mut entry = BUILT_IN.copies.all.clone();
-        entry.name += &format!(", {} files", copies.len());
+        entry.name += &match copies.len() {
+            1 => ", 1 file".to_owned(),
+            many => format!(", {many} files"),
+        };
         if let Some(why) = entry.condition.as_mut().filter(|_| self.has_copied_folders) {
             *why += ". Whole folders that are there twice are left out";
         }

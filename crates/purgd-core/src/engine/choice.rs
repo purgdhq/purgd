@@ -84,6 +84,13 @@ impl Report<'_> {
         items
     }
 
+    /// The possible duplicates that a list shows, the largest first.
+    pub fn duplicates(&self) -> Vec<usize> {
+        let mut rows = self.rows(Order::Largest);
+        rows.retain(|i| self.items[*i].finding.may_be_duplicate_of.is_some());
+        rows
+    }
+
     /// The items that the user named. Without any, all that a list shows, or only the Safe ones if
     /// nobody `is_asked`.
     pub fn choose(&self, named: &[usize], is_asked: bool) -> Choice {

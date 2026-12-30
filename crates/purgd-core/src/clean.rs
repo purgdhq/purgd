@@ -66,26 +66,27 @@ impl Plan {
     /// Safety rule 3: of files that are the same, one always stays, whatever a list has ticked. If
     /// only folders around them go, those are folders like any other.
     pub(crate) fn keep_one_of(&mut self, same: &[SameFiles], home: &Path) {
+        let places = self.items.iter().enumerate();
+        let ready = places.filter(|(_, item)| item.step == Step::Ready);
+        let going: HashMap<_, _> = ready.map(|(i, item)| (item.path.clone(), i)).collect();
         for same in same {
-            let going: Vec<_> = self.ready().map(|item| &*item.path).collect();
-            let goes = |path: &&Path| path.ancestors().any(|around| going.contains(&around));
+            let goes = |path: &&Path| path.ancestors().any(|around| going.contains_key(around));
             let stay: Vec<_> = same.paths().filter(|path| !goes(path)).collect();
             let stay: Vec<_> = stay.into_iter().map(Path::to_owned).collect();
-            let is_one = |path: &Path| same.paths().any(|one| one == path);
-            // The folder that takes the last other one along.
-            let mut folders = going.iter().filter(|path| !is_one(path));
-            let folder = folders.find(|folder| same.paths().any(|one| one.starts_with(folder)));
-            let error = match folder {
-                Some(folder) => {
-                    let folder = shown(folder, home);
-                    format!("{folder} goes with its last other copy, and one has to stay.")
+            let error = stay.is_empty().then(|| {
+                // The folder that takes the last other one along.
+                let mut folders = same.paths().flat_map(|path| path.ancestors().skip(1));
+                match folders.find(|folder| going.contains_key(*folder)) {
+                    Some(folder) => {
+                        let folder = shown(folder, home);
+                        format!("{folder} goes with its last other copy, and one has to stay.")
+                    }
+                    None => "All copies of it would go, and one has to stay.".to_owned(),
                 }
-                None => "All copies of it would go, and one has to stay.".to_owned(),
-            };
-            let items = self.items.iter_mut();
-            let items = items.filter(|item| is_one(&item.path));
-            for item in items.filter(|item| item.step == Step::Ready) {
-                if stay.is_empty() {
+            });
+            for i in same.paths().filter_map(|path| going.get(path)) {
+                let item = &mut self.items[*i];
+                if let Some(error) = &error {
                     let why = Failure::new(error.clone(), "Untick one.");
                     item.step = Step::Refused(why.into());
                 }

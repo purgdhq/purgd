@@ -363,8 +363,8 @@ impl<'v> Tree<'v> {
         }
     }
 
-    /// What Space is about here: this, or all that it stands for and that can go now. Of copies, the
-    /// one in the best place stays.
+    /// What Space is about here: this, or all that it stands for and that can go now. Of copies,
+    /// the one in the best place stays.
     pub(super) fn to_tick(&self, i: usize) -> Vec<usize> {
         if self.can_tick(i) {
             return vec![i];

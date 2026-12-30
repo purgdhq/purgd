@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use purgd_core::assess::Finding;
 use purgd_core::catalog::Clean;
-use purgd_core::engine::{Found, Group, Item, Order, Part, Report};
+use purgd_core::engine::{Found, Group, Order, Part, Report};
+use purgd_core::walker::now;
 
 /// What `Tree::nodes` holds. Nothing that is ticked is inside something else that is ticked.
 pub(super) struct Node {
@@ -27,6 +28,8 @@ pub(super) enum What {
     Item(usize),
     /// Boxed, as it is much larger.
     Part(Box<Part>),
+    /// All possible copies together. Only what is inside can be ticked.
+    Copies(Box<Finding<'static>>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -88,8 +91,32 @@ impl<'v> Tree<'v> {
             top: (0..items.len()).collect(),
             rows: Vec::new(),
         };
+        tree.put_copies_together();
         tree.lay_out();
         tree
+    }
+
+    fn put_copies_together(&mut self) {
+        let is_copy = |i: &usize| self.finding(*i).may_be_copy_of.is_some();
+        let (copies, others): (Vec<_>, Vec<_>) = self.top.iter().partition(|i| is_copy(i));
+        if copies.len() < 2 {
+            return;
+        }
+        let findings: Vec<_> = copies.iter().map(|i| self.finding(*i)).collect();
+        let all = Box::new(self.found.all_copies(&findings));
+        let whole = self.nodes.len();
+        for i in &copies {
+            self.nodes[*i].outer = Some(whole);
+            self.nodes[*i].depth = 1;
+        }
+        self.nodes.push(Node {
+            // The user named only these.
+            is_open: others.is_empty(),
+            parts: Some(copies),
+            ..Node::new(What::Copies(all), None, true)
+        });
+        self.top = others;
+        self.top.push(whole);
     }
 
     pub(super) fn node(&self, i: usize) -> &Node {
@@ -117,22 +144,28 @@ impl<'v> Tree<'v> {
     }
 
     pub(super) fn sort(&mut self, order: Order) {
-        let item = |i: &usize| match self.nodes[*i].what {
-            What::Item(item) => Some((item, *i)),
-            What::Part(_) => None,
+        let now = now();
+        let sorted = |nodes: &[usize]| {
+            let mut nodes = nodes.to_vec();
+            nodes.sort_by_key(|i| order.place(self.group(*i), self.finding(*i), now));
+            nodes
         };
-        let nodes: HashMap<_, _> = self.top.iter().filter_map(item).collect();
-        let mut items: Vec<_> = nodes.keys().copied().collect();
-        self.report.sort(&mut items, order);
-        self.top = items.iter().map(|item| nodes[item]).collect();
+        let copies = self.top.iter().copied();
+        let copies = copies.filter(|i| matches!(self.nodes[*i].what, What::Copies(_)));
+        let copies: Vec<_> = copies.map(|i| (i, sorted(self.members(i)))).collect();
+        self.top = sorted(&self.top);
+        for (i, parts) in copies {
+            self.nodes[i].parts = Some(parts);
+        }
         self.lay_out();
     }
 
-    /// The item that this is, or that it is inside.
-    pub(super) fn item(&self, i: usize) -> &'v Item<'v> {
+    /// Of the item that this is, or that it is inside.
+    pub(super) fn group(&self, i: usize) -> Group {
         match self.nodes[i].what {
-            What::Item(item) => &self.report.items[item],
-            What::Part(_) => self.item(self.nodes[i].outer.unwrap_or_default()),
+            What::Item(item) => self.report.items[item].group,
+            What::Part(_) => self.group(self.nodes[i].outer.unwrap_or_default()),
+            What::Copies(_) => Group::Review,
         }
     }
 
@@ -140,6 +173,7 @@ impl<'v> Tree<'v> {
         match &self.nodes[i].what {
             What::Item(item) => self.report.items[*item].finding,
             What::Part(part) => &part.finding,
+            What::Copies(all) => all,
         }
     }
 
@@ -147,13 +181,14 @@ impl<'v> Tree<'v> {
         match &self.nodes[i].what {
             What::Item(item) => self.report.items[*item].cannot_move,
             What::Part(part) => part.cannot_move,
+            What::Copies(_) => None,
         }
     }
 
     /// Whether purgd knows it and offers it, so that ticks on the whole are about all that is
     /// inside. Of everything else the user has to tick each thing themselves.
     pub(super) fn is_offered(&self, i: usize) -> bool {
-        self.item(i).group.can_go()
+        self.group(i).can_go() && !matches!(self.nodes[i].what, What::Copies(_))
     }
 
     /// One that its package tool removes, and not the row that stands for all of it.
@@ -163,19 +198,19 @@ impl<'v> Tree<'v> {
             .app
             .as_ref()
             .is_some_and(|app| app.is_file());
-        self.item(i).group == Group::App && self.can_tick(i) && !is_file
+        self.group(i) == Group::App && self.can_tick(i) && !is_file
     }
 
-    /// What belongs to the app that this row stands for.
-    pub(super) fn of_app(&self, i: usize) -> &[usize] {
+    /// What this row stands for: all of an app, or all copies.
+    pub(super) fn members(&self, i: usize) -> &[usize] {
         let parts = self.nodes[i].parts.as_deref();
-        let is_whole = self.item(i).group == Group::App;
+        let is_whole = self.group(i) == Group::App || matches!(self.nodes[i].what, What::Copies(_));
         parts.filter(|_| is_whole).unwrap_or_default()
     }
 
     pub(super) fn needs_look_inside(&self, i: usize) -> bool {
-        let mut parts = self.of_app(i).iter();
-        parts.any(|part| self.item(*part).group == Group::Review)
+        let mut parts = self.members(i).iter();
+        parts.any(|part| self.group(*part) == Group::Review)
     }
 
     /// The row that says what goes: parts of what purgd offers go as one.
@@ -226,7 +261,7 @@ impl<'v> Tree<'v> {
     }
 
     pub(super) fn count_inside(&mut self, i: usize) {
-        if self.nodes[i].opens && self.nodes[i].inside.is_none() && self.of_app(i).is_empty() {
+        if self.nodes[i].opens && self.nodes[i].inside.is_none() && self.members(i).is_empty() {
             let path = &self.finding(i).path;
             self.nodes[i].inside = Some(self.found.count_inside(path, self.report));
         }
@@ -245,6 +280,7 @@ impl<'v> Tree<'v> {
                 matches!(group, Group::Safe | Group::App) || self.confirmed([*item]).contains(item)
             }
             What::Part(part) => !part.needs_look || self.nodes[i].was_seen,
+            What::Copies(_) => false,
         };
         self.can_tick(i) && is_enough
     }
@@ -254,7 +290,7 @@ impl<'v> Tree<'v> {
         let seen = self.nodes.iter().filter(|node| node.was_seen);
         let seen = seen.filter_map(|node| match node.what {
             What::Item(item) => Some(item),
-            What::Part(_) => None,
+            What::Part(_) | What::Copies(_) => None,
         });
         let ticked = ticked.into_iter().collect();
         self.report.confirmed_by_tick(&ticked, &seen.collect())
@@ -290,7 +326,7 @@ impl<'v> Tree<'v> {
     }
 
     pub(super) fn tick(&self, i: usize, going: &HashMap<usize, u64>) -> Tick {
-        let parts = self.of_app(i);
+        let parts = self.members(i);
         let is_all = |part: &usize| self.tick(*part, going) == Tick::All;
         let is_whole = !parts.is_empty() && parts.iter().all(is_all);
         if self.nodes[i].is_on || self.goes_with(i).is_some() || is_whole {

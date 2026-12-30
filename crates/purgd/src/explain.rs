@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use purgd_core::assess::Finding;
@@ -271,7 +272,10 @@ fn about(group: Group, finding: &Finding, details: &Details, screen: &Screen) ->
         };
         about.push(fact(name, sentence(&entry.if_removed)));
     }
-    about.push(fact("Path", screen.tidy(&finding.path)));
+    // Many files together have none.
+    if finding.path != Path::new("") {
+        about.push(fact("Path", screen.tidy(&finding.path)));
+    }
     about.push(fact("Last changed", ago(finding.newest)));
     let hidden = &details.hidden_inside;
     if !hidden.names.is_empty() {

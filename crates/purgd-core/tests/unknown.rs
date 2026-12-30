@@ -561,7 +561,7 @@ fn other_names_and_moved_folders_are_the_same() {
             ("srv/people/ana/état/app/a", 20),
             ("srv/people/ana/réglages/app/a", 20),
             ("srv/people/ana/Videos/a", 20),
-            ("srv/people/ana/Music/a", 20),
+            ("srv/people/ana/Music/a", 21),
         ],
     );
     let path = fixture.root().join("srv/people/ana");
@@ -682,7 +682,7 @@ fn a_list_of_downloads_is_like_downloads_opened() {
     let ticked = rows.iter().copied().collect();
     assert_eq!(
         report.confirmed_by_tick(&ticked, &HashSet::new()),
-        [rows[1]].into()
+        [rows[0], rows[1]].into()
     );
 }
 

@@ -883,7 +883,7 @@ fn a_copy_is_compared_when_it_is_opened() {
     let demo = copy_demo();
     let mut session = Session::purgd(&demo, "clean ~/Downloads/v.mp4", 100, 40);
     session.wait_for("Possible copy");
-    session.press(" ");
+    session.press("\r");
     session.wait_for("every byte compared");
     never_empty(&session.terminal);
     session.press(" ");
@@ -1045,8 +1045,6 @@ fn ctrl_c_before_the_first_one_moved_changes_nothing() {
     let demo = copy_demo();
     let mut session = Session::purgd(&demo, "clean ~/Downloads/v.mp4", 100, 40);
     session.wait_for("Possible copy");
-    session.press(" ");
-    session.wait_for("Space ticks it");
     session.press(" c");
     session.wait_for("to the Trash?");
     let gate = Gate::new(&demo, String::new());

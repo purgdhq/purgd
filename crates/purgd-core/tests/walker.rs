@@ -373,6 +373,7 @@ fn stop_flag_ends_the_walk() {
             mounts: &[],
             only: None,
             homes: &[],
+            noted: &[],
             open: &BTreeMap::new(),
             stop: &stop,
             // Called after 1000 folders.

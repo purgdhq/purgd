@@ -24,7 +24,7 @@ fn full() -> Fixture {
         .file("me/Downloads/note", 10, now)
         .file("me/Downloads/film", 3 * MB, now)
         .file("me/Documents/film", 3 * MB, now)
-        .file("me/Documents/a", MB, now)
+        .file("me/Documents/a", MB + 1, now)
 }
 
 fn downloads(found: &Found, engine: &Engine) -> (usize, Vec<Part>) {

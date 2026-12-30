@@ -25,6 +25,7 @@ pub fn walk(roots: &[PathBuf], homes: &[Home], mounts: &[Mount]) -> Scan {
         only: None,
         mounts,
         homes,
+        noted: &[],
         open: &BTreeMap::new(),
         stop: &AtomicBool::new(false),
         progress: &|_| {},

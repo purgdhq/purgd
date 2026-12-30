@@ -6,11 +6,11 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use common::{DAY, engine, home, now, write_rules};
-use purgd_core::clean::Step;
-use purgd_core::engine::{Engine, Found, Group, Reason};
+use purgd_core::clean::{Plan, Step};
+use purgd_core::engine::{Engine, Found, Group, Picked, Reason};
 use purgd_core::platform::Home;
 use purgd_core::store::Status;
 use purgd_fixtures::{Fixture, Running};
@@ -56,7 +56,7 @@ fn pair(copy: &str, other: &str) -> (String, String) {
 }
 
 #[test]
-fn only_the_download_is_offered() {
+fn the_one_in_the_best_place_stays() {
     let fixture = Fixture::new();
     for (name, other) in [
         ("a.pdf", "Documents/work/letter.pdf"),
@@ -65,6 +65,7 @@ fn only_the_download_is_offered() {
         ("d.mp3", "Music/d.mp3"),
         ("e.bin", "elsewhere/e.bin"),
         ("f.bin", "Downloads/folder/f.bin"),
+        ("../Music/g", "Documents/g"),
     ] {
         write(
             &fixture,
@@ -78,6 +79,9 @@ fn only_the_download_is_offered() {
         pair("Downloads/a.pdf", "Documents/work/letter.pdf"),
         pair("Downloads/b.jpg", "Pictures/2026/b.jpg"),
         pair("Downloads/c.mkv", "Videos/c.mkv"),
+        pair("Downloads/d.mp3", "Music/d.mp3"),
+        pair("Downloads/folder/f.bin", "Downloads/f.bin"),
+        pair("Music/g", "Documents/g"),
     ];
     assert_eq!(copies(&engine), expected);
     let found = engine.scan(&|_| {}).unwrap();
@@ -104,12 +108,12 @@ fn the_folders_are_where_the_user_says() {
     assert_eq!(set("Papiere"), []);
     write(&fixture, "Papiere/a", &text(b"a"));
     assert_eq!(set("Papiere"), [pair("Geladen/a", "Papiere/a")]);
-    // The home, Downloads itself, inside it, and hidden.
-    write(&fixture, "Geladen/in/a", &text(b"a"));
     write(&fixture, ".in/a", &text(b"a"));
-    for folder in ["", "Geladen", "Geladen/in", ".in"] {
+    for folder in ["", ".in"] {
         assert_eq!(set(folder), [], "{folder}");
     }
+    write(&fixture, "Geladen/in/a", &text(b"a"));
+    assert_eq!(set("Geladen/in"), [pair("Geladen/a", "Geladen/in/a")]);
     // Around it.
     fs::remove_dir_all(home(&fixture).join("Papiere")).unwrap();
     fs::rename(
@@ -121,7 +125,10 @@ fn the_folders_are_where_the_user_says() {
     write(&fixture, "Papiere/b", &text(b"b"));
     let lines = "XDG_DOWNLOAD_DIR=\"$HOME/Papiere/Geladen\"\nXDG_DOCUMENTS_DIR=\"$HOME/Papiere\"\n";
     fs::write(&places, lines).unwrap();
-    let expected = [pair("Papiere/Geladen/b", "Papiere/b")];
+    let expected = [
+        pair("Papiere/Geladen/b", "Papiere/b"),
+        pair("Papiere/in/a", "Papiere/a"),
+    ];
     assert_eq!(copies(&engine(&fixture)), expected);
 }
 
@@ -158,17 +165,18 @@ fn what_must_not_be_opened_is_not_opened() {
             false,
         ),
         ("Documents/OneDrive/a", "Documents/x", String::new(), false),
-        ("Documents/a", "Documents/a.part", String::new(), false),
         ("Documents/a", "Documents/x", rule("Documents/a"), false),
         ("Documents/a", "Documents/x", rule("Documents"), false),
-        ("Documents/a", "Documents/x", rule("Downloads/a"), false),
         (
-            "Documents/a",
-            "Downloads/a.crdownload",
+            "Documents/game/data/a",
+            "Documents/game/Game.EXE",
             String::new(),
             false,
         ),
-        ("Music/a", "Documents/x", String::new(), false),
+        // Only in a folder below.
+        ("Documents/a", "Documents/x.dll", String::new(), true),
+        ("Music/a", "Documents/x", String::new(), true),
+        ("Games/a", "Documents/x", String::new(), false),
         (".ssh/a", "Documents/x", String::new(), false),
     ] {
         let fixture = Fixture::new();
@@ -182,7 +190,7 @@ fn what_must_not_be_opened_is_not_opened() {
         assert_eq!(copies(&engine), expected, "{other} {also} {rules}");
         fs::set_permissions(path, Permissions::from_mode(0o000)).unwrap();
         let found = engine.scan(&|_| {}).unwrap();
-        let not_compared = found.report().not_compared.len();
+        let not_compared = found.report().not_compared;
         assert_eq!(
             not_compared,
             usize::from(is_opened),
@@ -208,7 +216,7 @@ fn private_folders_are_never_opened() {
     engine.root = fixture.root();
     fs::set_permissions(other, Permissions::from_mode(0o000)).unwrap();
     let found = engine.scan(&|_| {}).unwrap();
-    assert!(found.report().not_compared.is_empty());
+    assert_eq!(found.report().not_compared, 0);
     assert_eq!(copies_in(&found, &engine.home.path), []);
 }
 
@@ -234,9 +242,12 @@ fn links_programs_and_what_is_open_stay() {
     write(&fixture, "Downloads/four", &text(b"4"));
     write(&fixture, "elsewhere/four", &text(b"4"));
     symlink("../elsewhere", documents.join("link")).unwrap();
-    // Too small, and of another size.
-    write(&fixture, "Downloads/five", &vec![5; 999_999]);
-    write(&fixture, "Documents/five", &vec![5; 999_999]);
+    // Not complete, empty, and of another size.
+    write(&fixture, "Downloads/five", &text(b"5"));
+    write(&fixture, "Documents/five", &text(b"5"));
+    write(&fixture, "Documents/five.part", b"");
+    write(&fixture, "Downloads/empty", b"");
+    write(&fixture, "Documents/empty", b"");
     write(&fixture, "Downloads/six", &vec![6; SIZE]);
     write(&fixture, "Documents/six", &vec![6; SIZE + 1]);
     // Can be the app itself, which its menu entry starts.
@@ -490,94 +501,178 @@ fn each_byte_counts_once_and_an_old_installer_is_listed_once() {
     assert_eq!((installer.1, installer.2), (copy.1, copy.2));
 }
 
-#[test]
-fn too_many_of_one_size_end_the_search_and_are_named() {
-    let fixture = Fixture::new();
-    write(&fixture, "Downloads/small", &text(b"small"));
-    for i in 0..1100 {
-        let other = write(&fixture, &format!("Documents/{i:04}"), b"other");
-        File::options()
-            .write(true)
-            .open(other)
-            .unwrap()
-            .set_len(SIZE as u64)
-            .unwrap();
-    }
-    // Last in the alphabet, but the largest is looked at first.
-    write(&fixture, "Downloads/z-large", &vec![3; 2 * SIZE]);
-    write(&fixture, "Videos/z", &vec![3; 2 * SIZE]);
-    let engine = engine(&fixture);
-    let found = engine.scan(&|_| {}).unwrap();
-    let expected = [pair("Downloads/z-large", "Videos/z")];
-    assert_eq!(copies_in(&found, &engine.home.path), expected);
-    let small = home(&fixture).join("Downloads/small").display().to_string();
-    assert_eq!(found.report().not_compared, &[small].into());
+/// Sets when it was changed, so that a test doesn't depend on how fast it is.
+fn written(fixture: &Fixture, path: &str, text: &[u8], second: u64) -> PathBuf {
+    let path = write(fixture, path, text);
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + second);
+    let file = File::options().write(true).open(&path).unwrap();
+    file.set_modified(time).unwrap();
+    path
 }
 
 #[test]
-fn in_downloads_the_numbered_one_goes() {
-    for (names, expected) in [
-        (
-            vec!["a.deb", "a (1).deb", "a(2).deb"],
-            vec![("a (1).deb", "a.deb"), ("a(2).deb", "a.deb")],
-        ),
-        // Only numbered ones are left.
-        (
-            vec!["a (10).deb", "a (2).deb"],
-            vec![("a (10).deb", "a (2).deb")],
-        ),
-        (vec!["a (1).deb"], vec![]),
-        (
-            vec!["a (1).tar.gz", "a.tar.gz"],
-            vec![("a (1).tar.gz", "a.tar.gz")],
-        ),
-        (vec!["a", "a (1)"], vec![("a (1)", "a")]),
-        (
-            vec!["a (1) (1).deb", "a (1).deb"],
-            vec![("a (1) (1).deb", "a (1).deb")],
-        ),
-        // Not the same name.
-        (vec!["a.deb", "b.deb"], vec![]),
-        (vec!["a.deb", "b (1).deb"], vec![]),
-        (vec!["a.deb", "A (1).deb"], vec![]),
-        (vec!["a.deb", "a (1).rpm"], vec![]),
-        (vec!["a.deb", "a-1.deb"], vec![]),
-        (vec!["a.deb", "a (copy).deb"], vec![]),
-        (vec!["a.deb", "a (1)b.deb"], vec![]),
-        (vec!["(1).deb", ".deb"], vec![]),
-        // A year.
-        (vec!["film.mkv", "film (2010).mkv"], vec![]),
+fn in_one_folder_a_number_and_then_the_age_decide() {
+    // The oldest first, and then the one that stays.
+    for (names, kept) in [
+        (vec!["a (1).deb", "a(2).deb", "a.deb"], "a.deb"),
+        (vec!["a (10).deb", "a (2).deb"], "a (2).deb"),
+        (vec!["a (1).tar.gz", "b.tar.gz"], "b.tar.gz"),
+        (vec!["b", "a"], "b"),
+        // No numbers of a browser.
+        (vec!["film (2010).mkv", "film.mkv"], "film (2010).mkv"),
+        (vec!["a (copy).deb", "a.deb"], "a (copy).deb"),
+        (vec!["a (1)b.deb", "a.deb"], "a (1)b.deb"),
     ] {
         let fixture = Fixture::new();
-        for name in &names {
-            write(&fixture, &format!("Downloads/{name}"), &text(b"a"));
+        for (name, second) in names.iter().zip(0..) {
+            written(&fixture, &format!("Downloads/{name}"), &text(b"a"), second);
         }
         let inside = |name: &str| format!("Downloads/{name}");
-        let expected = expected
-            .into_iter()
-            .map(|(copy, other)| (inside(copy), inside(other)));
-        let expected: Vec<_> = expected.collect();
-        assert_eq!(copies(&engine(&fixture)), expected, "{names:?}");
-        // One outside is the better one to keep.
-        write(&fixture, "Documents/z", &text(b"a"));
-        let found = copies(&engine(&fixture));
-        assert!(
-            found.iter().all(|(_, other)| other == "Documents/z"),
-            "{found:?}"
-        );
-        assert_eq!(
-            found.len(),
-            names.iter().filter(|name| !name.starts_with('.')).count()
-        );
+        let copies_of = names.iter().filter(|name| **name != kept);
+        let mut expected: Vec<_> = copies_of.map(|name| (inside(name), inside(kept))).collect();
+        expected.sort();
+        assert_eq!(copies(&engine(&fixture)), expected);
     }
+}
 
-    // The one without a number is something else, the other two are the same.
+#[test]
+fn small_files_are_read_whole() {
     let fixture = Fixture::new();
-    write(&fixture, "Downloads/a.deb", &text(b"b"));
-    write(&fixture, "Downloads/a (1).deb", &text(b"a"));
-    write(&fixture, "Downloads/a (2).deb", &text(b"a"));
-    let expected = [pair("Downloads/a (2).deb", "Downloads/a (1).deb")];
-    assert_eq!(copies(&engine(&fixture)), expected);
+    // Up to three parts, and one byte more.
+    for length in [1, 4096, 5000, 3 * 4096, 3 * 4096 + 1] {
+        let mut text = vec![7; length];
+        write(&fixture, &format!("Desktop/{length}"), &text);
+        write(&fixture, &format!("Documents/{length}"), &text);
+        // Of the last one, right between two parts.
+        text[if length > 3 * 4096 {
+            2 * 4096
+        } else {
+            length * 2 / 5
+        }] = 8;
+        write(&fixture, &format!("Music/{length}"), &text);
+    }
+    let found = copies(&engine(&fixture));
+    let on_desktop = found.iter().filter(|(copy, _)| copy.starts_with("Desktop"));
+    assert_eq!(on_desktop.count(), 5);
+    // Only of the largest a part was left out.
+    let others: Vec<_> = found
+        .iter()
+        .filter(|(copy, _)| copy.starts_with("Music"))
+        .collect();
+    assert_eq!(others, [&pair("Music/12289", "Documents/12289")]);
+}
+
+#[test]
+fn whole_folders_that_are_there_twice_are_left_out() {
+    let fixture = Fixture::new();
+    for name in ["a", "in/b", "in/deep/c"] {
+        for folder in ["Pictures/2020", "Documents/Backup/2020", "Desktop"] {
+            write(&fixture, &format!("{folder}/{name}"), name.as_bytes());
+        }
+    }
+    let engine = engine(&fixture);
+    // Of what is right on the Desktop every one counts.
+    let expected = [
+        pair("Desktop/a", "Documents/Backup/2020/a"),
+        pair("Desktop/in/b", "Documents/Backup/2020/in/b"),
+        pair("Desktop/in/deep/c", "Documents/Backup/2020/in/deep/c"),
+    ];
+    assert_eq!(copies(&engine), expected);
+    // Two are no folder yet.
+    fs::remove_file(home(&fixture).join("Pictures/2020/a")).unwrap();
+    assert_eq!(copies(&engine).len(), 5);
+}
+
+/// What the user ticked, by the paths of all of them, and what of it can go.
+fn plan(found: &Found, home: &Path, ticked: &[&str]) -> (Plan, Vec<PathBuf>) {
+    let report = found.report();
+    let at = |path: &Path| {
+        report
+            .items
+            .iter()
+            .position(|item| item.finding.path == path)
+    };
+    let downloads = &report.items[at(&home.join("Downloads")).unwrap()];
+    let parts = found.parts(downloads).unwrap();
+    let (mut items, mut picked) = (HashSet::new(), Vec::new());
+    for path in ticked.iter().map(|path| home.join(path)) {
+        match at(&path) {
+            Some(item) => drop(items.insert(item)),
+            None => picked.push(Picked {
+                part: parts.iter().find(|part| part.finding.path == path).unwrap(),
+                was_seen: true,
+            }),
+        }
+    }
+    // As in a list, where no card was opened.
+    let is_copy = |item: &usize| report.items[*item].finding.may_be_copy_of.is_some();
+    let mut confirmed = report.confirmed_by_tick(&items, &HashSet::new());
+    assert!(
+        items
+            .iter()
+            .filter(|item| is_copy(item))
+            .all(|item| confirmed.contains(item))
+    );
+    // Folders need their own card.
+    confirmed.extend(&items);
+    let plan = found.plan_with_parts(&items, &confirmed, &picked, &|| {});
+    let mut ready: Vec<_> = plan.ready().map(|item| item.path.clone()).collect();
+    ready.sort();
+    (plan, ready)
+}
+
+/// The same with the folder in the list itself, and inside Downloads.
+#[test]
+fn one_always_stays() {
+    for is_folder in [false, true] {
+        let fixture = Fixture::new();
+        let home = home(&fixture);
+        written(&fixture, "Downloads/in/kept", &text(b"a"), 0);
+        written(&fixture, "Downloads/in/second", &text(b"a"), 1);
+        written(&fixture, "Downloads/third", &text(b"a"), 2);
+        written(&fixture, "Downloads/fourth", &text(b"a"), 3);
+        let engine = engine(&fixture);
+        let found = match is_folder {
+            false => engine.scan(&|_| {}).unwrap(),
+            true => engine
+                .scan_folder(&home.join("Downloads"), &|_| {})
+                .unwrap(),
+        };
+        let kept = "Downloads/in/kept";
+        let expected = ["fourth", "in/second", "third"];
+        let expected = expected.map(|name| pair(&format!("Downloads/{name}"), kept));
+        assert_eq!(copies_in(&found, &home), expected);
+        let ready = |ticked: &[&str]| plan(&found, &home, ticked).1;
+        let paths = |all: &[&str]| all.iter().map(|path| home.join(path)).collect::<Vec<_>>();
+        // Two of them.
+        let two = ["Downloads/fourth", "Downloads/third"];
+        assert_eq!(ready(&two), paths(&two));
+        // The folder of the one that stays: it goes with the copy in it, and all others stay.
+        let (all, moves) = plan(&found, &home, &["Downloads/in", two[0], two[1]]);
+        assert_eq!(moves, paths(&["Downloads/in"]));
+        let refused = all.items.iter().filter_map(|item| match &item.step {
+            Step::Refused(Reason::Other(why)) => Some(&why.error),
+            _ => None,
+        });
+        let refused: Vec<_> = refused.collect();
+        assert_eq!(refused.len(), 2);
+        assert!(refused[0].ends_with("in/kept would move too, and one has to stay."));
+        // A folder around both is a folder like any other, ticked with the copy or alone.
+        for ticked in [
+            &["Downloads/in"][..],
+            &["Downloads/in", "Downloads/in/second"],
+        ] {
+            let (all, moves) = plan(&found, &home, ticked);
+            assert_eq!(moves, paths(&["Downloads/in"]));
+            assert_eq!(all.items.len(), 1);
+            assert!(all.items[0].bytes >= 2 * SIZE as u64);
+        }
+        assert_eq!(common::moved(&engine, &all), paths(&["Downloads/in"]));
+        // Now nothing is there to compare with.
+        let (all, moves) = plan(&found, &home, &two);
+        assert_eq!(moves.len(), 2);
+        assert!(common::moved(&engine, &all).is_empty());
+    }
 }
 
 #[test]

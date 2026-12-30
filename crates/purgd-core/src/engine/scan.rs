@@ -1,6 +1,6 @@
 //! Looks at everything, or only at some places.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -9,7 +9,8 @@ use std::time::Instant;
 use super::find::{full_path, slug, starts_with_words};
 use super::{Engine, Failure, Found, Result};
 use crate::assess::{Assessment, Source, assess};
-use crate::downloads::{self, LeftOut, Search};
+use crate::copies::{self, LeftOut};
+use crate::downloads::{self, InUse, Search};
 use crate::dpkg;
 use crate::hidden::{self, Hidden};
 use crate::leftovers::versions::{self, is_pin, is_version, old_versions};
@@ -243,11 +244,13 @@ impl Engine {
         homes.push(self.home.clone());
         let only: Option<BTreeSet<_>> =
             area.map(|area| area.items.union(&area.around).cloned().collect());
+        let noted: Vec<_> = self.catalog.copy_places().map(|(_, path)| path).collect();
         let mut scan = Walk {
             roots: &roots,
             only: only.as_ref(),
             mounts: &self.mounts,
             homes: &homes,
+            noted: &noted,
             open: &open.in_use,
             stop: &self.stop,
             progress: &|totals| {
@@ -285,7 +288,8 @@ impl Engine {
             let old = old.filter_map(|(path, entry)| Some((scan.find(&path)?, entry)));
             rows.versions = old.collect();
         }
-        let (mut assessment, mut left_out) = self.assess(&scan, &open, &homes, &rows);
+        let (mut assessment, left_out, mut downloads_in_use) =
+            self.assess(&scan, &open, &homes, &rows);
         assessment.pins = pins.unwrap_or_default();
         let is_wanted = |path: &Path| area.is_none_or(|area| area.covers(path));
         for finding in &mut assessment.findings {
@@ -305,11 +309,10 @@ impl Engine {
             smaller += usize::from(is_small && is_wanted && finding.freed > 0);
             is_wanted && !is_small
         });
-        left_out.not_compared.retain(|path| is_wanted(path));
-        left_out.in_use.retain(|path, _| is_wanted(path));
-        let not_compared = left_out.not_compared.iter();
-        let not_compared = not_compared.map(|path| path.to_string_lossy().into_owned());
-        let not_compared = not_compared.collect();
+        downloads_in_use.retain(|path, _| is_wanted(path));
+        let not_compared = left_out.not_compared.into_iter();
+        let not_compared = not_compared.filter(|(folder, _)| is_wanted(&scan.path(*folder)));
+        let not_compared = not_compared.map(|(_, files)| files).sum();
         Ok(Found {
             engine: self,
             folder: PathBuf::new(),
@@ -323,7 +326,8 @@ impl Engine {
             open,
             hidden,
             not_compared,
-            downloads_in_use: left_out.in_use,
+            has_copied_folders: left_out.has_folders,
+            downloads_in_use,
             apps: Vec::new(),
             seconds,
         })
@@ -350,7 +354,7 @@ impl Engine {
         open: &OpenFiles,
         homes: &[Home],
         rows: &Rows,
-    ) -> (Assessment<'_>, LeftOut) {
+    ) -> (Assessment<'_>, LeftOut, BTreeMap<PathBuf, InUse>) {
         let catalog = &self.catalog;
         let mut assessment = assess(rows, scan, catalog, open);
         let places = Places {
@@ -375,8 +379,9 @@ impl Engine {
             now: (self.now)(),
             stop: &self.stop,
         };
-        let left_out = downloads::add(&search, &mut assessment.findings);
-        (assessment, left_out)
+        let left_out = copies::add(&search, &mut assessment.findings, copies::MOST_TIME);
+        let in_use = downloads::add(&search, &mut assessment.findings);
+        (assessment, left_out, in_use)
     }
 }
 

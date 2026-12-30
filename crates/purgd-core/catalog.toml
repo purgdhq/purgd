@@ -2183,17 +2183,33 @@ tool-command = "sudo apt-get purge 'linux-*-<version>'"
 # In the home itself, `.dropbox` is only its settings. Dropbox, Nextcloud and ownCloud, Syncthing, Resilio, MEGA.
 synced-with = [".dropbox.cache", ".sync_*.db", "._sync_*.db", ".stfolder", ".sync", ".megaignore"]
 synced-names = ["OneDrive", "Insync", "Seafile", "MEGA", "Google Drive"]
-exact-copy = "Exact copy"
 
-# Found by src/downloads/copies.rs, if the other one is in Documents, Pictures or Videos, or
-# in Downloads with the same name without a number, like `a (1).deb` and `a.deb`.
-[downloads.copy]
+# ---- Files that are there twice ----
+#
+# Found by src/copies.rs, only in these folders of the user. The file in the first one stays.
+[copies]
+kept-in = ["XDG_DOCUMENTS_DIR", "XDG_PICTURES_DIR", "XDG_VIDEOS_DIR", "XDG_MUSIC_DIR"]
+dropped-in = ["XDG_DESKTOP_DIR", "XDG_DOWNLOAD_DIR"]
+# .pak is of the Unreal Engine and .pck of Godot, as their documentation says.
+programs = ["*.exe", "*.dll", "*.so", "*.so.*", "*.jar", "*.pak", "*.pck"]
+exact = "Exact copy"
+
+[copies.one]
 name = "Possible copy"
 verdict = "review"
-what = "A file that you downloaded"
+what = "A file that looks the same as another one of yours"
 if-removed = "The other one stays"
 comes-back = false
-condition = "Only you know whether you need both"
+tick-in-list = true
+condition = "Only you know whether you need both, and a program can need its copy"
+
+[copies.all]
+name = "Possible copies"
+verdict = "review"
+what = "Files that look the same as others of yours"
+if-removed = "Of each, the other one stays"
+comes-back = false
+condition = "Only you know whether you need both, and a program can need its copy"
 
 [[downloads.installer]]
 types = [

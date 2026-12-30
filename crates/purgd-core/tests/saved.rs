@@ -449,34 +449,36 @@ fn an_item_with_something_that_stays_does_not_open() {
 
 /// Safety rule 3.
 #[test]
-fn a_tick_is_only_enough_for_build_output() {
+fn a_tick_is_only_enough_for_build_output_and_copies() {
     let fixture = many_kinds();
     let (engine, home) = (engine(&fixture), home(&fixture));
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
     let at = |path: &str| report.find(&format!("~/{path}"), &home).unwrap();
-    let (target, others) = (
-        at("dev/app/target"),
-        ["dev/api/.venv", "Downloads/film"].map(at),
-    );
-    let review = HashSet::from([target, others[0], others[1]]);
+    let [target, other, copy] = ["dev/app/target", "dev/api/.venv", "Downloads/film"].map(at);
+    let review = HashSet::from([target, other, copy]);
     for is_asked in [true, false] {
         let choice = report.choose(&[], is_asked);
         assert!(choice.ticked.is_disjoint(&review));
     }
     let confirmed = report.confirmed_by_tick(&review, &HashSet::new());
-    assert_eq!(confirmed, [target].into());
+    assert_eq!(confirmed, [target, copy].into());
     // One that is open on the screen, but only if it is ticked too.
-    let opened = HashSet::from([others[0]]);
+    let opened = HashSet::from([other]);
     assert_eq!(
         report.confirmed_by_tick(&review, &opened),
-        [target, others[0]].into()
+        [target, other, copy].into()
     );
     let ticked = HashSet::from([target]);
     assert_eq!(report.confirmed_by_tick(&ticked, &opened), ticked);
     let plan = found.plan(&review, &confirmed);
-    let ready: Vec<_> = plan.ready().map(|item| &item.path).collect();
-    assert_eq!(ready, [&home.join("dev/app/target")]);
+    let ready: HashSet<_> = plan.ready().map(|item| item.path.clone()).collect();
+    assert_eq!(
+        ready,
+        ["dev/app/target", "Downloads/film"]
+            .map(|path| home.join(path))
+            .into()
+    );
     // As with --yes, where nobody ticks.
     assert_eq!(found.plan(&review, &HashSet::new()).ready().count(), 0);
 }

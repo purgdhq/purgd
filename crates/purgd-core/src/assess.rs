@@ -42,6 +42,8 @@ pub enum Source {
     /// An older version of a tool, inside a folder that has to stay.
     Version,
     Download,
+    /// Another file that stays looks the same.
+    Copy,
     /// No entry is about it. It has a row because it takes space.
     Unknown,
     /// An app itself, which its package tool removes.
@@ -215,7 +217,7 @@ impl<'a> Finding<'a> {
     /// For a possible copy, only once every byte was compared.
     pub fn exact_name(&self) -> &str {
         match self.may_be_copy_of {
-            Some(_) => &BUILT_IN.downloads.exact_copy,
+            Some(_) => &BUILT_IN.copies.exact,
             None => &self.entry.name,
         }
     }

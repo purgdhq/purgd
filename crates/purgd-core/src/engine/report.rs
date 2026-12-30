@@ -1,5 +1,6 @@
 //! What a scan found, in words and sums.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
@@ -112,8 +113,8 @@ pub struct Report<'f> {
     /// How many places couldn't be read, also those in private folders.
     pub unreadable: usize,
     pub hidden: &'f Hidden,
-    /// Downloads that may have a copy, but purgd couldn't look.
-    pub not_compared: &'f BTreeSet<String>,
+    /// How many files may have a copy, but weren't compared.
+    pub not_compared: usize,
     #[serde(skip)]
     downloads_in_use: &'f BTreeMap<PathBuf, InUse>,
     #[serde(skip)]
@@ -246,6 +247,23 @@ impl Found<'_> {
 }
 
 impl Found<'_> {
+    /// One for all these copies together. It never goes itself.
+    pub fn all_copies(&self, copies: &[&Finding]) -> Finding<'static> {
+        let mut entry = BUILT_IN.copies.all.clone();
+        entry.name += &format!(", {} files", copies.len());
+        if let Some(why) = entry.condition.as_mut().filter(|_| self.has_copied_folders) {
+            *why += ". Copies of whole folders are left out";
+        }
+        let bytes = copies.iter().map(|copy| copy.freed).sum();
+        let newest = copies.iter().map(|copy| copy.newest).max();
+        let (entry, path) = (Cow::Owned(entry), PathBuf::new());
+        let id = Default::default();
+        Finding {
+            clean: None,
+            ..Finding::new(Source::Copy, entry, path, id, bytes, newest.unwrap_or(0))
+        }
+    }
+
     pub fn report(&self) -> Report<'_> {
         let store = self.engine.store().ok();
         let findings = self.assessment.findings.iter();
@@ -278,7 +296,7 @@ impl Found<'_> {
             unchecked: &self.open.unchecked,
             unreadable: self.scan.unreadable.len() + self.scan.unreadable_sensitive,
             hidden: &self.hidden,
-            not_compared: &self.not_compared,
+            not_compared: self.not_compared,
             downloads_in_use: &self.downloads_in_use,
             catalog: &self.engine.catalog,
             folder: &self.folder,
@@ -297,7 +315,15 @@ impl Found<'_> {
     fn no_row(&self, report: &Report) -> NoRow {
         let listed = [report.rows(Order::Largest), report.in_use()].concat();
         let listed: HashSet<_> = listed.into_iter().chain(report.trash).collect();
-        let shown = listed.iter().map(|i| report.items[*i].finding.freed);
+        // The folder that a copy is in counts it too.
+        let counts_twice = |finding: &Finding| {
+            let outer = finding.outer.filter(|outer| listed.contains(outer));
+            finding.source == Source::Copy
+                && outer.is_some_and(|outer| !report.items[outer].finding.is_main_folder())
+        };
+        let shown = listed.iter().map(|i| report.items[*i].finding);
+        let shown = shown.filter(|finding| !counts_twice(finding));
+        let shown = shown.map(|finding| finding.freed);
         let mut left = self.bytes.saturating_sub(shown.sum());
 
         let bytes = self.without_leftovers();
@@ -496,7 +522,7 @@ impl Report<'_> {
         let Item { id, finding, .. } = &self.items[item];
         if matches!(
             finding.source,
-            Source::Download | Source::Version | Source::Unknown
+            Source::Download | Source::Copy | Source::Version | Source::Unknown
         ) {
             // Others have the same words, and they say nothing about this one.
             return shown(&finding.path, home);

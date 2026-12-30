@@ -1,6 +1,7 @@
 //! The rows of the list, and the line below it about the one that the user is on.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use purgd_core::engine::{Group, Order, Report};
 
@@ -52,11 +53,14 @@ impl List<'_> {
             return "The app itself".to_owned();
         }
         let path = finding.path.strip_prefix(&self.tree.found.folder);
+        let is_whole = matches!(node.what, What::Copies(_));
+        let is_in_group = finding.may_be_copy_of.is_some() && node.depth > 0;
         match path {
+            _ if is_whole => finding.entry.name.clone(),
             Ok(path) if self.is_folder && !path.as_os_str().is_empty() => {
                 path.display().to_string()
             }
-            _ if self.is_folder => {
+            _ if self.is_folder || is_in_group => {
                 let name = finding.path.file_name().unwrap_or_default();
                 name.to_string_lossy().into_owned()
             }
@@ -103,7 +107,7 @@ impl List<'_> {
 
     /// Green only ever means safe. What can't be ticked itself has no box.
     fn mark(&self, i: usize, tick: Tick) -> Span {
-        let group = self.tree.item(i).group;
+        let group = self.tree.group(i);
         let on = match group {
             Group::Safe => green,
             Group::Review => yellow,
@@ -152,18 +156,21 @@ impl List<'_> {
         if let Some(app) = finding
             .app
             .as_ref()
-            .filter(|app| self.tree.item(i).group == Group::App && !app.is_file())
+            .filter(|app| self.tree.group(i) == Group::App && !app.is_file())
         {
             return screen.about_row("", &about(app), "");
         }
+        if matches!(node.what, What::Copies(_)) {
+            return screen.about_row("", "Each looks the same as another file, which stays", "");
+        }
         // There the row only has a path.
         let what = match self.is_folder && self.tree.is_offered(i) {
-            true => format!("{}, ", self.tree.item(i).finding.entry.name),
+            true => format!("{}, ", self.tree.finding(i).entry.name),
             false => String::new(),
         };
         let is_locked = match &node.what {
             What::Item(item) => self.tree.report.items[*item].is_locked,
-            What::Part(_) => false,
+            What::Part(_) | What::Copies(_) => false,
         };
         let why = self
             .tree
@@ -173,7 +180,16 @@ impl List<'_> {
             .get(&i)
             .map(|goes| finding.freed.saturating_sub(*goes));
         let inside = node.inside.filter(|_| !node.is_open).map(inside);
+        let other = finding.may_be_copy_of.as_deref();
         let more = match (why, stays, inside.flatten()) {
+            (None, ..) if other.is_some() => {
+                let is = if node.was_seen { "is" } else { "looks" };
+                let other = other.map(|other| self.other(&finding.path, other, screen));
+                format!(
+                    " {is} the same as {}, which stays",
+                    other.unwrap_or_default()
+                )
+            }
             (Some(why), _, _) => format!(", {why}"),
             (_, Some(1..), _) => format!(", {} stays", size(stays.unwrap_or(0))),
             (_, None, Some(inside)) => format!(", → opens its {inside}"),
@@ -182,18 +198,45 @@ impl List<'_> {
         screen.about_row(&what, &screen.tidy(&finding.path), &more)
     }
 
-    /// Without keys: every item, each with its path.
+    /// The one that stays, in as few words as say which it is.
+    fn other(&self, path: &Path, other: &Path, screen: &Screen) -> String {
+        let (name, folder) = (other.file_name(), other.parent());
+        match folder {
+            Some(folder) if name == path.file_name() => {
+                format!("the one in {}", screen.tidy(folder))
+            }
+            _ if folder == path.parent() => name.unwrap_or_default().to_string_lossy().into_owned(),
+            _ => screen.tidy(other),
+        }
+    }
+
+    /// Without keys: every item, each with its path. There can be thousands of copies, so they only
+    /// have one line.
     pub fn lines(&self, screen: &Screen) -> Vec<Line> {
         let (columns, going) = (self.columns(screen), self.tree.going_inside());
         let all = self.tree.top().iter();
-        let all = all.flat_map(|i| [std::slice::from_ref(i), self.tree.of_app(*i)].concat());
+        let all = all.flat_map(|i| {
+            let members = match self.tree.node(*i).what {
+                What::Copies(_) => &[],
+                _ => self.tree.members(*i),
+            };
+            [std::slice::from_ref(i), members].concat()
+        });
         let rows = all.flat_map(|i| {
             let place = Place {
                 depth: self.tree.node(i).depth,
                 ..Place::default()
             };
             let row = self.row_at(place, i, false, &going, &columns);
-            screen.row_with_path(row, &screen.tidy(&self.tree.finding(i).path))
+            let path = match self.tree.node(i).what {
+                What::Copies(_) => {
+                    let members = self.tree.members(i);
+                    let first = screen.tidy(&self.tree.finding(members[0]).path);
+                    format!("{first} and {} more", members.len() - 1)
+                }
+                _ => screen.tidy(&self.tree.finding(i).path),
+            };
+            screen.row_with_path(row, &path)
         });
         let titles = columns.titles(self.title, "Last changed", self.sorted_by());
         [titles]

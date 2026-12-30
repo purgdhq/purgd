@@ -15,10 +15,11 @@ use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
 use crate::assess::Build;
+use crate::copies::Copies;
 use crate::downloads::Downloads;
 use crate::failure::{BAD_RULES, Failure};
 use crate::leftovers::versions::{self, Placed, Tool};
-use crate::platform::{Family, Home};
+use crate::platform::{Family, Home, is_hidden};
 pub use pattern::Pattern;
 pub(crate) use pattern::{Part, is_like};
 
@@ -123,6 +124,7 @@ pub(crate) struct BuiltIn {
     pub leftover: Leftovers,
     pub version: Vec<Tool>,
     pub downloads: Downloads,
+    pub copies: Copies,
     pub app: OfApps,
 }
 
@@ -249,12 +251,9 @@ impl Entry {
         }
     }
 
-    /// Where the other one of a copy in Downloads can be.
-    pub(crate) fn is_own_files(&self) -> bool {
-        let places = ["XDG_DOCUMENTS_DIR", "XDG_PICTURES_DIR", "XDG_VIDEOS_DIR"];
-        self.user_dir
-            .as_deref()
-            .is_some_and(|place| places.contains(&place))
+    /// How good a place this is to keep a file that is there twice, the best one first.
+    pub(crate) fn copy_rank(&self) -> Option<usize> {
+        BUILT_IN.copies.rank(self.user_dir.as_deref()?)
     }
 
     /// `App web cache` becomes `Slack web cache`, if only the path says which app it is.
@@ -550,6 +549,18 @@ impl Catalog {
         self.image_places.iter().cloned().chain(downloads)
     }
 
+    /// Where files can be copies of each other, with the rank of each.
+    pub(crate) fn copy_places(&self) -> impl Iterator<Item = (usize, PathBuf)> {
+        let places = self.known();
+        let places = places.filter_map(|(entry, path)| Some((entry.copy_rank()?, path)));
+        places.filter(|(_, path)| {
+            let inside = path.strip_prefix(&self.home).ok();
+            inside.is_some_and(|inside| {
+                !inside.as_os_str().is_empty() && !inside.iter().any(is_hidden)
+            })
+        })
+    }
+
     fn is_rule(&self, entry: &Entry) -> bool {
         self.rules.iter().any(|rule| std::ptr::eq(rule, entry))
     }
@@ -578,15 +589,19 @@ impl Catalog {
         };
         let outermost = path.ancestors().skip(1).filter(is_judged).last();
         let mut around: Vec<_> = outermost.map(PathBuf::from).into_iter().collect();
-        // Downloads are compared with each other, and with these.
+        // What is in these is compared with each other.
         let is_near = |place: &Path| place.starts_with(path) || path.starts_with(place);
-        let mut known = self.known();
-        if known.any(|(entry, place)| entry.is_downloads() && is_near(&place)) {
-            let places = self.known();
-            let places = places.filter(|(entry, _)| entry.is_downloads() || entry.is_own_files());
-            around.extend(places.map(|(_, place)| place));
+        let places: Vec<_> = self.copy_places().map(|(_, place)| place).collect();
+        if places.iter().any(|place| is_near(place)) {
+            around.extend(places);
         }
         around
+    }
+
+    /// Whether `find` can say something else about a file in this folder than about the folder.
+    pub(crate) fn names_files_in(&self, folder: &Path) -> bool {
+        let mut entries = self.rules.iter().chain(&self.built_in);
+        entries.any(|entry| entry.path.can_be_in(folder))
     }
 
     /// Much faster than `find`, which can then be left out for nearly everything on the disk.

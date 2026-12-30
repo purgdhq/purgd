@@ -2,13 +2,15 @@
 
 mod sensitive;
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind};
 use std::num::NonZeroU32;
 use std::ops::Bound;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,8 +18,8 @@ use std::sync::{Condvar, Mutex};
 use std::time::SystemTime;
 use std::{iter, mem, thread};
 
-use crate::catalog::BUILT_IN;
-use crate::platform::{FileId, Home, Mount, id_of, on_disk, other_places};
+use crate::catalog::{BUILT_IN, is_like};
+use crate::platform::{FileId, Home, Mount, id_of, is_hidden, on_disk, other_places};
 use sensitive::Sensitive;
 pub use sensitive::user_homes;
 
@@ -35,6 +37,8 @@ pub struct Walk<'a> {
     pub mounts: &'a [Mount],
     /// Sensitive folders inside them are only sized.
     pub homes: &'a [Home],
+    /// Files in these are noted, as they can be there twice.
+    pub noted: &'a [PathBuf],
     /// Programs by the file that they have open.
     pub open: &'a BTreeMap<FileId, BTreeSet<String>>,
     pub stop: &'a AtomicBool,
@@ -76,6 +80,43 @@ pub struct LargeFile {
     pub changed: i64,
 }
 
+/// Files that can be copies of each other. There can be a million, so little is kept.
+#[derive(Debug, Default)]
+pub(crate) struct Noted {
+    /// The largest first.
+    pub files: Vec<NotedFile>,
+    /// Each ends with a zero, which no name has in it.
+    names: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub(crate) struct NotedFile {
+    pub length: u64,
+    pub folder: u32,
+    /// Where its name starts.
+    name: u32,
+}
+
+impl Noted {
+    fn add(&mut self, folder: u32, length: u64, name: &OsStr) {
+        // Names of 4 GB are more than anybody has.
+        if let Ok(start) = u32::try_from(self.names.len()) {
+            self.names.extend(name.as_bytes());
+            self.names.push(0);
+            self.files.push(NotedFile {
+                length,
+                folder,
+                name: start,
+            });
+        }
+    }
+
+    pub fn name(&self, file: &NotedFile) -> &OsStr {
+        let name = self.names[file.name as usize..].split(|byte| *byte == 0);
+        OsStr::from_bytes(name.into_iter().next().unwrap_or_default())
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Project {
     pub folder: u32,
@@ -109,6 +150,9 @@ pub struct Scan {
     /// have millions, so little is kept.
     pub(crate) links: HashMap<u64, HashMap<u64, Link>>,
     pub(crate) names: Vec<Name>,
+    pub(crate) noted: Noted,
+    /// Folders with files of a program, where files are noted.
+    pub(crate) programs: HashSet<u32>,
 }
 
 struct Job {
@@ -120,6 +164,7 @@ struct Job {
     /// The folder that sizes are added to.
     folder: u32,
     sensitive: bool,
+    is_noted: bool,
     way: Way,
 }
 
@@ -176,6 +221,8 @@ struct Found {
     links: Vec<(FileId, Totals, u64)>,
     large_files: Vec<LargeFile>,
     open: Vec<FileId>,
+    noted: Vec<(u64, OsString)>,
+    has_program: bool,
     markers: Vec<&'static str>,
     subvolumes: Vec<PathBuf>,
     unreadable: bool,
@@ -324,6 +371,8 @@ impl Walk<'_> {
         };
         files.retain(|file| counts(file) && seen.insert(file.id));
         state.scan.large_files = files;
+        let noted = &mut state.scan.noted.files;
+        noted.sort_unstable_by_key(|file| Reverse(file.length));
         state.scan.add_up();
         state.scan.started = started;
         state.scan
@@ -343,7 +392,7 @@ pub(crate) fn last_change(meta: &Metadata) -> i64 {
 /// In seconds.
 pub(crate) const DAY: i64 = 24 * 60 * 60;
 
-pub(crate) fn now() -> i64 {
+pub fn now() -> i64 {
     clock() / 1_000_000_000
 }
 
@@ -382,7 +431,9 @@ impl<'a> Walker<'a> {
             match fs::symlink_metadata(root) {
                 Ok(meta) if meta.is_dir() => {
                     let sensitive = root.ancestors().any(is_sensitive);
-                    let job = Job::new(root.clone(), &meta, sensitive, way);
+                    let mut job = Job::new(root.clone(), &meta, sensitive, way);
+                    let mut noted = self.walk.noted.iter();
+                    job.is_noted = noted.any(|place| root.starts_with(place));
                     state.add_folder(job, None);
                 }
                 _ => state.scan.unreadable.push(root.clone()),
@@ -482,7 +533,10 @@ impl<'a> Walker<'a> {
                 found.subvolumes.push(path);
             } else {
                 let sensitive = job.sensitive || self.sensitive.matches(&path, id, job.id);
-                found.folders.push(Job::new(path, meta, sensitive, way));
+                let is_inside = job.is_noted && !is_hidden(name);
+                let is_noted = is_inside || self.walk.noted.contains(&path);
+                let new = Job::new(path, meta, sensitive, way);
+                found.folders.push(Job { is_noted, ..new });
             }
             return;
         }
@@ -494,10 +548,28 @@ impl<'a> Walker<'a> {
             let file = LargeFile::new(path, job.folder, id, totals);
             found.large_files.push(file);
         }
+        if job.is_noted && !job.sensitive && meta.is_file() {
+            found.note(name, meta);
+        }
         if meta.nlink() > 1 {
             found.links.push((id, totals, meta.nlink()));
         } else {
             found.totals.add(totals);
+        }
+    }
+}
+
+impl Found {
+    fn note(&mut self, name: &OsStr, meta: &Metadata) {
+        if !self.has_program {
+            let name = name.to_string_lossy().to_lowercase();
+            let mut programs = BUILT_IN.copies.programs.iter();
+            self.has_program = programs.any(|program| is_like(&name, program));
+        }
+        // One that can be started can be the app itself.
+        let is_program = meta.mode() & 0o111 != 0;
+        if meta.len() > 0 && meta.nlink() == 1 && !is_program && !is_hidden(name) {
+            self.noted.push((meta.len(), name.to_owned()));
         }
     }
 }
@@ -510,6 +582,7 @@ impl Job {
             totals: Totals::of(meta),
             folder: 0,
             sensitive,
+            is_noted: false,
             way,
         }
     }
@@ -544,6 +617,12 @@ impl State {
             return;
         }
         self.scan.large_files.extend(found.large_files);
+        for (length, name) in found.noted {
+            self.scan.noted.add(job.folder, length, &name);
+        }
+        if found.has_program {
+            self.scan.programs.insert(job.folder);
+        }
         self.scan.subvolumes.extend(found.subvolumes);
         if !found.markers.is_empty() {
             self.scan.projects.push(Project {
@@ -628,6 +707,7 @@ mod tests {
             mounts: &[],
             only: None,
             homes: &[],
+            noted: &[],
             open: &BTreeMap::new(),
             stop: &AtomicBool::new(false),
             progress: &|_| {},
@@ -657,6 +737,7 @@ mod tests {
             mounts: &[],
             only: None,
             homes: &[home],
+            noted: &[],
             open: &BTreeMap::new(),
             stop: &AtomicBool::new(false),
             progress: &|_| {},

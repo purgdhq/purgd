@@ -583,6 +583,7 @@ fn scan(folder: &Path, computer: Computer, open: &OpenFiles) -> (Scan, u64) {
         only: None,
         mounts: computer.mounts,
         homes: &[],
+        noted: &[],
         open: &open.in_use,
         stop: &AtomicBool::new(false),
         progress: &|_| {},

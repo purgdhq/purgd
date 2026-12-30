@@ -284,6 +284,7 @@ impl<'v> List<'v> {
         let parts = screen.during(&engine.stop, &picture, || match &list.tree.node(i).what {
             What::Item(item) => list.tree.found.parts(&list.tree.report.items[*item]),
             What::Part(part) => list.tree.found.parts_in(part),
+            What::Copies(_) => Ok(Vec::new()),
         });
         match parts {
             Ok(parts) => {
@@ -298,6 +299,7 @@ impl<'v> List<'v> {
         let (i, found) = (self.here(), self.tree.found);
         let details = match &self.tree.node(i).what {
             What::Part(part) => found.explain_part(part),
+            What::Copies(_) => Ok(Details::default()),
             What::Item(item) => {
                 let item = &self.tree.report.items[*item];
                 let details = comparing(engine, screen, item, |progress| {
@@ -384,6 +386,7 @@ impl<'v> List<'v> {
                     part,
                     was_seen: node.was_seen,
                 }),
+                What::Copies(_) => {}
             }
         }
         let confirmed = self.tree.confirmed(whole.iter().copied());

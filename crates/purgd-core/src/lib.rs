@@ -6,6 +6,7 @@ pub mod apps;
 pub mod assess;
 pub mod catalog;
 pub mod clean;
+mod copies;
 pub mod downloads;
 pub mod dpkg;
 pub mod engine;

@@ -22,7 +22,7 @@ impl List<'_> {
                 };
                 let parts = match details {
                     Ok(details) => {
-                        let group = self.tree.item(i).group;
+                        let group = self.tree.group(i);
                         card(&name, group, self.tree.finding(i), details, screen)
                     }
                     Err(why) => {

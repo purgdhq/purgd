@@ -122,6 +122,7 @@ impl List<'_> {
             match self.tree.node(*i).what {
                 What::Item(item) => whole.push((item, *bytes)),
                 What::Part(_) => parts += bytes,
+                What::Copies(_) => {}
             }
         }
         self.tree.found.bytes(&whole) + parts
@@ -148,6 +149,7 @@ impl List<'_> {
             match self.tree.node(i).what {
                 What::Item(item) => whole.push((item, self.tree.finding(i).freed)),
                 What::Part(_) => parts += self.tree.finding(i).freed,
+                What::Copies(_) => {}
             }
             rows.insert(self.tree.goes_as(i));
         }
@@ -376,7 +378,7 @@ impl List<'_> {
         }
         let mut nodes = going.nodes.iter().enumerate();
         // They are often large, and the user moved them for the space.
-        if nodes.any(|(number, i)| is_done(number) && self.tree.item(*i).group == Group::Unknown) {
+        if nodes.any(|(number, i)| is_done(number) && self.tree.group(*i) == Group::Unknown) {
             let title = plain("To free the space, empty the Trash with");
             screen.advise_with(next, &[title], "purgd trash");
         }

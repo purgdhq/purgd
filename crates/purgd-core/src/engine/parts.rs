@@ -165,7 +165,10 @@ impl Found<'_> {
             },
             |folder| folder.totals,
         );
-        let inside: u64 = known.inside.iter().map(|finding| finding.freed).sum();
+        // It goes with the copies in it, but not with what else has a row of its own.
+        let inside = known.inside.iter();
+        let inside = inside.filter(|finding| finding.source != Source::Copy);
+        let inside: u64 = inside.map(|finding| finding.freed).sum();
         // With another name somewhere else, its space isn't free again.
         let is_shared = meta.is_file() && meta.nlink() > 1;
         let less = if is_shared { totals.disk } else { shared } + inside;

@@ -15,7 +15,7 @@ pub(crate) use self::look::{check_unused, open_quietly, shares_all};
 use crate::apps::{Computer, Leaving};
 use crate::assess::{Assessment, Finding, Source};
 use crate::catalog::{Catalog, Clean, Entry, Verdict};
-use crate::downloads::copies;
+use crate::copies;
 use crate::failure::{Failure, Reason};
 use crate::leftovers::versions::{is_version, old_versions};
 use crate::platform::{FileId, OpenFiles};
@@ -82,6 +82,8 @@ impl Plan {
         };
         let mut item = plan_item(finding, step);
         if item.step == Step::Ready {
+            self.items
+                .retain(|copy| copy.copy_of.is_none() || !copy.path.starts_with(&item.path));
             for copy in self
                 .items
                 .iter_mut()
@@ -179,7 +181,9 @@ pub fn plan(
             Step::Ready => alone(finding, stays[i], &may_move),
             step => step,
         });
-        if let Some(outer) = finding.outer.filter(|_| step != Some(Step::Ready)) {
+        // A folder can go with all copies in it.
+        let has_to_go_first = finding.source != Source::Copy && step != Some(Step::Ready);
+        if let Some(outer) = finding.outer.filter(|_| has_to_go_first) {
             stays[outer] = Some(&finding.path);
         }
         items.extend(step.map(|step| (i, plan_item(finding, step))));
@@ -187,6 +191,7 @@ pub fn plan(
     let order = order(findings, selection);
     items.sort_by_key(|(i, _)| order[*i]);
     let mut items: Vec<_> = items.into_iter().map(|(_, item)| item).collect();
+    leave_out_inside(&mut items);
     let is_ready = |item: &&mut PlanItem| item.step == Step::Ready && !item.is_app();
     let paths = items
         .iter_mut()
@@ -203,6 +208,16 @@ pub fn plan(
         may_free_more: shared(&paths, &paths, checks.watch) > 0,
         pins: assessment.pins.clone(),
     }
+}
+
+/// A copy in a folder that goes isn't one to move on its own.
+fn leave_out_inside(items: &mut Vec<PlanItem>) {
+    let going = items.iter().filter(|item| item.step == Step::Ready);
+    let going: HashSet<_> = going.map(|item| item.path.clone()).collect();
+    items.retain(|item| {
+        let mut around = item.path.ancestors().skip(1);
+        item.copy_of.is_none() || !around.any(|folder| going.contains(folder))
+    });
 }
 
 /// Refuses what is ready if something else in the plan speaks against it: `inner` is inside it and
@@ -454,6 +469,8 @@ fn check(
             let error = "Something needs this version now.";
             return Err(Failure::new(error, "Scan again.").into());
         }
+        // It is in a folder of the user, which stays.
+        false if item.copy_of.is_some() && copies::place(path, catalog).is_some() => None,
         false => found.map(|found| found.entry),
     };
     let stays = entry.filter(|entry| entry.verdict().stays());

@@ -270,9 +270,9 @@ fn print_all(list: &List, found: &Found, report: &Report, screen: &mut Screen) {
     if let Some(note) = in_use_note(found, report, screen) {
         lines.extend([Vec::new(), note]);
     }
-    if !report.not_compared.is_empty() {
-        let downloads = count(report.not_compared.len(), "download");
-        let text = format!("   Couldn't check {downloads} for copies. To list them: --json");
+    if report.not_compared > 0 {
+        let files = count(report.not_compared, "file");
+        let text = format!("   Didn't compare {files}, so there can be more copies.");
         lines.extend([Vec::new(), vec![dim(text)]]);
     }
     if screen.options.verbose && report.unreadable > 0 {

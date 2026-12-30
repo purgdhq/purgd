@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use super::{Group, Item, Report};
 use crate::age::Age;
+use crate::assess::Finding;
 use crate::walker::now;
 
 /// Items are indexes in [`Report::items`].
@@ -27,6 +28,21 @@ pub enum Order {
     Oldest,
 }
 
+impl Order {
+    /// The lowest comes first.
+    pub fn place(self, group: Group, finding: &Finding, now: i64) -> impl Ord {
+        let safety = match group {
+            _ if self != Self::Safest => 0,
+            Group::App => 0,
+            Group::Safe => 1,
+            Group::Review => 2,
+            _ => 3,
+        };
+        let age = (self == Self::Oldest).then(|| Reverse(Age::of(finding.newest, now)));
+        (safety, age, finding.place())
+    }
+}
+
 impl Report<'_> {
     /// What a list shows: all that can go, and what takes much space. In a list of everything only
     /// if some of it can go, but who names a folder wants to know what is in it.
@@ -47,15 +63,7 @@ impl Report<'_> {
         let now = now();
         items.sort_by_key(|i| {
             let Item { group, finding, .. } = &self.items[*i];
-            let safety = match group {
-                _ if order != Order::Safest => 0,
-                Group::App => 0,
-                Group::Safe => 1,
-                Group::Review => 2,
-                _ => 3,
-            };
-            let age = (order == Order::Oldest).then(|| Reverse(Age::of(finding.newest, now)));
-            (safety, age, finding.place())
+            order.place(*group, finding, now)
         });
     }
 

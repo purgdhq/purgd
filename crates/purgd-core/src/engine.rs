@@ -11,7 +11,7 @@ mod scan;
 mod trash;
 mod update;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,11 +28,11 @@ pub use self::scan::Progress;
 pub use self::trash::Trashed;
 pub use self::update::Version;
 pub use crate::apps::{App, Data, Leaving, Tool};
-use crate::assess::Assessment;
+use crate::assess::{Assessment, Source};
 use crate::catalog::{Catalog, RulesError};
 use crate::clean::{self, Checks, Plan, Watch};
+use crate::copies;
 use crate::downloads::InUse;
-use crate::downloads::copies;
 pub use crate::failure::{Failure, Reason, quote};
 use crate::hidden::Hidden;
 use crate::platform::{Family, Home, Mount, MountKind, OpenFiles, Space, mount_holding, space};
@@ -79,7 +79,9 @@ pub struct Found<'a> {
     no_row: Option<NoRow>,
     open: OpenFiles,
     hidden: Hidden,
-    not_compared: BTreeSet<String>,
+    not_compared: usize,
+    /// Copies of whole folders were left out.
+    has_copied_folders: bool,
     downloads_in_use: BTreeMap<PathBuf, InUse>,
     /// Only for `purgd remove`.
     pub apps: Vec<Leaver>,
@@ -217,8 +219,9 @@ impl Found<'_> {
                 continue;
             }
             let findings = self.assessment.findings.iter();
-            let mut inside =
-                findings.filter(|finding| finding.path.starts_with(&part.finding.path));
+            let mut inside = findings.filter(|finding| {
+                finding.source != Source::Copy && finding.path.starts_with(&part.finding.path)
+            });
             let inner = inside.find(|finding| !going.contains(&*finding.path));
             let inner = inner.map(|finding| finding.path.clone());
             let is_confirmed = *was_seen || !part.needs_look;

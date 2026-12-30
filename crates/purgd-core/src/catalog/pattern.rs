@@ -149,6 +149,13 @@ impl Pattern {
         Some(path.parts.len() - covered(&self.parts, &path.parts)?)
     }
 
+    /// Whether something right in this folder can match, although the folder doesn't.
+    pub(crate) fn can_be_in(&self, folder: &Path) -> bool {
+        let mut inside = Self::exactly(folder);
+        inside.parts.push(Part::One);
+        overlap(&self.parts, &inside.parts)
+    }
+
     /// If this has a `**`, a name in it doesn't count as the `*` of `other`: `~/**/build`
     /// would always be a problem, as an app can have any name.
     pub(super) fn can_hold(&self, other: &Self) -> bool {

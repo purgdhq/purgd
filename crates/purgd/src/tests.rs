@@ -674,9 +674,8 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
 
     demo.plain("clean --yes");
     demo.refuses("clean --yes film.mp4", &["Needs a look first"]);
-    // A tick opens it, as nobody has seen it.
     let words = "clean film.mp4";
-    demo.show(words, Some(100), &[SPACE, Key::Escape, LEAVE])
+    demo.show(words, Some(100), &[YES, Key::Escape, LEAVE])
         .has(&["Possible copy", "Exact copy", "Space ticks it"]);
 
     // Between the parts that a scan reads.
@@ -706,9 +705,54 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     fs::write(demo.path("Downloads/film.mp4"), &text).unwrap();
     let locked = Permissions::from_mode(0o000);
     fs::set_permissions(demo.path("Videos/holiday.mp4"), locked).unwrap();
-    demo.plain("scan").has(&["1 download "]);
+    demo.plain("scan").has(&["Didn't compare 1 file,"]);
     let (json, _) = demo.json("scan");
-    assert_eq!(json["not_compared"].as_array().unwrap().len(), 1);
+    assert_eq!(json["not_compared"], 1);
+}
+
+/// Safety rule 3.
+#[test]
+fn copies_are_one_row_and_get_their_ticks_inside() {
+    let demo = Demo::new();
+    for (name, bytes) in [
+        ("holiday.mp4", 3_000_000),
+        ("thesis.zip", 2_000_000),
+        ("note", 5),
+    ] {
+        demo.add(&format!("Videos/{name}"), bytes);
+        demo.add(&format!("Desktop/{name}"), bytes);
+    }
+    let scan = demo.plain("scan");
+    scan.has(&[
+        "Possible copies, 3 files",
+        "~/Desktop/holiday.mp4 and 2 more\n",
+    ]);
+    assert!(!scan.text.contains("thesis.zip"));
+    demo.plain("clean --yes");
+    for name in ["holiday.mp4", "thesis.zip", "note"] {
+        demo.refuses(
+            &format!("clean --yes ~/Desktop/{name}"),
+            &["Needs a look first"],
+        );
+        assert!(demo.path(&format!("Desktop/{name}")).exists());
+    }
+    // Only these, so the row is open. It has no tick: Space closes nothing and ticks nothing.
+    let words = "clean ~/Desktop/holiday.mp4 ~/Desktop/thesis.zip ~/Desktop/note";
+    let shown = demo.show(words, Some(100), &[SPACE, YES, Key::Escape, LEAVE]);
+    shown.has(&[
+        "Each looks the same as another file, which stays",
+        "Of each, the other one stays",
+    ]);
+    assert!(!shown.text.contains("[✓]") && !shown.text.contains("c cleans"));
+    let keys = [Key::Down, SPACE, CLEAN, YES];
+    demo.show(words, Some(100), &keys).has(&[
+        "holiday.mp4 looks the same as the one in ~/Videos, which stays",
+        "[-]",
+        "Moved 3 MB, 1 item to the Trash",
+    ]);
+    let is_there = |path: &str| demo.path(path).exists();
+    assert!(!is_there("Desktop/holiday.mp4") && is_there("Videos/holiday.mp4"));
+    assert!(is_there("Desktop/thesis.zip") && is_there("Desktop/note"));
 }
 
 #[test]

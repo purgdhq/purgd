@@ -260,6 +260,7 @@ impl<'a> Trash<'a> {
             mounts: self.mounts,
             only: None,
             homes: &[],
+            noted: &[],
             open: &BTreeMap::new(),
             stop: &AtomicBool::new(false),
             progress: &|_| {},

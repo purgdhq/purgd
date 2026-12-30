@@ -247,7 +247,7 @@ fn a_rule_of_the_user_counts_first() {
     ] {
         let fixture = Fixture::new();
         write(&fixture, "Downloads/a.deb", DEB);
-        write(&fixture, "Downloads/b.deb", DEB);
+        write(&fixture, "Downloads/b.deb", &[DEB, b"b"].concat());
         write_rules(&fixture, &rules);
         assert_eq!(offered(&engine(&fixture)), expected, "{rules}");
     }
@@ -438,7 +438,8 @@ fn it_moves_only_after_a_look_and_comes_back() {
 fn each_item_from_the_trash_is_reported_before_the_next() {
     let fixture = Fixture::new();
     for name in ["a", "b", "c"] {
-        write(&fixture, &format!("Downloads/{name}.deb"), DEB);
+        let text = [DEB, name.as_bytes()].concat();
+        write(&fixture, &format!("Downloads/{name}.deb"), &text);
     }
     let engine = engine(&fixture);
     let found = engine.scan(&|_| {}).unwrap();

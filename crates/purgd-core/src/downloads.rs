@@ -1,7 +1,6 @@
-//! Old installers and possible copies, right in the Downloads folder. These are the user's own
+//! Old installers, right in the Downloads folder. These are the user's own
 //! files, so what isn't certain is left out, and nothing is offered without a look.
 
-pub(crate) mod copies;
 mod packages;
 
 use std::borrow::Cow;
@@ -24,7 +23,6 @@ use crate::dpkg::Status;
 use crate::leftovers::Places;
 use crate::platform::{FileId, OpenFiles, id_of, on_disk};
 use crate::walker::{DAY, Scan};
-use copies::Copies;
 
 /// Next to a download that isn't complete yet.
 const UNFINISHED: [&str; 3] = [".part", ".crdownload", ".aria2"];
@@ -37,9 +35,6 @@ pub(crate) struct Downloads {
     /// Names of such folders, if the program leaves nothing in them.
     synced_names: Vec<String>,
     installer: Vec<Installer>,
-    /// What it is once every byte was compared.
-    pub exact_copy: String,
-    copy: Entry,
 }
 
 #[derive(Deserialize)]
@@ -91,51 +86,35 @@ pub(crate) struct Search<'a> {
     pub stop: &'a AtomicBool,
 }
 
-/// Downloads that may be an old installer or a copy, but purgd couldn't tell.
-#[derive(Default)]
-pub(crate) struct LeftOut {
-    pub not_compared: BTreeSet<PathBuf>,
-    pub in_use: BTreeMap<PathBuf, InUse>,
-}
-
 pub(crate) enum InUse {
     Programs(BTreeSet<String>),
     /// As a disk, such as a system image.
     Mounted,
 }
 
-/// Adds old installers and possible copies to the findings, and takes their size off the Downloads
-/// folder.
-pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
+/// Adds old installers to the findings, and takes their size off the Downloads folder. Returns what
+/// it didn't look at.
+pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> BTreeMap<PathBuf, InUse> {
     let is_downloads = |found: &Finding| {
         // Never true for a rule of the user.
         found.entry.is_downloads() && found.path.starts_with(&search.places.home.path)
     };
     let Some(outer) = findings.iter().position(is_downloads) else {
-        return LeftOut::default();
+        return BTreeMap::new();
     };
-    let Some((downloads, in_use)) = downloads_in(&findings[outer], search) else {
-        return LeftOut::default();
+    let Some((mut downloads, in_use)) = downloads_in(&findings[outer], search) else {
+        return BTreeMap::new();
     };
+    let copies = findings.iter().filter(|found| found.source == Source::Copy);
+    let copies: BTreeSet<_> = copies.map(|copy| &copy.path).collect();
+    downloads.retain(|download| !copies.contains(&download.path));
     let menus = LazyCell::new(|| menu_entries(search.places));
     let may_be_used = |download: &Download| {
         let can_start = download.meta.mode() & 0o111 != 0;
         let menus = || menus.as_ref();
         can_start || menus().is_none_or(|menus| is_named(&download.name, menus))
     };
-    let Copies {
-        found: mut copies,
-        not_compared,
-    } = copies::find(search, &downloads, &findings[outer], findings);
-    let (copied, others): (Vec<_>, Vec<_>) = downloads
-        .iter()
-        .partition(|download| copies.contains_key(&download.path) && !may_be_used(download));
-    let copied = copied.into_iter().map(|download| Finding {
-        may_be_copy_of: copies.remove(&download.path),
-        ..download.finding(Cow::Borrowed(&BUILT_IN.downloads.copy))
-    });
-    let mut found: Vec<_> = copied.collect();
-    found.extend(old_installers(search, others, &may_be_used));
+    let mut found = old_installers(search, &downloads, &may_be_used);
     found.sort_by(|one, other| one.path.cmp(&other.path));
     for found in found {
         let mut rows = findings.iter_mut();
@@ -152,19 +131,16 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>) -> LeftOut {
             ..found
         });
     }
-    LeftOut {
-        not_compared,
-        in_use,
-    }
+    in_use
 }
 
 /// Installers that nothing needs any more, because of their age or what is installed.
 fn old_installers(
     search: &Search,
-    downloads: Vec<&Download>,
+    downloads: &[Download],
     may_be_used: &dyn Fn(&Download) -> bool,
 ) -> Vec<Finding<'static>> {
-    let downloads = downloads.into_iter();
+    let downloads = downloads.iter();
     let installers = downloads.filter_map(|download| Some((download, installer(download)?)));
     let installers: Vec<_> = installers.collect();
     let mut done = packages::no_longer_needed(search, &installers);
@@ -213,7 +189,7 @@ fn downloads_in(
         }
         if let Some(programs) = search.open.in_use.get(&id_of(&meta)) {
             in_use.insert(path, InUse::Programs(programs.clone()));
-        } else if mounted.iter().any(|image| image.is(&name, &meta)) {
+        } else if is_mounted(&mounted, &name, id_of(&meta)) {
             in_use.insert(path, InUse::Mounted);
         } else {
             downloads.push(Download { path, name, meta });
@@ -222,7 +198,7 @@ fn downloads_in(
     Some((downloads, in_use))
 }
 
-fn is_unfinished(path: &Path) -> bool {
+pub(crate) fn is_unfinished(path: &Path) -> bool {
     UNFINISHED.iter().any(|end| {
         let mut other = path.as_os_str().to_owned();
         other.push(end);
@@ -259,41 +235,43 @@ fn installer(download: &Download) -> Option<&'static Installer> {
 
 /// Moving a file out of such a folder removes it on the other computers too.
 fn is_synced(folder: &Path, home: &Path) -> bool {
+    let mut around = folder.ancestors().take_while(|path| path.starts_with(home));
+    around.any(|path| has_synced(path, home))
+}
+
+/// Whether a program that syncs left something right in this folder, or gave it its name.
+pub(crate) fn has_synced(folder: &Path, home: &Path) -> bool {
     let Downloads {
         synced_with,
         synced_names,
         ..
     } = &BUILT_IN.downloads;
-    let around = folder.ancestors().take_while(|path| path.starts_with(home));
-    around.into_iter().any(|path| {
-        let has_name = path.file_name().is_some_and(|name| {
-            path != home && synced_names.iter().any(|synced| name == &**synced)
-        });
-        let marks = |name: &OsString| {
-            let name = name.to_string_lossy();
-            synced_with.iter().any(|mark| match mark.contains('*') {
-                true => is_like(&name, mark),
-                false => name == *mark,
-            })
-        };
-        has_name || names_in(path).map_or(true, |names| names.iter().any(marks))
-    })
+    let has_name = folder
+        .file_name()
+        .is_some_and(|name| folder != home && synced_names.iter().any(|synced| name == &**synced));
+    let marks = |name: &OsString| {
+        let name = name.to_string_lossy();
+        synced_with.iter().any(|mark| match mark.contains('*') {
+            true => is_like(&name, mark),
+            false => name == *mark,
+        })
+    };
+    has_name || names_in(folder).map_or(true, |names| names.iter().any(marks))
 }
 
 /// A file that is mounted as a disk, which no program has open.
-struct Image {
+pub(crate) struct Image {
     name: OsString,
     /// `None` if it can't be reached by its path, such as from a container. Then the name counts.
     id: Option<FileId>,
 }
 
-impl Image {
-    fn is(&self, name: &OsStr, meta: &Metadata) -> bool {
-        self.id.map_or(self.name == name, |id| id == id_of(meta))
-    }
+pub(crate) fn is_mounted(images: &[Image], name: &OsStr, id: FileId) -> bool {
+    let mut images = images.iter();
+    images.any(|image| image.id.map_or(image.name == name, |other| other == id))
 }
 
-fn mounted_images(root: &Path) -> Vec<Image> {
+pub(crate) fn mounted_images(root: &Path) -> Vec<Image> {
     let disks = fs::read_dir(root.join("sys/block")).into_iter().flatten();
     let images = disks.flatten().filter_map(|disk| {
         let text = fs::read(disk.path().join("loop/backing_file")).ok()?;
@@ -306,8 +284,9 @@ fn mounted_images(root: &Path) -> Vec<Image> {
     images.collect()
 }
 
-/// What starts from a menu or when the user signs in. `None` if some of it can't be read.
-fn menu_entries(places: &Places) -> Option<Vec<String>> {
+/// The files that menus name, and what starts when the user signs in, without the ways to write
+/// them. `None` if some of it can't be read.
+pub(crate) fn menu_entries(places: &Places) -> Option<String> {
     let folders = [
         places.home.data().join("applications"),
         places.home.config().join("autostart"),
@@ -315,7 +294,7 @@ fn menu_entries(places: &Places) -> Option<Vec<String>> {
         places.root.join("usr/local/share/applications"),
         places.root.join("etc/xdg/autostart"),
     ];
-    let mut texts = Vec::new();
+    let mut files = String::new();
     for folder in folders {
         let names = match names_in(&folder) {
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
@@ -325,18 +304,21 @@ fn menu_entries(places: &Places) -> Option<Vec<String>> {
             let is_entry = path.extension().is_some_and(|end| end == "desktop");
             // Many are links, also to what is gone. A pipe must not block.
             if is_entry && fs::metadata(&path).is_ok_and(|meta| meta.is_file()) {
-                texts.push(String::from_utf8_lossy(&fs::read(&path).ok()?).into_owned());
+                let text = fs::read(&path).ok()?;
+                let text = String::from_utf8_lossy(&text);
+                let keys = ["Exec", "TryExec", "Icon", "Path", "URL"];
+                let names = |line: &&str| keys.iter().any(|key| line.trim_start().starts_with(key));
+                for line in text.lines().filter(names) {
+                    let line = line.replace("\\s", " ").replace("%%", "%");
+                    files += &line.replace('\\', "");
+                    files.push('\n');
+                }
             }
         }
     }
-    Some(texts)
+    Some(files)
 }
 
-/// Whichever way the entry writes the name.
-fn is_named(name: &OsStr, menus: &[String]) -> bool {
-    let name = name.to_string_lossy().replace('\\', "");
-    menus.iter().any(|text| {
-        let text = text.replace("\\s", " ").replace("%%", "%");
-        text.replace('\\', "").contains(&name)
-    })
+pub(crate) fn is_named(name: &OsStr, menus: &str) -> bool {
+    menus.contains(&name.to_string_lossy().replace('\\', ""))
 }

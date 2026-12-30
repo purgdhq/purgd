@@ -3,7 +3,7 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-const FOLDERS: [(&str, &str); 8] = [
+const FOLDERS: [(&str, &str); 14] = [
     ("XDG_CONFIG_HOME", ".config"),
     ("XDG_DATA_HOME", ".local/share"),
     ("XDG_CACHE_HOME", ".cache"),
@@ -13,6 +13,12 @@ const FOLDERS: [(&str, &str); 8] = [
     // Its older name.
     ("HUGGINGFACE_HUB_CACHE", ".cache/huggingface/hub"),
     ("OLLAMA_MODELS", ".ollama/models"),
+    ("NVM_DIR", ".nvm"),
+    ("PYENV_ROOT", ".pyenv"),
+    ("RBENV_ROOT", ".rbenv"),
+    ("SDKMAN_DIR", ".sdkman"),
+    ("MISE_DATA_DIR", ".local/share/mise"),
+    ("ASDF_DATA_DIR", ".asdf"),
 ];
 
 /// What the catalog calls it, and what is between several folders. A variable can't have a zero.

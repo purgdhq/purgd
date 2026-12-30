@@ -10,11 +10,17 @@ use purgd_fixtures::Fixture;
 
 const FAMILIES: [Family; 4] = [Family::Apt, Family::Dnf, Family::Pacman, Family::Unknown];
 
-const VARIABLES: [&str; 9] = [
+const VARIABLES: [&str; 15] = [
     "HF_HOME",
     "HF_HUB_CACHE",
     "HUGGINGFACE_HUB_CACHE",
     "OLLAMA_MODELS",
+    "NVM_DIR",
+    "PYENV_ROOT",
+    "RBENV_ROOT",
+    "SDKMAN_DIR",
+    "MISE_DATA_DIR",
+    "ASDF_DATA_DIR",
     "TORCH_HOME",
     "MAMBA_ROOT_PREFIX",
     "CONDA_PKGS_DIRS",
@@ -407,6 +413,13 @@ fn moved_folders_are_known_as_well() {
         "XDG_CACHE_HOME /data/cache ~/.cache /pip",
         "HF_HOME /data/ai ~/.cache/huggingface /hub",
         "OLLAMA_MODELS /data/ai ~/.ollama/models /blobs",
+        "NVM_DIR /data/nvm ~/.nvm /versions",
+        "NVM_DIR /data/nvm ~/.nvm /.cache",
+        "PYENV_ROOT /data/pyenv ~/.pyenv /versions",
+        "RBENV_ROOT /data/rbenv ~/.rbenv /versions",
+        "SDKMAN_DIR /data/sdkman ~/.sdkman /candidates",
+        "MISE_DATA_DIR /data/mise ~/.local/share/mise /installs",
+        "ASDF_DATA_DIR /data/asdf ~/.asdf /installs",
         "HF_HUB_CACHE /data/hub ~/.cache/huggingface/hub /models--a--b",
         "HF_HUB_CACHE /data/hub ~/.cache/huggingface/hub /datasets--a",
         "HUGGINGFACE_HUB_CACHE /data/hub ~/.cache/huggingface/hub /spaces--a",
@@ -438,7 +451,11 @@ fn what_the_user_chose_or_made_needs_a_look() {
         ~/.local/share/mamba/envs ~/micromamba/envs ~/.cache/pypoetry \
         ~/.local/share/containers/storage ~/.m2/repository ~/.cache/spotify ~/Downloads \
         ~/.claude/projects ~/.codex/sessions ~/.config/Code/User/workspaceStorage \
-        ~/.vscode/extensions ~/.local/share/zed/extensions";
+        ~/.vscode/extensions ~/.vscode-oss/extensions ~/.local/share/zed/extensions \
+        ~/.android/avd ~/Android/Sdk ~/.vagrant.d/boxes ~/.cache/winetricks \
+        ~/.cache/whisper ~/.cache/llama.cpp ~/.cache/ms-playwright ~/.cache/puppeteer \
+        ~/.cache/Cypress ~/.yarn/berry/cache ~/.pub-cache/hosted ~/Games/Heroic/Prefixes \
+        ~/.local/share/gnome-boxes/images";
     for path in paths.split_whitespace() {
         for path in [path, &format!("{path}/a")] {
             assert_eq!(verdict(&catalog, path), Verdict::Review, "{path}");
@@ -456,6 +473,11 @@ fn what_is_next_to_a_known_place_is_never_offered() {
         "~/.local/share/nomic.ai/GPT4All/gpt4all-1.chat",
         "~/.local/share/nomic.ai/GPT4All/localdocs_v3.db",
         "~/micromamba/bin",
+        "~/.cache/deno/location_data",
+        "~/.gem/credentials",
+        "~/.local/share/gem/credentials",
+        "~/SteamLibrary/steamapps/compatdata",
+        "~/.local/share/Steam/steamapps/compatdata",
         "~/.var/app/io.gpt4all.gpt4all/data/nomic.ai/GPT4All/localdocs_v3.db",
         "/var/log/syslog",
         "/var/log/btmp",

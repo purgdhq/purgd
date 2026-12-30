@@ -2,6 +2,12 @@
 
 What changed in each version of purgd, the newest first.
 
+## [Unreleased]
+
+### Added
+
+- **70 more known places,** such as Playwright browsers, Steam's graphics cache, ccache, Deno, Bazel, Android Studio and more browsers.
+
 ## [0.2.5] - 2026-12-30
 
 One list to look, choose and clean.

@@ -464,7 +464,8 @@ fn what_the_user_chose_or_made_needs_a_look() {
         ~/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata/temp_data \
         ~/.cargo/git ~/go/pkg/mod \
         ~/.gradle/caches ~/.cache/coursier/v1 ~/.cache/deno/remote ~/.cache/composer \
-        ~/.composer/cache ~/.cache/node/corepack ~/.config/Slack/Cache ~/.config/Slack/CachedData";
+        ~/.composer/cache ~/.cache/node/corepack ~/.config/Slack/Cache ~/.config/Slack/CachedData \
+        ~/.local/share/Steam/steamapps/shadercache";
     for path in paths.split_whitespace() {
         for path in [path, &format!("{path}/a")] {
             assert_eq!(verdict(&catalog, path), Verdict::Review, "{path}");

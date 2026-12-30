@@ -477,7 +477,7 @@ name = "uv cache"
 path = "~/.cache/uv"
 verdict = "safe-if"
 what = "Packages uv downloaded, kept to install faster next time"
-if-removed = "uv downloads them again when it needs them"
+if-removed = "uv downloads them again when needed, with internet"
 comes-back = true
 condition = "Only when uv isn't running"
 
@@ -486,7 +486,7 @@ name = "pip cache"
 path = "~/.cache/pip"
 verdict = "safe"
 what = "Python packages that pip downloaded"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, with internet"
 comes-back = true
 
 [[entry]]
@@ -510,7 +510,7 @@ name = "npx cache"
 path = "~/.npm/_npx"
 verdict = "safe"
 what = "Tools that you ran with npx"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, with internet"
 comes-back = true
 
 [[entry]]
@@ -518,7 +518,7 @@ name = "Bun cache"
 path = "~/.bun/install/cache"
 verdict = "safe"
 what = "Packages that Bun downloaded"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, with internet"
 comes-back = true
 
 [[entry]]
@@ -535,7 +535,7 @@ name = "Yarn cache"
 path = "~/.cache/yarn"
 verdict = "safe"
 what = "Packages that Yarn downloaded"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, with internet"
 comes-back = true
 
 [[entry]]
@@ -660,7 +660,7 @@ name = "Miniconda packages"
 path = "~/miniconda3/pkgs"
 verdict = "safe-if"
 what = "Packages that conda downloaded"
-if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+if-removed = "Downloaded again when needed, with internet. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
 condition = "Only when conda isn't running"
 
@@ -669,7 +669,7 @@ name = "Anaconda packages"
 path = "~/anaconda3/pkgs"
 verdict = "safe-if"
 what = "Packages that conda downloaded"
-if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+if-removed = "Downloaded again when needed, with internet. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
 condition = "Only when conda isn't running"
 
@@ -678,7 +678,7 @@ name = "Miniforge packages"
 path = "~/miniforge3/pkgs"
 verdict = "safe-if"
 what = "Packages that conda downloaded"
-if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+if-removed = "Downloaded again when needed, with internet. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
 condition = "Only when conda isn't running"
 
@@ -687,7 +687,7 @@ name = "Mambaforge packages"
 path = "~/mambaforge/pkgs"
 verdict = "safe-if"
 what = "Packages that conda downloaded"
-if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+if-removed = "Downloaded again when needed, with internet. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
 condition = "Only when conda isn't running"
 
@@ -696,7 +696,7 @@ name = "conda packages"
 path = "~/.conda/pkgs"
 verdict = "safe-if"
 what = "Packages that conda downloaded"
-if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+if-removed = "Downloaded again when needed, with internet. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
 condition = "Only when conda isn't running"
 
@@ -705,7 +705,7 @@ name = "mamba packages"
 path = "~/.local/share/mamba/pkgs"
 verdict = "safe-if"
 what = "Packages that mamba downloaded"
-if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+if-removed = "Downloaded again when needed, with internet. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
 condition = "Only when mamba isn't running"
 
@@ -714,7 +714,7 @@ name = "micromamba packages"
 path = "~/micromamba/pkgs"
 verdict = "safe-if"
 what = "Packages that mamba downloaded"
-if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+if-removed = "Downloaded again when needed, with internet. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
 condition = "Only when mamba isn't running"
 
@@ -723,7 +723,7 @@ name = "conda packages of the system"
 path = "/opt/miniconda3/pkgs"
 verdict = "safe-if"
 what = "Packages that conda downloaded"
-if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+if-removed = "Downloaded again when needed, with internet. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
 condition = "Only when conda isn't running"
 clean = "tool"
@@ -734,7 +734,7 @@ name = "conda packages of the system"
 path = "/opt/anaconda3/pkgs"
 verdict = "safe-if"
 what = "Packages that conda downloaded"
-if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+if-removed = "Downloaded again when needed, with internet. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
 condition = "Only when conda isn't running"
 clean = "tool"
@@ -745,7 +745,7 @@ name = "conda packages of the system"
 path = "/opt/anaconda/pkgs"
 verdict = "safe-if"
 what = "Packages that conda downloaded"
-if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+if-removed = "Downloaded again when needed, with internet. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
 condition = "Only when conda isn't running"
 clean = "tool"
@@ -756,7 +756,7 @@ name = "conda packages of the system"
 path = "/opt/conda/pkgs"
 verdict = "safe-if"
 what = "Packages that conda downloaded"
-if-removed = "Downloaded again when needed. Environments share files with this folder, so you may get back less space than shown"
+if-removed = "Downloaded again when needed, with internet. Environments share files with this folder, so you may get back less space than shown"
 comes-back = true
 condition = "Only when conda isn't running"
 clean = "tool"
@@ -767,7 +767,7 @@ name = "pnpm cache"
 path = "~/.cache/pnpm"
 verdict = "safe"
 what = "What pnpm knows about packages, and tools that you ran with pnpm dlx"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, with internet"
 comes-back = true
 
 [[entry]]
@@ -809,7 +809,7 @@ name = "Deno packages"
 path = "~/.cache/deno/npm"
 verdict = "safe"
 what = "npm packages that Deno downloaded"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, with internet"
 comes-back = true
 
 [[entry]]
@@ -894,7 +894,7 @@ name = "Bundler cache"
 path = "~/.bundle/cache"
 verdict = "safe"
 what = "What Bundler knows about Ruby packages"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, with internet"
 comes-back = true
 
 [[entry]]
@@ -911,7 +911,7 @@ name = "NuGet cache"
 path = "~/.local/share/NuGet/v3-cache"
 verdict = "safe"
 what = "What NuGet downloaded"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, with internet"
 comes-back = true
 
 [[entry]]
@@ -1012,7 +1012,7 @@ name = "Homebrew downloads"
 path = "~/.cache/Homebrew"
 verdict = "safe"
 what = "Packages that Homebrew downloaded"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, with internet"
 comes-back = true
 
 [[entry]]
@@ -1890,12 +1890,12 @@ comes-back = true
 [[entry]]
 name = "Steam graphics cache"
 path = "~/**/steamapps/shadercache"
-verdict = "safe-if"
+verdict = "review"
 what = "Graphics code that was prepared for your games"
 if-removed = "Downloaded or made again. Until then games may stutter"
 comes-back = true
 in-parts = true
-condition = "Only when Steam isn't running"
+condition = "Only you know whether you want to wait until Steam has made it again"
 
 [[entry]]
 name = "Lutris cache"

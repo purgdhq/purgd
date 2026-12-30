@@ -11,7 +11,7 @@ Weakening one needs the maintainer's yes first.
 3. **Only Safe items start ticked, and the apps named in `purgd remove`. `--yes` takes only those.**
    - Keep and Protected are never cleaned.
    - Review never starts ticked. The user ticks it in the list, also all of it under one row at once. Of duplicates, one always stays.
-   - Unknown needs its own card open, its own tick and the yes.
+   - Unknown needs its own card open, its own tick and the yes. Single files in Downloads need no card, as the name says what they are.
    - Never whole: the home folder, main folders such as Documents and Downloads, the folders that apps keep data in, hidden folders in the home, and anything with something Protected inside.
    - Nothing that apps keep in hidden folders can be ticked, except an older version of a tool that no default, project or environment names, and in `purgd remove` what belongs to that app. Its settings and data never start ticked.
 4. **Check again right before each item moves:** same as in the scan, inside the allowed root, no symlink in the path, same filesystem, not protected, not open in a program. If a check fails, the item stays and purgd says why. Programs that can't be checked are named in `purgd explain`.

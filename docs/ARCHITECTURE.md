@@ -28,6 +28,7 @@ In the order that data flows. The details are in each module.
 | `assess` | Gives each place a verdict and one exact size. |
 | `unknown` | Finds the large folders and files that no entry is about, by size and never by name. |
 | `leftovers` | Finds old Snap versions, unused Flatpak runtimes and old kernels, and names the command that removes them. |
+| `apps` | Finds installed apps and the folders that are theirs, and has their package tool remove them. |
 | `dpkg` | Reads which packages are installed, and compares versions. |
 | `downloads` | Finds old installers and copies. These always need a look. |
 | `clean` | Makes the plan, then checks each item again as it moves. `clean/fiemap.rs` has the only `unsafe`. |

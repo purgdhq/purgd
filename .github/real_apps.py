@@ -138,8 +138,7 @@ def test_packages(install, list_all, settings_of_tool, hold):
     check("nothing went", installed() == before)
     code, _, _ = purgd("remove galculator --yes")
     check("only the app went", code == 0 and installed() == before - {"galculator"})
-    remove = ("c removes 1 item", "c"), (r"Remove Zathura[\s\S]*Cancel", "\x1b[D\r")
-    code, _, left = purgd("remove zathura", *remove)
+    code, _, left = purgd("remove zathura", (r"zathura-cb[\s\S]*keep its data\?[\s\S]*Cancel", "\r"))
     gone = {"galculator", "zathura", "zathura-cb"}
     check("exactly what was shown went", code == 0 and not left and installed() == before - gone)
     check("its settings stayed", settings.is_dir())
@@ -184,8 +183,7 @@ for answer in ["wrong-password\n", "\x03"]:
 
 code, text, left = purgd(
     "remove vifm",
-    ("c removes 1 item", "c"),
-    (r"Remove Vifm, .*\?", "\x1b[D\r"),
+    (r"keep its data\?[\s\S]*Cancel", "\r"),
     (PASSWORD_ASKED, PASSWORD + "\n"),
 )
 check("the right password removes it", not left and code == 0 and not is_installed("vifm"))
@@ -212,8 +210,7 @@ for keeps_copies in [True, False]:
     check("--yes never takes data along", code != 0 and mine.exists() and "Snapdemo stays" in text)
     code, text, left = purgd(
         "remove snapdemo",
-        ("c removes 1 item", "c"),
-        (r"Its data goes too,[\s\S]*can't be restored[\s\S]*Cancel", "\x1b[D\r"),
+        (r"Its data goes too,[\s\S]*can't be restored[\s\S]*Cancel", "\r"),
         (PASSWORD_ASKED, PASSWORD + "\n"),
     )
     is_gone = not list(Path("/var/lib/snapd/snaps").glob("purgd-demo_*"))

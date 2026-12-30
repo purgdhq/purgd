@@ -69,8 +69,8 @@ def check(what, is_true):
         sys.exit(1)
 
 
-def has_htop():
-    words = ["dpkg-query", "-W", "-f=${db:Status-Status}", "htop"]
+def is_installed(package):
+    words = ["dpkg-query", "-W", "-f=${db:Status-Status}", package]
     return subprocess.run(words, capture_output=True, text=True).stdout == "installed"
 
 
@@ -98,22 +98,28 @@ def add_flatpak(name, option, user=None):
 shutil.copy(sys.argv[1], "/usr/local/bin/purgd")
 run("useradd", "--create-home", "--groups", "sudo", USER)
 subprocess.run(["chpasswd"], input=f"{USER}:{PASSWORD}", text=True, check=True)
-settings = HOME / ".config/htop"
+settings = HOME / ".config/vifm"
 run("mkdir", "-p", str(settings), user=USER)
 
+# Ubuntu's server image has a package without files of its own that needs htop.
+if is_installed("ubuntu-server"):
+    code, text, _ = purgd("remove htop --yes")
+    check("what the system needs stays", code != 0 and is_installed("htop"))
+    check("it says why", "ubuntu-server would go too" in text)
+
 for answer in ["wrong-password\n", "\x03"]:
-    code, text, left = purgd("remove htop --yes", (PASSWORD_ASKED, answer))
-    check(f"{answer!r} removes nothing", not left and code != 0 and has_htop())
-    check("it says that the app stayed", "Htop stayed." in text)
+    code, text, left = purgd("remove vifm --yes", (PASSWORD_ASKED, answer))
+    check(f"{answer!r} removes nothing", not left and code != 0 and is_installed("vifm"))
+    check("it says that the app stayed", "Vifm stayed." in text)
 
 code, text, left = purgd(
-    "remove htop",
+    "remove vifm",
     ("c removes 1 item", "c"),
-    (r"Remove Htop, .*\?", "\x1b[D\r"),
+    (r"Remove Vifm, .*\?", "\x1b[D\r"),
     (PASSWORD_ASKED, PASSWORD + "\n"),
 )
-check("the right password removes it", not left and code == 0 and not has_htop())
-check("its settings stayed", "Removed Htop" in text and settings.is_dir())
+check("the right password removes it", not left and code == 0 and not is_installed("vifm"))
+check("its settings stayed", "Removed Vifm" in text and settings.is_dir())
 
 everyone, own = add_flatpak("Everyone", "--system"), add_flatpak("Own", "--user", USER)
 for name, data in [("Everyone", everyone), ("Own", own)]:

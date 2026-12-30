@@ -1889,9 +1889,9 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     // Nothing goes without a yes.
     for keys in [&[LEAVE][..], &[CLEAN, LEAVE]] {
         demo.show("remove slack", Some(90), keys).has(&[
-            "Slack  1 MB  Installed with apt.",
+            "Slack  9 MB  Installed with apt.",
             "[✓]  317 kB   The app itself ",
-            "[!]  643 kB ▶ Slack settings and data ",
+            "[!]    6 MB ▶ Slack settings and data ",
             "slack-desktop from apt, nothing else needs it",
             "┃ c removes 1 item, 317 kB",
             "Nothing was removed.",
@@ -1909,10 +1909,10 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     let cache = [Key::Down, Key::Down, Key::Enter, SPACE, CLEAN, YES];
     let shown = demo.show("remove slack", Some(90), &cache);
     shown.has(&[
-        "?  Remove Slack, 641 kB?\n   The app can't be restored from the Trash.",
+        "?  Remove Slack, 3 MB?\n   The app can't be restored from the Trash.",
         "Slack        removed with apt\n",
         "Slack cache  to the Trash\n",
-        "✓  Removed Slack, 641 kB\n   Its other files stayed, 643 kB.",
+        "✓  Removed Slack, 3 MB\n   Its other files stayed, 6 MB.",
         "purgd trash",
     ]);
     assert!(shown.is_done && !demo.path(".cache/slack").exists());

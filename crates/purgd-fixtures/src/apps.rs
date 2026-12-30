@@ -21,8 +21,8 @@ impl Fixture {
                 "slack",
                 "Name=Slack\nExec=/usr/bin/slack %U\nStartupWMClass=Slack",
             )
-            .file("me/.config/Slack/storage", 640_000, now)
-            .file("me/.cache/slack/a", 321_000, now)
+            .file("me/.config/Slack/storage", 6_000_000, now)
+            .file("me/.cache/slack/a", 3_000_000, now)
             .file(&format!("{app}/x86_64/stable/abc/files/clock"), 96_000, old)
             .text(
                 &format!("{app}/{entry}"),

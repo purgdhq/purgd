@@ -91,7 +91,8 @@ else
 fi
 file="purgd-$arch-linux.tar.gz"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+new=''
+trap 'rm -rf "$tmp" ${new:+"$new"}' EXIT
 trap 'stop 130' INT
 trap 'stop 143' TERM
 trap 'stop 129' HUP
@@ -109,11 +110,18 @@ done_step "Downloaded purgd" "$((size / 1024)).$((size % 1024 * 10 / 1024)) MB"
 done_step "Checked the download" "it matches its checksum"
 
 tar -xzf "$tmp/$file" -C "$tmp" purgd
+# Next to the old one, which stays until the new one is known to work.
 mkdir -p "$dir"
-install -m 755 "$tmp/purgd" "$dir/purgd"
+new="$dir/.purgd.new.$$"
+install -m 755 "$tmp/purgd" "$new"
+"$new" --version >/dev/null 2>&1 || fail "The new purgd doesn't run on this computer." "Please tell us." "$repo/issues"
 # From here on it would be wrong to say that nothing was installed.
 trap '' INT TERM HUP
+mv -f "$new" "$dir/purgd"
 done_step "Installed" "$shown_dir/purgd"
+
+# Set by `purgd update`: whoever runs that knows the rest.
+[ -z "${PURGD_IS_UPDATE:-}" ] || exit 0
 
 printf "\n   ${dim}To uninstall, delete %s/purgd${off}\n" "$shown_dir"
 case ":$PATH:" in

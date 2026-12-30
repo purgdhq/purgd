@@ -9,11 +9,13 @@ mod remove;
 mod report;
 mod scan;
 mod trash;
+mod update;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use self::card::{Details, HiddenInside, Inside};
 pub use self::choice::{Choice, Order};
@@ -24,6 +26,7 @@ pub use self::remove::Leaver;
 pub use self::report::{Group, Item, NoRow, Report, Rule, Stay, Sum};
 pub use self::scan::Progress;
 pub use self::trash::Trashed;
+pub use self::update::Version;
 pub use crate::apps::{App, Data, Leaving, Tool};
 use crate::assess::Assessment;
 use crate::catalog::{Catalog, RulesError};
@@ -48,6 +51,10 @@ pub struct Engine {
     pub now: fn() -> i64,
     /// In nanoseconds since 1970. Tests can't change the clock.
     pub clock: fn() -> i64,
+    /// Where this program is, except in tests.
+    pub program: PathBuf,
+    /// One of the files that the installer downloads. Those are built with this variable.
+    pub is_release: bool,
     mounts: Vec<Mount>,
     catalog: Catalog,
     /// Set this to stop early, from anywhere. What was started is finished first.
@@ -93,10 +100,16 @@ impl Engine {
             space,
             now,
             clock,
+            program: env::current_exe().unwrap_or_default(),
+            is_release: option_env!("PURGD_RELEASE").is_some(),
             mounts,
             catalog,
             stop,
         })
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 
     pub fn rules_error(&self) -> Option<&RulesError> {

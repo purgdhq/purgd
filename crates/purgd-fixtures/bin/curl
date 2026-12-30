@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stands in for curl. `asked` gets its words. `release` has where GitHub leads to, and `download` the
+# files of that release. Without them there is no connection.
+root=${0%/usr/bin/curl}
+echo "$*" >> "$root/asked"
+case "$*" in *--write-out*) exec cat "$root/release" ;; esac
+[ -d "$root/download" ] || exit 6
+while [ $# -gt 1 ]; do
+    [ "$2" != -o ] || cp "$root/download/${1##*/}" "$3" || exit 22
+    shift
+done

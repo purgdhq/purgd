@@ -33,6 +33,9 @@ jobs:
           [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "The tag is $GITHUB_REF_NAME, but Cargo.toml says $version" >&2; exit 1; }
       - run: cargo test --locked --workspace --target "$TARGET"
       - run: cargo build --release --locked -p purgd --target "$TARGET"
+        env:
+          # Only such a purgd can replace itself.
+          PURGD_RELEASE: 1
       - name: Package
         run: |
           mkdir dist

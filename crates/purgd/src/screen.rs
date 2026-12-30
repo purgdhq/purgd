@@ -47,6 +47,8 @@ pub struct Screen {
     pub can_ask: bool,
     /// The user pressed Ctrl+C.
     pub is_stopped: bool,
+    /// There is a new version, and a screen ends with only one thing to do next.
+    pub has_news: bool,
     /// Keys that a test presses.
     pub pressed: VecDeque<Key>,
     /// Like `Taken::drawn`, for when no keys are read.
@@ -132,6 +134,7 @@ impl Screen {
             is_real: false,
             can_ask: false,
             is_stopped: false,
+            has_news: false,
             pressed: VecDeque::new(),
             drawn: Drawn::default(),
             is_broken: false,
@@ -277,7 +280,7 @@ impl Screen {
 
     /// The end of a screen where there is a real next step: a few words and one command.
     pub fn hint(&self, title: Span, command: &str) -> Vec<Line> {
-        match self.options.quiet {
+        match self.options.quiet || self.has_news {
             true => Vec::new(),
             false => self.next_step(title, command),
         }
@@ -358,7 +361,7 @@ impl Screen {
 
     /// As one sentence that ends with the command.
     pub fn advise_with(&mut self, shade: fn(String) -> Span, title: &[Span], command: &str) {
-        if !self.options.quiet {
+        if !self.options.quiet && !self.has_news {
             let Span(shade, _) = shade(String::new());
             self.print_all(self.with_command(shade, title, " ", command));
         }

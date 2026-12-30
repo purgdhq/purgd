@@ -19,6 +19,7 @@ mod screen;
 mod tests;
 mod text;
 mod trash;
+mod update;
 
 use std::env;
 use std::ffi::OsString;
@@ -85,6 +86,11 @@ enum Command {
         #[command(subcommand)]
         command: Option<RulesCommand>,
     },
+    /// Get the newest purgd, after a question
+    Update,
+    /// What purgd starts by itself, once a day
+    #[command(hide = true)]
+    LookForUpdate,
 }
 
 #[derive(Subcommand)]
@@ -156,7 +162,20 @@ fn run(cli: Cli, screen: &mut Screen) -> Outcome {
     let home = Home::current()
         .ok_or_else(|| Failure::new("Can't find your home folder.", "Set HOME and try again."))?;
     screen.options = cli.options;
-    obey(command, &Engine::new(home, current_mounts()?)?, screen)
+    let engine = Engine::new(home, current_mounts()?)?;
+    let is_about_update = matches!(command, Command::Update | Command::LookForUpdate);
+    if is_about_update || !update::may_look(screen, |name| env::var_os(name)) {
+        return obey(command, &engine, screen);
+    }
+    // A mistake in the rules is more urgent.
+    let news = engine.news().filter(|_| engine.rules_error().is_none());
+    screen.has_news = news.is_some();
+    let result = obey(command, &engine, screen);
+    if let Some(version) = news.filter(|_| result.is_ok() && !screen.is_stopped) {
+        update::tell(version, &engine, screen);
+    }
+    engine.look_aside("look-for-update");
+    result
 }
 
 fn obey(command: &Command, engine: &Engine, screen: &mut Screen) -> Outcome {
@@ -169,6 +188,9 @@ fn obey(command: &Command, engine: &Engine, screen: &mut Screen) -> Outcome {
         Command::Trash { command } => trash::trash(engine, screen, command.as_ref()),
         Command::History => history::history(engine, screen),
         Command::Rules { command } => rules::rules(engine, screen, command.is_some()),
+        Command::Update => update::update(engine, screen),
+        // Nobody sees it. The next command tells what it found.
+        Command::LookForUpdate => Ok(engine.look_for_update().is_ok()),
     }
 }
 
@@ -213,12 +235,14 @@ Commands
   trash                        see, restore or delete what purgd moved
   history                      what was cleaned, and when
   rules                        your own rules: protect folders, set ages
+  update                       get the newest purgd, after a question
 
 Options
   -v, -q                       more detail, or only the result
   --json                       for scripts; exact bytes
 
-Nothing is deleted without asking. purgd works offline and sends nothing anywhere.";
+Nothing is deleted without asking. Local first: your files stay on your computer.
+Once a day purgd asks GitHub for its newest version. PURGD_NO_UPDATE_CHECK=1 turns that off.";
 
 fn help(screen: &mut Screen) {
     let about =

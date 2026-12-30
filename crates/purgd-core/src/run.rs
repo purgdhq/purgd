@@ -1,9 +1,10 @@
-//! The only place where purgd runs programs: the package tools and `pkexec`, by their full path and
-//! never through a shell.
+//! The only place where purgd runs programs, by their full path: the package tools, `pkexec`, `curl`
+//! and itself. The only script is the installer that is built in.
 
+use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{self, Child, Command, Stdio};
@@ -16,8 +17,22 @@ use std::time::{Duration, Instant};
 use rustix::fs::{MemfdFlags, memfd_create};
 use rustix::process::{Pid, Signal, geteuid, kill_process, kill_process_group};
 
+const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// For the one that asks for the password to be ready.
 const MOST_WAIT: Duration = Duration::from_secs(5);
+const INSTALLER: &str = include_str!("../../../install.sh");
+/// How `curl` gets out of a network that has a proxy or certificates of its own.
+const FOR_NETWORK: [&str; 9] = [
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+    "CURL_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
 /// Lists of files can take some MB.
 const MOST_BYTES: u64 = 10_000_000;
 
@@ -37,9 +52,34 @@ pub(crate) fn output(
     most_time: Duration,
     stop: &AtomicBool,
 ) -> Output {
+    output_with(program, words, &[], most_time, stop)
+}
+
+/// Where this address leads to. It gets nothing about the user or the computer.
+pub(crate) fn redirect(curl: &Path, address: &str, stop: &AtomicBool) -> Output {
+    // The first one is about the user's own settings, which could add more.
+    let words = "-q --silent --head --proto =https --max-time 10 --user-agent purgd \
+                 --output /dev/null --write-out %{redirect_url}";
+    let words = words.split_whitespace().chain([address]);
+    let words: Vec<&OsStr> = words.map(AsRef::as_ref).collect();
+    output_with(curl, &words, &FOR_NETWORK, Duration::from_secs(12), stop)
+}
+
+/// `kept` are the variables that it gets.
+fn output_with(
+    program: &Path,
+    words: &[&OsStr],
+    kept: &[&str],
+    most_time: Duration,
+    stop: &AtomicBool,
+) -> Output {
+    let kept = kept
+        .iter()
+        .filter_map(|name| Some((name, env::var_os(name)?)));
     let program = Command::new(program)
         .args(words)
         .env_clear()
+        .envs(kept)
         .env("LC_ALL", "C")
         .current_dir("/")
         .stdin(Stdio::null())
@@ -96,6 +136,41 @@ fn end_all(program: &mut Child) {
         let _ = kill_process_group(group, Signal::KILL);
     }
     let _ = program.wait();
+}
+
+/// Another purgd, which goes on after this one and its terminal.
+pub(crate) fn start_self(word: &str) {
+    let _ = Command::new("/proc/self/exe")
+        .arg(word)
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
+}
+
+/// Only returns if it failed. The script is never a file that somebody could change.
+pub(crate) fn become_installer(tools: &Path, folder: &Path, version: &str) -> io::Error {
+    let script = memfd_create("installer", MemfdFlags::CLOEXEC).map(File::from);
+    let script = script.map_err(io::Error::from).and_then(|mut script| {
+        script.write_all(INSTALLER.as_bytes())?;
+        script.rewind()?;
+        Ok(script)
+    });
+    let script = match script {
+        Ok(script) => script,
+        Err(error) => return error,
+    };
+    let path = format!("{}:{PATH}", tools.display());
+    Command::new("/bin/sh")
+        .env("PATH", path)
+        .env("PURGD_VERSION", format!("v{version}"))
+        .env("PURGD_INSTALL_DIR", folder)
+        .env("PURGD_IS_UPDATE", "1")
+        .env_remove("PURGD_BASE_URL")
+        .stdin(script)
+        .exec()
 }
 
 /// How a program ended that changes something.
@@ -227,10 +302,7 @@ pub(crate) fn in_terminal(
     let mut program = Command::new(program)
         .args(words)
         // Without the folders for root, dpkg refuses to work. After `su` they can be missing.
-        .env(
-            "PATH",
-            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        )
+        .env("PATH", PATH)
         // What it complains about is looked at.
         .env("LC_ALL", "C")
         // With these, flatpak would work somewhere else than where purgd looked.

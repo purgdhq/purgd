@@ -38,7 +38,7 @@ In the order that data flows. The details are in each module.
 
 **Copies** are compared byte by byte before they are called copies, and again right before one moves.
 
-**The programs that purgd runs** are the system's own package tools, by their full path and never through a shell. `dpkg-deb` and `apt-get -s` only answer questions, with an empty environment and limits on time and output. `dpkg` and `flatpak` remove exactly the packages that the question showed, and `pkexec` asks for the password.
+**The programs that purgd runs** are the system's own package tools, by their full path and never through a shell. `dpkg-deb` and `apt-get -s` only answer questions, with an empty environment and limits on time and output. `dpkg` and `flatpak` remove exactly the packages that the question showed, and `pkexec` asks for the password, with `pkttyagent` where there is no desktop. `curl` asks GitHub for the newest version, at most once a day, and gets nothing about the user. `purgd update` runs purgd's own `install.sh`, which is built in.
 
 ## Where each safety rule is enforced
 
@@ -50,9 +50,9 @@ In the order that data flows. The details are in each module.
 | 4. Re-check at the moment of cleaning | `clean::apply`, then `trash` checks identity again at the final step |
 | 5. No symlinks, hardlinks once, one filesystem at a time | `walker`, `trash` (`openat2` with `RESOLVE_NO_SYMLINKS`) |
 | 6. Never list private folders | `walker/sensitive.rs`, `assess` |
-| 7. Never run anything found on disk | Nothing found is ever run. `run.rs` starts the system's package tools, and nothing else does |
+| 7. Never run anything found on disk | Nothing found is ever run. Only `run.rs` starts programs, from a fixed list |
 | 8. Root only through polkit | `apps`: `pkexec` with fixed words, or Flatpak, which asks by itself. purgd never sees the password |
-| 9. Local first | No network code or dependency so far |
+| 9. Local first | `engine/update.rs` only asks for the newest version, through `run.rs` |
 | 10. Every change is logged | `trash` and `clean` write to `store`'s action log before and after |
 | 11. User rules never outrank the safety rules | `catalog` (home only, can't reach protected or private places) |
 

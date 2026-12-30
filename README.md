@@ -69,6 +69,8 @@ Apps, system files and private folders such as `~/.ssh` always stay.
 | `purgd clean` | Cleans from your last scan, after you say yes |
 | `purgd trash` | Restores what purgd moved, or deletes it for good |
 | `purgd history` | Shows what was cleaned, and when |
+| `purgd remove slack` | Removes an app, and shows what belongs to it |
+| `purgd update` | Gets the newest purgd, after a question |
 | `purgd rules` | Shows [your own rules](#your-own-rules) |
 
 `purgd <command> --help` shows the options. For scripts, `purgd clean -y` moves only what is Safe without asking, and `--json` works with every command.
@@ -118,6 +120,8 @@ cd purgd
 cargo build --release
 ./target/release/purgd scan
 ```
+
+**Update.** Run `purgd update`. purgd tells you when there is a new version, and `PURGD_NO_UPDATE_CHECK=1` turns that off.
 
 **Uninstall.** Delete `~/.local/bin/purgd`. Your rules are in `~/.config/purgd`, and the history is in `~/.local/share/purgd`.
 

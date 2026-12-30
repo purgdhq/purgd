@@ -86,7 +86,7 @@ fn full_scans_of_an_older_purgd_go_and_the_log_stays() {
     let tables = found.0.trim_end_matches(",sqlite_sequence");
     assert_eq!(
         (tables, found.1),
-        ("actions,places,reviewed,saved_scans,scans", 1)
+        ("actions,places,releases,reviewed,saved_scans,scans", 1)
     );
     let small = fs::metadata(&path).unwrap().len();
     assert!(small < large / 10, "{large} to {small}");
@@ -263,7 +263,7 @@ fn the_log_of_an_older_purgd_is_split_once_and_loses_nothing() {
         )
     };
     let before = read();
-    assert_eq!((before.0, before.1.len()), (9, rows.len() + 2));
+    assert_eq!((before.0, before.1.len()), (10, rows.len() + 2));
     engine.history().unwrap();
     assert_eq!(read(), before);
 }

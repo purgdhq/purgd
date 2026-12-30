@@ -22,7 +22,7 @@ use crate::keys::Key;
 use crate::screen::picture::SPINNER;
 use crate::screen::{Screen, label, plain};
 use crate::text::{names, shorten, size, width_of};
-use crate::{Cli, explain, fail, obey};
+use crate::{Cli, explain, fail, obey, update};
 
 const YES: Key = Key::Enter;
 const SPACE: Key = Key::Char(' ');
@@ -102,6 +102,8 @@ impl Demo {
     pub fn engine_in(root: PathBuf) -> Engine {
         let home = Home::new(root.join("me"));
         let mut engine = Engine::new(home, Vec::new()).unwrap();
+        engine.program = root.join("me/.local/bin/purgd");
+        engine.is_release = true;
         engine.root = root;
         engine
     }
@@ -2032,4 +2034,112 @@ fn a_name_that_fits_several_apps_ticks_none() {
     assert!(!shown.text.contains("[✓]") && !shown.text.contains("c removes"));
     assert!(demo.plain("remove flatpak:org.example.clock --yes").is_done);
     assert!(!demo.fixture.root().join("removed").exists());
+}
+
+#[test]
+fn a_new_version_is_told_once_a_day_at_the_end() {
+    let release = "https://github.com/purgdhq/purgd/releases/tag/v99.0.1";
+    let fixture = Fixture::new().with_tool("curl").text("release", release);
+    let demo = Demo {
+        engine: Demo::engine(&fixture),
+        fixture,
+    };
+    demo.add(".npm/_cacache/a", 3_000_000);
+    demo.engine.look_for_update().unwrap();
+    let version = demo.engine.news().unwrap();
+    let output = Output::default();
+    let mut screen = Screen::new(Box::new(output.clone()), 80, true);
+    screen.has_news = true;
+    obey(
+        &crate::Command::Scan { folder: None },
+        &demo.engine,
+        &mut screen,
+    )
+    .unwrap();
+    update::tell(version, &demo.engine, &mut screen);
+    let text = without_codes(&String::from_utf8(output.0.take()).unwrap());
+    let current = env!("CARGO_PKG_VERSION");
+    let last =
+        format!("\n\nA new purgd is out: {current} → 99.0.1\nTo update, run: purgd update\n");
+    assert!(
+        text.ends_with(&last) && !text.contains("You can free"),
+        "{text}"
+    );
+    assert_eq!(demo.engine.news(), None);
+    demo.plain("scan").has(&["You can free 3 MB"]);
+}
+
+#[test]
+fn purgd_only_looks_for_a_new_version_for_a_person() {
+    // Never as root.
+    let is_user = !rustix::process::geteuid().is_root();
+    let is_looking = |is_fancy, words: &str, variable: &str| {
+        let mut screen = Screen::new(Box::new(io::sink()), 80, is_fancy);
+        let words = ["purgd", "scan"]
+            .into_iter()
+            .chain(words.split_whitespace());
+        screen.options = Cli::try_parse_from(words).unwrap().options;
+        update::may_look(&screen, |name| (name == variable).then(|| "1".into()))
+    };
+    assert_eq!(is_looking(true, "", ""), is_user);
+    assert!(!is_looking(false, "", ""));
+    for words in ["--json", "-q"] {
+        assert!(!is_looking(true, words, ""));
+    }
+    for variable in ["CI", update::OFF] {
+        assert!(!is_looking(true, "", variable));
+    }
+    let help = crate::HELP;
+    assert!(help.contains(&format!("{}=1", update::OFF)) && !help.contains("look-for"));
+}
+
+#[test]
+fn an_update_says_what_to_do_if_purgd_cannot_do_it() {
+    let link = |end: &str| format!("https://github.com/purgdhq/purgd/releases/{end}");
+    let demo = |release: &str, program: &str| {
+        let fixture = Fixture::new().with_tool("curl").text("release", release);
+        let fixture = fixture.text(program, "").text("me/.cargo/.crates.toml", "");
+        let mut engine = Demo::engine(&fixture);
+        engine.program = fixture.root().join(program);
+        Demo { fixture, engine }
+    };
+    let new = link("tag/v99.0.1");
+    let own = "me/.local/bin/purgd";
+    for (program, texts) in [
+        (
+            "usr/bin/purgd",
+            ["came with a package", "your package manager"],
+        ),
+        (
+            "me/.cargo/bin/purgd",
+            ["installed with cargo", "cargo install --locked --git"],
+        ),
+        ("me/dev/other", ["wasn't put there", "/releases/latest"]),
+        (own, ["asks before it updates", "Run it in a terminal"]),
+    ] {
+        demo(&new, program).refuses("update", &texts);
+    }
+    let mut built = demo(&new, own);
+    built.engine.is_release = false;
+    built.refuses("update", &["wasn't put there"]);
+
+    let current = env!("CARGO_PKG_VERSION");
+    for version in [current, "0.0.1"] {
+        let shown = demo(&link(&format!("tag/v{version}")), own).plain("update");
+        assert!(shown.has(&["is the newest version"]).is_done);
+    }
+    let (json, _) = demo(&new, own).json("update");
+    assert_eq!(json, json!({ "version": current, "newest": "99.0.1" }));
+    // Whatever else comes is no version.
+    for answer in [
+        "",
+        "https://login.example.com/",
+        &link("tag/v99.0.1-rc1"),
+        &link("tag/v99.0"),
+    ] {
+        demo(answer, own).refuses("update", &["Couldn't ask GitHub"]);
+    }
+    let gone = demo("", own);
+    fs::remove_file(gone.fixture.root().join("release")).unwrap();
+    gone.refuses("update", &["Couldn't ask GitHub"]);
 }

@@ -31,10 +31,13 @@ impl Fixture {
             .symlink(&format!("{app}/x86_64/stable/active"), "abc")
             .symlink(&format!("{app}/current"), "x86_64/stable")
             .file("me/.var/app/org.example.Clock/data/a", 50_000, now);
+        TOOLS.into_iter().fold(fixture, Self::with_tool)
+    }
+
+    /// One of the programs in `bin`.
+    pub fn with_tool(self, tool: &str) -> Self {
         let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("bin");
-        TOOLS.into_iter().fold(fixture, |fixture, tool| {
-            fixture.symlink(&format!("usr/bin/{tool}"), tools.join(tool))
-        })
+        self.symlink(&format!("usr/bin/{tool}"), tools.join(tool))
     }
 
     /// Installed, with these `fields` in the database and these paths. An entry in the menu with

@@ -22,7 +22,7 @@ use crate::hidden::Hidden;
 use crate::walker::{DAY, clock, now};
 
 /// Add new steps at the end and never change one that was released.
-const MIGRATIONS: [&str; 9] = [
+const MIGRATIONS: [&str; 10] = [
     include_str!("store/1.sql"),
     include_str!("store/2.sql"),
     include_str!("store/3.sql"),
@@ -32,12 +32,13 @@ const MIGRATIONS: [&str; 9] = [
     include_str!("store/7.sql"),
     include_str!("store/8.sql"),
     include_str!("store/9.sql"),
+    include_str!("store/10.sql"),
 ];
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
 
 /// The database: the log of what was done, what the user looked at, how they sort, the totals of
-/// scans, and where the items of the newest scans are.
+/// scans, where the items of the newest scans are, and the newest version of purgd.
 pub struct Store {
     db: Connection,
     path: PathBuf,
@@ -401,6 +402,33 @@ impl Store {
         Ok(())
     }
 
+    /// The newest version that was found, or an empty text. Nothing if the user was told within a
+    /// day.
+    pub(crate) fn news(&self, now: i64) -> Result<Option<String>> {
+        let query = "SELECT newest FROM releases WHERE ? - told NOT BETWEEN 0 AND ?";
+        let mut query = self.db.prepare(query)?;
+        let mut rows = query.query_map([now, DAY - 1], |row| row.get(0))?;
+        Ok(rows.next().transpose()?)
+    }
+
+    pub(crate) fn told_news(&self, now: i64) -> Result<()> {
+        self.db.execute("UPDATE releases SET told = ?", [now])?;
+        Ok(())
+    }
+
+    /// Whether nobody looked for a new version within a day. Asking counts as looking, so only one
+    /// of several gets a yes.
+    pub(crate) fn is_look_due(&self, now: i64) -> Result<bool> {
+        let query = "UPDATE releases SET looked = ?1 WHERE ?1 - looked NOT BETWEEN 0 AND ?2";
+        Ok(self.db.execute(query, [now, DAY - 1])? > 0)
+    }
+
+    pub(crate) fn set_newest(&self, version: &str) -> Result<()> {
+        self.db
+            .execute("UPDATE releases SET newest = ?", [version])?;
+        Ok(())
+    }
+
     /// `2026-12-31T23:59:59` in the user's time zone. Rust itself only knows UTC.
     pub(crate) fn local_time(&self, time: i64) -> Result<String> {
         let query = "SELECT strftime('%Y-%m-%dT%H:%M:%S', ?, 'unixepoch', 'localtime')";
@@ -598,6 +626,15 @@ mod tests {
         for store in [store, copy] {
             let found = store.actions().unwrap().into_iter();
             assert_eq!(found.map(|action| action.result).collect::<Vec<_>>(), all);
+        }
+    }
+    #[test]
+    fn a_new_version_is_looked_for_once_a_day() {
+        let store = Store::in_memory().unwrap();
+        // The last one is a clock that was wrong before.
+        for (day, is_due) in [(9, true), (9, false), (10, true), (3, true)] {
+            assert_eq!(store.is_look_due(day * DAY).unwrap(), is_due);
+            assert!(!store.is_look_due(day * DAY + DAY - 1).unwrap());
         }
     }
 }

@@ -310,7 +310,7 @@ impl Session {
         }
     }
 
-    fn purgd(demo: &Demo, words: &str, columns: u16, rows: u16) -> Self {
+    pub fn purgd(demo: &Demo, words: &str, columns: u16, rows: u16) -> Self {
         let root = demo.fixture.root();
         Self::new(inside_command(this_program(), &root, words), columns, rows)
     }
@@ -417,7 +417,7 @@ impl Session {
         }
     }
 
-    fn press(&mut self, keys: &str) {
+    pub fn press(&mut self, keys: &str) {
         self.ours.write_all(keys.as_bytes()).unwrap();
     }
 

@@ -62,13 +62,10 @@ pub(super) fn add_all(installed: &mut Installed, computer: Computer) -> BTreeSet
         let stem = stem.to_string_lossy().into_owned();
         let file = place.file_name().unwrap_or_default().to_string_lossy();
         let mut app = App {
-            name: String::new(),
-            tool: Tool::AppImage,
-            package: path.to_owned(),
-            version: String::new(),
             names: [stem.to_lowercase()].into(),
             called: [stem.to_lowercase(), file.to_lowercase()].into(),
             place: place.clone(),
+            ..App::new(Tool::AppImage, path)
         };
         for entry in menu.iter().filter_map(|path| Entry::read(path)) {
             app.names.extend(entry.names);
@@ -114,15 +111,11 @@ pub(super) fn leaving(app: &App, computer: Computer, open: &OpenFiles) -> Result
         .iter()
         .filter_map(|path| Some(path.to_str()?.to_owned()));
     Ok(Leaving {
-        app: app.clone(),
-        is_gone: false,
-        others: Vec::new(),
-        data: None,
-        has_other_people: false,
         bytes: bytes(place),
         newest: modified(place),
         in_use: programs_in(place, open).into_iter().collect(),
         parts: [app.package.clone()].into_iter().chain(menu).collect(),
+        ..Leaving::new(app.clone())
     })
 }
 

@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -44,12 +43,9 @@ pub(super) fn add_all(installed: &mut Installed, computer: Computer) {
             };
             installed.apps.push(App {
                 name: entry.name,
-                tool,
-                package: id,
-                version: String::new(),
-                names: BTreeSet::new(),
                 called: entry.called,
                 place,
+                ..App::new(tool, id)
             });
         }
     }
@@ -71,15 +67,11 @@ pub(super) fn leaving(app: &App, computer: Computer, open: &OpenFiles) -> Result
     let shared = scan.links().filter(|(_, link)| link.missing > 1);
     let shared = shared.map(|(_, link)| link.disk).sum();
     Ok(Leaving {
-        app: app.clone(),
-        is_gone: false,
-        others: Vec::new(),
-        data: None,
-        has_other_people: false,
         bytes: all.saturating_sub(shared),
         newest: modified(&app.place.join("current")),
         in_use: programs_in(&app.place, open).into_iter().collect(),
         parts: parts.collect(),
+        ..Leaving::new(app.clone())
     })
 }
 
@@ -113,12 +105,7 @@ pub(super) fn left(computer: Computer) -> impl Iterator<Item = App> {
     let ids = names_in(&computer.home.path.join(".var/app")).into_iter();
     ids.filter(|id| is_plain(id)).map(|id| App {
         name: capital(&id),
-        tool: Tool::Flatpak,
-        package: id,
-        version: String::new(),
-        names: BTreeSet::new(),
-        called: BTreeSet::new(),
-        place: PathBuf::new(),
+        ..App::new(Tool::Flatpak, id)
     })
 }
 

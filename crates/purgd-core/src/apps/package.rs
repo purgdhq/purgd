@@ -62,13 +62,9 @@ impl Installed {
         entries: impl IntoIterator<Item = &'e (PathBuf, Entry)>,
     ) {
         let mut app = App {
-            name: String::new(),
-            tool,
-            package: package.to_owned(),
             version: version.to_owned(),
             names: [package.to_lowercase()].into(),
-            called: BTreeSet::new(),
-            place: PathBuf::new(),
+            ..App::new(tool, package)
         };
         let owner = app.id();
         self.own(app.names.clone(), &owner);
@@ -153,15 +149,10 @@ pub(super) fn leaving(
     let others = names.iter().filter(|part| name_of(part) != package);
     let others: BTreeSet<_> = others.chain(more).cloned().collect();
     Ok(Leaving {
-        app: app.clone(),
-        is_gone: false,
         others: others.into_iter().collect(),
-        data: None,
-        has_other_people: false,
         bytes,
-        newest: 0,
         in_use,
-        parts: Vec::new(),
+        ..Leaving::new(app.clone())
     })
 }
 

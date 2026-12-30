@@ -76,12 +76,8 @@ pub(super) fn left(dpkg: &Status) -> impl Iterator<Item = App> {
     let left = dpkg.states().filter(|(_, state)| *state == "config-files");
     left.map(|(name, _)| App {
         name: crate::catalog::capital(name),
-        tool: Tool::Apt,
-        package: name.to_owned(),
-        version: String::new(),
         names: [name.to_lowercase()].into(),
-        called: BTreeSet::new(),
-        place: PathBuf::new(),
+        ..App::new(Tool::Apt, name)
     })
 }
 

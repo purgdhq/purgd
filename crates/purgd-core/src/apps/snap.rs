@@ -65,15 +65,13 @@ pub(super) fn add_all(installed: &mut Installed, root: &Path) {
         }
         installed.apps.push(App {
             name: entry.name,
-            tool: Tool::Snap,
             called: entry.called.union(&names).cloned().collect(),
             names: match is_classic(&folder, &entry.snap) {
                 true => names,
                 false => BTreeSet::new(),
             },
-            package: entry.snap,
-            version: String::new(),
             place,
+            ..App::new(Tool::Snap, entry.snap)
         });
     }
 }
@@ -177,8 +175,6 @@ pub(super) fn leaving(
     let others = installed.apps.iter().filter(|other| other.id() == app.id());
     let others = others.map(|other| other.name.clone());
     Ok(Leaving {
-        app: app.clone(),
-        is_gone: false,
         others: others.filter(|other| other != name).collect(),
         data: Some(Data {
             bytes: bytes_of_data,
@@ -192,6 +188,7 @@ pub(super) fn leaving(
             .iter()
             .map(|file| file.display().to_string())
             .collect(),
+        ..Leaving::new(app.clone())
     })
 }
 

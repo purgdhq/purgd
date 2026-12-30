@@ -176,6 +176,18 @@ impl From<Logged> for App {
 }
 
 impl App {
+    fn new(tool: Tool, package: impl Into<String>) -> Self {
+        Self {
+            name: String::new(),
+            tool,
+            package: package.into(),
+            version: String::new(),
+            names: BTreeSet::new(),
+            called: BTreeSet::new(),
+            place: PathBuf::new(),
+        }
+    }
+
     /// No other app has it: `apt:slack-desktop`.
     pub fn id(&self) -> String {
         let tool = match self.tool {
@@ -216,10 +228,11 @@ impl App {
 }
 
 impl Leaving {
-    fn gone(app: App) -> Self {
+    /// Nothing else goes, and it takes no space.
+    fn new(app: App) -> Self {
         Self {
             app,
-            is_gone: true,
+            is_gone: false,
             others: Vec::new(),
             data: None,
             has_other_people: false,
@@ -471,7 +484,11 @@ impl Installed {
             let is_new = seen.insert((app.tool.name(), app.package.clone()));
             is_new && !app.needs_files(computer)
         });
-        gone.map(Leaving::gone).collect()
+        let gone = gone.map(|app| Leaving {
+            is_gone: true,
+            ..Leaving::new(app)
+        });
+        gone.collect()
     }
 
     /// The folders in the home that are of this app and of no other.

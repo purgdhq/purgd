@@ -1,18 +1,19 @@
 //! What purgd writes: styles, lines, and how they fit the window.
 
+mod hints;
 pub mod picture;
 pub mod rows;
+mod style;
 
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::{env, iter};
 
-use purgd_core::store::Action;
-
 use crate::Options;
 use crate::keys::{self, Drawn, Key};
-use crate::text::{count, printable, shorten, size, width_of, wrap};
+use crate::text::{printable, shorten, width_of, wrap};
+pub use style::*;
 
 /// Wider than this, lines get hard to follow.
 const WIDEST: usize = 100;
@@ -20,16 +21,6 @@ const WIDEST: usize = 100;
 pub const NAME: usize = 36;
 /// The most that failed or was left out that is worth a line of its own.
 pub const FEW: usize = 3;
-
-#[derive(Clone)]
-pub struct Span(pub Style, pub String);
-
-pub type Line = Vec<Span>;
-
-/// Without the spaces that `paint` puts around a label.
-pub fn width_of_line(line: &[Span]) -> usize {
-    line.iter().map(Span::width).sum()
-}
 
 pub struct Screen {
     pub options: Options,
@@ -53,59 +44,6 @@ pub struct Screen {
     drawn: Drawn,
     /// Some of the output could not be written.
     pub is_broken: bool,
-}
-
-macro_rules! styles {
-    ($($style:ident $code:literal $($name:ident)?,)*) => {
-        /// One of the terminal's own colours, so that purgd follows the user's theme.
-        #[derive(Clone, Copy)]
-        pub enum Style {
-            $($style,)*
-        }
-
-        impl Style {
-            fn code(self) -> &'static str {
-                match self {
-                    $(Self::$style => $code,)*
-                }
-            }
-        }
-
-        $($(pub fn $name(text: impl Into<String>) -> Span {
-            Span(Style::$style, text.into())
-        })?)*
-    };
-}
-
-// Labels are headings. Hints are green for a next step, yellow for what needs a look first,
-// and red for mistakes and what can't be undone. The last two are for the button that Enter
-// presses.
-styles! {
-    Plain "" plain, Bold "1" bold, Dim "2" dim, Green "32" green, Yellow "33" yellow,
-    Red "31" red, Next "1;32" next, Look "1;33" look_first, Alarm "1;31" alarm, Label "1;7" label, Button "1;7", Danger "1;7;31",
-}
-
-impl Span {
-    pub fn width(&self) -> usize {
-        width_of(&self.1)
-    }
-
-    /// Fills up with spaces, or shortens in the middle.
-    pub fn left(self, width: usize) -> Self {
-        let text = shorten(&self.1, width);
-        let space = " ".repeat(width - width_of(&text));
-        Self(self.0, text + &space)
-    }
-
-    /// All lists on a screen share this column. `lay_out` makes it as wide as its widest text.
-    pub fn tab(self, most: usize) -> Self {
-        Self(self.0, shorten(&self.1, most) + "\t")
-    }
-
-    pub fn right(self, width: usize) -> Self {
-        let space = " ".repeat(width.saturating_sub(width_of(&self.1)));
-        Self(self.0, space + &self.1).left(width)
-    }
 }
 
 impl Screen {
@@ -275,95 +213,6 @@ impl Screen {
         iter::once(line).chain(more).collect()
     }
 
-    /// The end of a screen where there is a real next step: a few words and one command.
-    fn hint(&self, title: Span, command: &str) -> Vec<Line> {
-        match self.options.quiet {
-            true => Vec::new(),
-            false => self.next_step(title, command),
-        }
-    }
-
-    fn next_step(&self, title: Span, command: &str) -> Vec<Line> {
-        self.with_command(title.0, &[title], "  ", command)
-    }
-
-    /// Below the title if there is no room beside it.
-    fn with_command(&self, shade: Style, title: &[Span], gap: &str, command: &str) -> Vec<Line> {
-        let bar = Span(shade, if self.is_fancy { "┃ " } else { "" }.to_owned());
-        let start = [std::slice::from_ref(&bar), title].concat();
-        let used = width_of_line(&start) + gap.len() + width_of(command);
-        let command = bold(command);
-        // A picture never uses the last column.
-        match self.is_terminal && used >= self.width {
-            true => vec![Vec::new(), start, vec![bar, command]],
-            false => vec![Vec::new(), [start, vec![plain(gap), command]].concat()],
-        }
-    }
-
-    pub fn advise(&mut self, title: Span, command: &str) {
-        self.print_all(self.hint(title, command));
-    }
-
-    /// The end of an error, which says what to do with --quiet too.
-    pub fn advise_fix(&mut self, title: &str, command: &str) {
-        self.print_all(self.next_step(alarm(title), command));
-    }
-
-    /// The end of a screen where nothing is left to do.
-    pub fn end(&mut self, line: impl Into<Line>) {
-        if !self.options.quiet {
-            self.print_all(vec![Vec::new(), line.into()]);
-        }
-    }
-
-    pub fn warn(&mut self, text: impl Into<String>) {
-        self.print([yellow("!  "), plain(text)]);
-    }
-
-    /// Not among the output, which can be JSON.
-    pub fn warn_aside(&mut self, text: &str) {
-        self.remove_picture();
-        let sign = match self.is_fancy && io::stderr().is_terminal() {
-            true => "\x1b[33m!\x1b[0m  ",
-            false => "!  ",
-        };
-        complain(sign, text);
-    }
-
-    /// The first ones, then how many `more` there are.
-    pub fn few(&mut self, sign: &Span, texts: Vec<String>, more: &str) {
-        let left = texts.len().saturating_sub(FEW);
-        for text in texts.into_iter().take(FEW) {
-            self.print([sign.clone(), plain(text)]);
-        }
-        if left > 0 {
-            self.print([dim(format!("   {} {more}", count(left, "more item")))]);
-        }
-    }
-
-    pub fn warn_unlogged<'a>(&mut self, results: impl IntoIterator<Item = &'a Action>) {
-        let missing = results.into_iter().filter_map(|action| {
-            let (path, why) = (self.tidy(&action.path), action.unlogged.as_ref()?);
-            Some(format!("{path}: done, but its log entry is missing. {why}"))
-        });
-        let missing = missing.collect();
-        self.few(&yellow("!  "), missing, "without a log entry.");
-    }
-
-    /// The end of a screen where so much can be free again. `next` or `look_first` is its colour.
-    pub fn advise_free(&mut self, shade: fn(String) -> Span, bytes: u64, command: &str) {
-        let title = [plain("You can free "), shade(size(bytes)), plain(" with")];
-        self.advise_with(shade, &title, command);
-    }
-
-    /// As one sentence that ends with the command.
-    pub fn advise_with(&mut self, shade: fn(String) -> Span, title: &[Span], command: &str) {
-        if !self.options.quiet {
-            let Span(shade, _) = shade(String::new());
-            self.print_all(self.with_command(shade, title, " ", command));
-        }
-    }
-
     /// The first line of the first part is a heading.
     pub fn show(&mut self, parts: &[Vec<Line>]) {
         self.print_all(self.lay_out(parts));
@@ -404,10 +253,6 @@ impl Screen {
         lines.collect()
     }
 
-    pub fn done(&mut self, text: impl Into<String>) {
-        self.print([green("✓  "), plain(text)]);
-    }
-
     pub fn tidy(&self, path: &Path) -> String {
         match path.strip_prefix(&self.home) {
             Ok(inside) if inside.as_os_str().is_empty() => "~".to_owned(),
@@ -444,12 +289,6 @@ fn column(parts: &[Vec<Line>]) -> usize {
     let spans = parts.iter().flatten().flatten();
     let tabs = spans.filter(|span| span.1.ends_with('\t'));
     tabs.map(Span::width).max().unwrap_or(0) + 2
-}
-
-pub fn bar(part: u64, whole: u64, cells: usize) -> [Span; 2] {
-    let full = (part as f64 / whole.max(1) as f64 * cells as f64).round() as usize;
-    let full = full.clamp(usize::from(part > 0), cells);
-    [green("━".repeat(full)), dim("─".repeat(cells - full))]
 }
 
 /// Every line for stderr goes through here. The `sign` can have a colour.

@@ -2,17 +2,19 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
 use super::{Engine, Failure, Found, Result};
+use crate::apps::appimage::bytes;
 use crate::apps::{App, Computer, Folder, Installed, Leaving, Tool};
 use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Entry};
 use crate::clean::PlanItem;
 use crate::failure::quote;
 use crate::leftovers::filled;
-use crate::platform::OpenFiles;
+use crate::platform::{OpenFiles, id_of, modified};
 use crate::store::{Action, Status, What};
 use crate::unknown::Show;
 
@@ -55,7 +57,7 @@ impl Engine {
                         "There is no app called {} that purgd can remove.",
                         quote(name)
                     ),
-                    "Use its name in your menu. purgd removes apps from apt, dnf, Flatpak, pacman and Snap.",
+                    "Use its name in your menu. purgd removes AppImages and apps from apt, dnf, Flatpak, pacman and Snap.",
                 )),
             }
         });
@@ -183,7 +185,11 @@ impl Found<'_> {
             ("<package>", package),
             ("<tool>", tool.name()),
         ];
-        let mut entry = filled(&BUILT_IN.app.itself, &texts);
+        let itself = match app.is_file() {
+            true => &BUILT_IN.app.file,
+            false => &BUILT_IN.app.itself,
+        };
+        let mut entry = filled(itself, &texts);
         if app.data.is_some() {
             entry.if_removed += ". Its data goes too and can't be restored";
         }
@@ -205,7 +211,23 @@ impl Found<'_> {
                 newest,
             )
         };
-        if !app.is_gone {
+        if app.is_file() {
+            let files = app.files().enumerate().filter_map(|(i, path)| {
+                let entry = match i {
+                    0 => entry.clone(),
+                    _ => Cow::Owned(filled(&BUILT_IN.app.menu, &texts)),
+                };
+                let id = id_of(&fs::symlink_metadata(path).ok()?);
+                let (path, bytes, newest) = (path.to_owned(), bytes(path), modified(path));
+                Some(Finding {
+                    app: Some(app.clone()),
+                    ..Finding::new(Source::AppFile, entry, path, id, bytes, newest)
+                })
+            });
+            let first = findings.len();
+            findings.extend(files);
+            items.splice(0..0, first..findings.len());
+        } else if !app.is_gone {
             items.insert(0, findings.len());
             findings.push(row(app.bytes, app.newest));
         }

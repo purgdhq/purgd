@@ -1,6 +1,7 @@
 //! Apps with an entry in the menu that a package tool can remove, and which folders in the home are
 //! theirs. What isn't certain is left out.
 
+pub(crate) mod appimage;
 mod apt;
 mod dnf;
 mod flatpak;
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::Catalog;
 use crate::clean::{Watch, check_unused};
 use crate::dpkg::Status;
-use crate::failure::{Failure, Reason};
+use crate::failure::{Failure, Reason, quote};
 use crate::key_file::KeyFile;
 use crate::platform::{Home, Mount, OpenFiles};
 use crate::run::{Ended, as_root, in_terminal};
@@ -33,6 +34,8 @@ type Result<T, E = Failure> = std::result::Result<T, E>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Tool {
+    /// None: it is a file that the user has.
+    AppImage,
     Apt,
     Dnf,
     /// For everyone on this computer.
@@ -136,6 +139,7 @@ struct Entry {
 impl Tool {
     pub fn name(self) -> &'static str {
         match self {
+            Self::AppImage => "AppImage",
             Self::Apt => "apt",
             Self::Dnf => "dnf",
             Self::Flatpak | Self::FlatpakUser => "Flatpak",
@@ -147,6 +151,7 @@ impl Tool {
     /// What the user can run instead.
     pub(crate) fn command(self, package: &str) -> String {
         match self {
+            Self::AppImage => format!("gio trash {}", quote(package)),
             Self::Apt => format!("sudo apt remove {package}"),
             Self::Dnf => format!("sudo dnf remove {package}"),
             Self::Flatpak => format!("flatpak uninstall --system {package}"),
@@ -174,6 +179,7 @@ impl App {
     /// No other app has it: `apt:slack-desktop`.
     pub fn id(&self) -> String {
         let tool = match self.tool {
+            Tool::AppImage => "appimage",
             Tool::Apt => "apt",
             Tool::Dnf => "dnf",
             Tool::Flatpak => "flatpak",
@@ -192,6 +198,7 @@ impl App {
     /// Whether the tool still has any of it.
     fn is_there(&self, computer: Computer) -> bool {
         match self.tool {
+            Tool::AppImage => appimage::is_there(self),
             Tool::Apt => apt::is_there(&self.package, &Status::read(computer.root)),
             Tool::Dnf => dnf::is_there(&self.package, computer.root),
             Tool::Pacman => pacman::is_there(&self.package, computer.root),
@@ -223,14 +230,38 @@ impl Leaving {
         }
     }
 
+    /// Then it goes to the Trash like every other file.
+    pub fn is_file(&self) -> bool {
+        self.app.tool == Tool::AppImage
+    }
+
+    /// The app itself first, then its entries in the menu.
+    pub(crate) fn files(&self) -> impl Iterator<Item = &Path> {
+        let files = self.parts.iter().filter(|_| self.is_file());
+        files.map(Path::new)
+    }
+
+    /// Whether this is still one of its files.
+    pub(crate) fn has_file(&self, path: &Path) -> bool {
+        appimage::is_of(&self.app, path)
+    }
+
+    /// Whether it is in a folder that the user made for all that the app keeps.
+    pub(crate) fn is_next_to_it(&self, path: &Path) -> bool {
+        self.is_file() && appimage::folders(&self.app).any(|folder| path.starts_with(folder.path))
+    }
+
     /// In a list, about the row of the app.
     pub fn about(&self) -> String {
         let App { tool, package, .. } = &self.app;
-        let start = format!("{package} from {}", tool.name());
+        let start = match tool {
+            Tool::AppImage => package.clone(),
+            _ => format!("{package} from {}", tool.name()),
+        };
         match &self.others[..] {
             _ if self.is_gone => format!("{start}, removed already"),
             // Snap would refuse if anything needed it.
-            [] if self.data.is_some() => start,
+            [] if self.data.is_some() || self.is_file() => start,
             [] => format!("{start}, nothing else needs it"),
             others => format!("{start}, these go too: {}", others.join(", ")),
         }
@@ -257,6 +288,9 @@ impl Leaving {
             package,
             ..
         } = &self.app;
+        if self.is_file() {
+            return Err(Failure::new("It goes to the Trash.", ""));
+        }
         // Another one can have taken it along.
         if !self.app.is_there(computer) {
             return Ok(None);
@@ -338,12 +372,13 @@ impl Installed {
             owners: BTreeMap::new(),
             dpkg: Status::read(computer.root),
         };
+        let files = appimage::add_all(&mut installed, computer);
         apt::add_all(&mut installed, computer.root);
         dnf::add_all(&mut installed, computer.root);
         flatpak::add_all(&mut installed, computer);
         pacman::add_all(&mut installed, computer.root);
         snap::add_all(&mut installed, computer.root);
-        installed.add_others(computer);
+        installed.add_others(computer, &files);
         installed.apps.sort_by_cached_key(App::id);
         installed
     }
@@ -355,9 +390,9 @@ impl Installed {
         }
     }
 
-    /// Entries and programs that belong to no package. Such an app can have a folder with the same
-    /// name.
-    fn add_others(&mut self, computer: Computer) {
+    /// Entries and programs that belong to no app, so they aren't in `files`. Such an app can have a
+    /// folder with the same name.
+    fn add_others(&mut self, computer: Computer, files: &BTreeSet<PathBuf>) {
         let folders = [
             computer.home.data().join("applications"),
             computer.root.join("usr/local/share/applications"),
@@ -367,7 +402,8 @@ impl Installed {
         let mut others = Vec::new();
         for path in folders.iter().flat_map(|folder| entries_in(folder)) {
             // With the same name it is the user's own version of that entry.
-            if !path.file_name().is_some_and(|name| known.contains(name))
+            if !files.contains(&path)
+                && !path.file_name().is_some_and(|name| known.contains(name))
                 && let Some(mut entry) = Entry::read(&path)
             {
                 // A shortcut to something in a package says nothing about that.
@@ -385,7 +421,8 @@ impl Installed {
             .chain(&more)
             .filter_map(|folder| fs::read_dir(folder).ok())
         {
-            others.extend(path.flatten().map(|file| {
+            let programs = path.flatten().filter(|file| !files.contains(&file.path()));
+            others.extend(programs.map(|file| {
                 let name = file.file_name().to_string_lossy().to_lowercase();
                 ([name].into(), file.path().display().to_string())
             }));
@@ -407,6 +444,7 @@ impl Installed {
     ) -> Result<Leaving> {
         let place = (self, computer.root, open);
         match app.tool {
+            Tool::AppImage => appimage::leaving(app, computer, open),
             Tool::Apt => apt::leaving(app, place, counted, stop),
             Tool::Dnf => dnf::leaving(app, place, counted, stop),
             Tool::Pacman => pacman::leaving(app, place, counted, stop),
@@ -463,7 +501,8 @@ impl Installed {
                 is_by_name: true,
             })
         });
-        folders.collect()
+        let beside = (app.tool == Tool::AppImage).then(|| appimage::folders(app));
+        folders.chain(beside.into_iter().flatten()).collect()
     }
 }
 

@@ -26,6 +26,9 @@ app-places = [
     "~/.config", "~/.local/share", "~/.local/state", "~/.cache", "~/.var/app", "~/snap",
 ]
 
+# Where people keep AppImages, besides Downloads.
+image-places = ["~/Applications", "~/AppImages", "~/.local/bin", "~/bin"]
+
 # Folders with keys, passwords and browser profiles: always protected, and only
 # their size is looked at. These are the places where programs keep their settings
 # and data, for normal programs, Snap (per version) and Flatpak.
@@ -2252,6 +2255,18 @@ name = "<App>"
 verdict = "review"
 what = "The app itself, <package> from <tool>"
 if-removed = "It can't be restored from the Trash. You can install it again"
+
+[app.file]
+name = "<App>"
+verdict = "review"
+what = "The app itself, an AppImage: all of it is in this file"
+if-removed = "You have to download it again if you want the app"
+
+[app.menu]
+name = "<App> menu entry"
+verdict = "review"
+what = "Shows <App> in your menu, and starts nothing else"
+if-removed = "<App> isn't in your menu any more"
 
 [app.data]
 name = "<App> settings and data"

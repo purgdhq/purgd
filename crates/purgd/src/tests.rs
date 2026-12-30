@@ -1925,6 +1925,25 @@ fn remove_shows_all_of_an_app_and_asks_once() {
 }
 
 #[test]
+fn an_app_image_is_moved_and_not_removed_with_a_tool() {
+    let start = "\x7fELF\x02\x01\x01\0AI\x02";
+    let fixture = Fixture::new().with_apps();
+    let fixture = fixture.text("me/Applications/Cider.AppImage", start);
+    let engine = Demo::engine(&fixture);
+    let demo = Demo { fixture, engine };
+    let shown = demo.show("remove cider", Some(90), &[CLEAN, YES]);
+    shown.has(&[
+        "  An AppImage.",
+        "Cider.AppImage\n",
+        "┃ c cleans 1 item",
+        "to the Trash?",
+        "✓  Moved ",
+    ]);
+    assert!(shown.is_done && !demo.path("Applications/Cider.AppImage").exists());
+    demo.plain("trash").has(&["Cider"]);
+}
+
+#[test]
 fn remove_with_yes_takes_only_the_named_apps() {
     let demo = Demo::with_apps();
     let (removed, is_done) = demo.json("remove slack clock --yes");

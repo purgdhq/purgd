@@ -35,7 +35,7 @@ fn store(fixture: &Fixture) -> Store {
 
 fn put(trash: &Trash, store: &Store, path: &Path) -> Result<Action, Why> {
     let id = fs::symlink_metadata(path).map_or((0, 0), |meta| (meta.dev(), meta.ino()));
-    trash.trash(store, path, id, "Something")
+    trash.trash(store, path, id, "Something", None)
 }
 
 fn only(items: Vec<TrashItem>) -> TrashItem {

@@ -152,7 +152,7 @@ impl List<'_> {
         if let Some(app) = finding
             .app
             .as_ref()
-            .filter(|_| self.tree.item(i).group == Group::App)
+            .filter(|app| self.tree.item(i).group == Group::App && !app.is_file())
         {
             return screen.about_row("", &about(app), "");
         }

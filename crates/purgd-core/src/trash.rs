@@ -18,6 +18,7 @@ use rustix::fs::{self as unix, AtFlags, CWD, Dir, FileType, Mode, OFlags, Rename
 use rustix::fs::{ResolveFlags, Stat};
 use rustix::io::Errno;
 
+use crate::apps::App;
 use crate::failure::Failure;
 use crate::platform::{BLOCK, FileId, Home, Mount};
 use crate::store::{Action, Status, Store, StoreError, What};
@@ -87,9 +88,18 @@ impl<'a> Trash<'a> {
     }
 
     /// Only if it still is the one with this `id`. Its space is not free yet.
-    pub fn trash(&self, store: &Store, path: &Path, id: FileId, item: &str) -> Result<Action> {
+    /// If it is an app, the log has to say so, as it can leave something behind.
+    pub fn trash(
+        &self,
+        store: &Store,
+        path: &Path,
+        id: FileId,
+        item: &str,
+        app: Option<&App>,
+    ) -> Result<Action> {
         logged(store, What::Clean, path, |action| {
             action.item = Some(item.to_owned());
+            action.app = app.cloned();
             let (parent, name) = split(path)?;
             if path.starts_with(&self.path) || self.path.starts_with(path) {
                 return Err(TrashError::InTrash);

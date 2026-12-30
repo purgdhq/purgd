@@ -156,9 +156,14 @@ impl<'v> Tree<'v> {
         self.item(i).group.can_go()
     }
 
-    /// Not the row that stands for all of it.
+    /// One that its package tool removes, and not the row that stands for all of it.
     pub(super) fn is_app(&self, i: usize) -> bool {
-        self.item(i).group == Group::App && self.can_tick(i)
+        let is_file = self
+            .finding(i)
+            .app
+            .as_ref()
+            .is_some_and(|app| app.is_file());
+        self.item(i).group == Group::App && self.can_tick(i) && !is_file
     }
 
     /// What belongs to the app that this row stands for.

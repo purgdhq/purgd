@@ -46,6 +46,8 @@ pub enum Source {
     Unknown,
     /// An app itself, which its package tool removes.
     App,
+    /// A file of an app that no tool installed, so it goes to the Trash.
+    AppFile,
     /// What an app that goes keeps in the home, and no entry offers.
     OfApp,
 }

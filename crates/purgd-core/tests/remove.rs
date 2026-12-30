@@ -5,7 +5,9 @@ mod common;
 
 use std::collections::HashSet;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 use common::{engine, home, write, write_rules};
 use purgd_core::clean::{Plan, Step};
@@ -786,4 +788,124 @@ fn dnf_stops_if_more_would_go_than_was_shown() {
     };
     assert!(why.error.contains("has changed since it was shown"));
     assert!(!fixture.root().join("removed").exists());
+}
+
+/// Cider in one file, with two entries in the menu, and an app that isn't one.
+fn cider() -> Fixture {
+    let fixture = Fixture::new().with_apps();
+    let image = home(&fixture).join("Applications/Cider-2.AppImage");
+    let (path, menu) = (image.display(), "me/.local/share/applications");
+    let entry = |name: &str, lines: &str| {
+        format!("[Desktop Entry]\nType=Application\nName={name}\n{lines}\n")
+    };
+    let main = format!(
+        "TryExec={path}\nExec=env A=b \"{path}\" %U\nStartupWMClass=Cider\n
+        [Desktop Action Remove]\nExec=/usr/lib/remover \"{path}\""
+    );
+    let other = format!("Exec={path}\n[Desktop Action Else]\nExec=/usr/bin/else");
+    fixture
+        .text(
+            "me/Applications/Cider-2.AppImage",
+            "\x7fELF\x02\x01\x01\0AI\x02 and more",
+        )
+        .text("me/Applications/notes.AppImage", "only called like one")
+        .text(
+            &format!("{menu}/a1b2-cider.desktop"),
+            &entry("Cider", &main),
+        )
+        .text(&format!("{menu}/more.desktop"), &entry("More", &other))
+        .text("me/.config/Cider/a", "mine")
+        .text("me/Applications/Cider-2.AppImage.home/.config/b", "mine")
+}
+
+#[test]
+fn an_app_image_goes_to_the_trash_with_its_entry() {
+    let fixture = cider();
+    let engine = engine(&fixture);
+    let (image, menu) = (
+        "me/Applications/Cider-2.AppImage",
+        "me/.local/share/applications/a1b2-cider.desktop",
+    );
+    for name in ["cider", "cider-2", "Cider-2.AppImage"] {
+        let found = leaving(&engine, &[name]).unwrap();
+        let mut expected = owned(&[
+            (Group::App, image),
+            (Group::App, menu),
+            (Group::Review, "me/.config/Cider"),
+            (Group::Review, "me/Applications/Cider-2.AppImage.home"),
+        ]);
+        let mut rows = rows(&found, &fixture);
+        rows[2..].sort_by(|(_, one), (_, other)| one.cmp(other));
+        expected[2..].sort_by(|(_, one), (_, other)| one.cmp(other));
+        assert_eq!(rows, expected, "{name}");
+    }
+    assert!(leaving(&engine, &["notes"]).is_err());
+
+    let found = leaving(&engine, &["cider"]).unwrap();
+    // Without a look, its settings stay.
+    let items: HashSet<_> = found.apps[0].items.iter().copied().collect();
+    let plan = found.plan(&items, &HashSet::new());
+    let paths = [image, menu].map(|path| fixture.root().join(path));
+    assert_eq!(common::moved(&engine, &plan), paths);
+    let left = engine.gone().unwrap();
+    assert_eq!(left.apps[0].app.app.name, "Cider");
+    assert_eq!(left.apps[0].items.len(), 2);
+
+    let trash = engine.trash().unwrap();
+    let trash: Vec<_> = trash.iter().collect();
+    engine.restore(&trash, &mut |_| {}).unwrap();
+    assert!(paths.iter().all(|path| path.exists()));
+    assert!(engine.gone().unwrap().apps.is_empty());
+    let found = leaving(&engine, &["cider"]).unwrap();
+    assert_eq!(common::moved(&engine, &plan_all(&found)).len(), 4);
+}
+
+#[test]
+fn an_app_image_that_changed_or_has_to_stay_stays() {
+    let fixture = cider();
+    let engine = engine(&fixture);
+    let image = home(&fixture).join("Applications/Cider-2.AppImage");
+    let found = leaving(&engine, &["cider"]).unwrap();
+    let all: HashSet<_> = found.apps[0].items.iter().copied().collect();
+
+    // Without the app, nothing of it goes.
+    let others: HashSet<_> = found.apps[0].items[1..].iter().copied().collect();
+    let plan = found.plan(&others, &others);
+    assert_eq!(plan.ready().count(), 0);
+    assert_eq!(reasons(&plan)[0], "Cider stays, so this does too.");
+
+    let plan = found.plan(&all, &all);
+    fs::write(&image, "something else now").unwrap();
+    assert!(common::moved(&engine, &plan).is_empty());
+
+    let fixture = cider();
+    let engine = common::engine(&fixture);
+    let plan_before = leaving(&engine, &["cider"]).unwrap();
+    let plan = plan_all(&plan_before);
+    write_rules(
+        &fixture,
+        "[[entry]]\npath = \"~/Applications\"\nverdict = \"keep\"\n",
+    );
+    assert!(common::moved(&engine, &plan).is_empty());
+}
+
+#[test]
+fn an_app_image_that_runs_stays() {
+    let fixture = cider();
+    let image = home(&fixture).join("Applications/Cider-2.AppImage");
+    // A real program, so that it can run.
+    let mut program = fs::read("/bin/sh").unwrap();
+    program[8..11].copy_from_slice(b"AI\x02");
+    fs::write(&image, program).unwrap();
+    fs::set_permissions(&image, PermissionsExt::from_mode(0o755)).unwrap();
+    let mut command = Command::new(&image);
+    let command = command.args(["-c", "read line"]).stdin(Stdio::piped());
+    let running = Running(command.spawn().unwrap());
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["cider"]).unwrap();
+    assert!(found.apps[0].app.why_not_now().is_some());
+    assert_eq!(plan_all(&found).ready().count(), 0);
+    drop(running);
+    let found = leaving(&engine, &["cider"]).unwrap();
+    assert_eq!(plan_all(&found).ready().count(), 4);
 }

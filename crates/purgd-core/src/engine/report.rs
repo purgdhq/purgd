@@ -28,7 +28,7 @@ const SHARED: u64 = 1_000_000;
 pub enum Group {
     Safe,
     Review,
-    /// An app itself. Its package tool removes it, and it can't come back from the Trash.
+    /// An app itself. If a package tool removes it, it can't come back from the Trash.
     App,
     /// purgd can't tell whether it can go, so only the user decides, and it is never in what can
     /// be freed.
@@ -187,7 +187,7 @@ impl Found<'_> {
         let short = lock.as_ref().map(|lock| lock.short);
         let cannot_move = short.or_else(|| cannot_move(finding).filter(|_| !is_unknown));
         let group = match finding.verdict {
-            _ if finding.source == Source::App => Group::App,
+            _ if matches!(finding.source, Source::App | Source::AppFile) => Group::App,
             _ if finding.is_main_folder() => Group::Unknown,
             Verdict::Keep | Verdict::Protected => Group::Kept,
             _ if inside.is_none() || entry.tool_command.is_some() => Group::System,

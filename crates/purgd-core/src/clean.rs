@@ -20,7 +20,7 @@ use crate::failure::{Failure, Reason};
 use crate::leftovers::versions::{is_version, old_versions};
 use crate::platform::{FileId, OpenFiles};
 use crate::store::{Action, Status, Store, What};
-use crate::trash::Trash;
+use crate::trash::{Trash, TrashError};
 use crate::unknown;
 use crate::walker;
 
@@ -51,10 +51,9 @@ impl Plan {
     /// Apps come first, as what belongs to them only goes once they are gone. If one stays, so does
     /// all that is its own.
     pub(crate) fn put_apps_first(&mut self) {
-        let is_leaving = |item: &&PlanItem| item.is_app() && item.step == Step::Ready;
-        let leaving = self.items.iter().filter(is_leaving);
-        let leaving: Vec<_> = leaving.filter_map(|item| item.app.clone()).collect();
-        for item in self.items.iter_mut().filter(|item| !item.is_app()) {
+        let ready = self.items.iter().filter(|item| item.step == Step::Ready);
+        let leaving: Vec<_> = ready.filter_map(|item| item.itself().cloned()).collect();
+        for item in self.items.iter_mut().filter(|item| item.itself().is_none()) {
             if let Some(app) = &item.app
                 && !app.is_gone
                 && !leaving.iter().any(|other| Arc::ptr_eq(app, other))
@@ -63,7 +62,9 @@ impl Plan {
                 item.step = Step::Refused(Failure::new(error, "").into());
             }
         }
-        self.items.sort_by_key(|item| !item.is_app());
+        // Those with a package tool are removed before anything moves.
+        self.items
+            .sort_by_key(|item| (!item.is_app(), item.itself().is_none()));
     }
 
     /// Puts one more in its place in the order, after all that is inside it. It must not be in
@@ -130,6 +131,16 @@ impl PlanItem {
     /// Then its package tool removes it, and it can't come back from the Trash.
     pub fn is_app(&self) -> bool {
         self.source == Source::App
+    }
+
+    /// The app that this is, however it goes.
+    fn itself(&self) -> Option<&Arc<Leaving>> {
+        let is_file = |app: &&Arc<Leaving>| {
+            self.source == Source::AppFile && app.files().next() == Some(&*self.path)
+        };
+        self.app
+            .as_ref()
+            .filter(|app| self.is_app() || is_file(app))
     }
 }
 
@@ -288,7 +299,11 @@ fn next_step(finding: &Finding, checks: Checks, is_confirmed: bool) -> Step {
         CANNOT_READ
     } else if let Err(reason) = check_unused(&finding.path, open, watch) {
         return Step::Refused(reason);
-    } else if finding.verdict == Verdict::Review && !is_confirmed {
+    } else if finding.verdict == Verdict::Review
+        && !is_confirmed
+        // The user named the app.
+        && finding.source != Source::AppFile
+    {
         return Step::Refused(Reason::NeedsLook);
     } else {
         return Step::Ready;
@@ -341,7 +356,13 @@ pub fn apply(
         }
         let action = match checked {
             Ok(()) => trash
-                .trash(store, &item.path, item.id, &item.name)
+                .trash(
+                    store,
+                    &item.path,
+                    item.id,
+                    &item.name,
+                    item.itself().map(|app| &app.app),
+                )
                 .unwrap_or_else(|error| failed(item, error.into())),
             Err(reason) => {
                 let action = failed(item, reason.into());
@@ -387,13 +408,23 @@ fn check(
     let watch = Watch { stop, on_file };
     let look = || Ok::<_, Reason>(OpenFiles::current().map_err(Failure::from)?);
     if let Some(app) = &item.app
+        && item.itself().is_none()
         && app.app.needs_files(computer)
     {
         let error = format!("{} is still there, so this stays.", app.app.name);
         return Err(Failure::new(error, "").into());
     }
+    if item.source == Source::AppFile {
+        if let Some(entry) = catalog.kept_of_app(path) {
+            return Err(must_stay(entry));
+        } else if !item.app.as_ref().is_some_and(|app| app.has_file(path)) {
+            return Err(Failure::from(TrashError::ChangedSinceScan).into());
+        }
+        return check_unused(path, &look()?, watch);
+    }
     if item.source == Source::OfApp {
-        return check_of_app(path, catalog, &look()?, watch);
+        let is_beside = item.app.as_ref().is_some_and(|app| app.is_next_to_it(path));
+        return check_of_app(path, is_beside, catalog, &look()?, watch);
     }
     if let Some(last_change) = item.picked {
         if let Some(lock) = unknown::lock(path, catalog) {
@@ -449,6 +480,7 @@ fn check(
 /// or that the user keeps. See safety rule 3.
 fn check_of_app(
     path: &Path,
+    is_beside: bool,
     catalog: &Catalog,
     open: &OpenFiles,
     watch: Watch,
@@ -456,7 +488,7 @@ fn check_of_app(
     let mut places = catalog.app_places.iter();
     let is_place = places.any(|place| place.starts_with(path));
     let mut places = catalog.app_places.iter();
-    if is_place || !places.any(|place| path.starts_with(place)) {
+    if is_place || !is_beside && !places.any(|place| path.starts_with(place)) {
         return Err(Failure::new("It isn't a folder of an app.", "").into());
     }
     let mut stays = catalog.kept_of_app(path).cloned();

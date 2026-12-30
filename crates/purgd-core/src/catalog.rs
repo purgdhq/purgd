@@ -115,6 +115,8 @@ struct Sensitive {
 pub(crate) struct BuiltIn {
     #[serde(rename = "app-places")]
     app_places: Vec<Pattern>,
+    #[serde(rename = "image-places")]
+    image_places: Vec<Pattern>,
     sensitive: Vec<Sensitive>,
     pub entry: Vec<Entry>,
     pub build: Vec<Build>,
@@ -129,6 +131,8 @@ pub(crate) struct BuiltIn {
 #[serde(deny_unknown_fields)]
 pub(crate) struct OfApps {
     pub itself: Entry,
+    pub file: Entry,
+    pub menu: Entry,
     pub data: Entry,
     pub cache: Entry,
 }
@@ -172,6 +176,7 @@ pub(crate) static PRIVATE: LazyLock<Entry> = LazyLock::new(|| Entry {
 pub struct Catalog {
     pub(crate) home: PathBuf,
     pub(crate) app_places: Vec<PathBuf>,
+    image_places: Vec<PathBuf>,
     pub(crate) versions: Vec<Placed>,
     built_in: Vec<Entry>,
     rules: Vec<Entry>,
@@ -301,7 +306,11 @@ impl Catalog {
         built_in.retain(|entry| entry.variable.is_none() || !is_usual(&entry.path));
         Self {
             home: home.path.clone(),
-            app_places: app_places(home),
+            app_places: exact(&BUILT_IN.app_places, home)
+                // With settings right in the home, everything there would be of an app.
+                .filter(|place| !home.path.starts_with(place))
+                .collect(),
+            image_places: exact(&BUILT_IN.image_places, home).collect(),
             versions: versions::placed(&trusted),
             built_in,
             rules: Vec::new(),
@@ -534,6 +543,13 @@ impl Catalog {
         downloads.any(|(_, folder)| file.parent() == Some(&*folder))
     }
 
+    /// Where people keep AppImages.
+    pub(crate) fn image_places(&self) -> impl Iterator<Item = PathBuf> {
+        let downloads = self.known().filter(|(entry, _)| entry.is_downloads());
+        let downloads = downloads.map(|(_, folder)| folder);
+        self.image_places.iter().cloned().chain(downloads)
+    }
+
     fn is_rule(&self, entry: &Entry) -> bool {
         self.rules.iter().any(|rule| std::ptr::eq(rule, entry))
     }
@@ -588,15 +604,13 @@ pub(crate) fn capital(name: &str) -> String {
     first.chain(letters).collect()
 }
 
-fn app_places(home: &Home) -> Vec<PathBuf> {
+/// Where these are for this user.
+fn exact(places: &[Pattern], home: &Home) -> impl Iterator<Item = PathBuf> {
     let itself = [Pattern::exactly("/")];
-    let places = BUILT_IN.app_places.iter();
-    let places = places.flat_map(|place| place.places(home, &itself));
-    let places = places.filter_map(|place| place.as_path());
-    // With settings right in the home, everything there would be of an app.
-    places
-        .filter(|place| !home.path.starts_with(place))
-        .collect()
+    let places = places
+        .iter()
+        .flat_map(move |place| place.places(home, &itself));
+    places.filter_map(|place| place.as_path())
 }
 
 /// Also the folders that are always protected.

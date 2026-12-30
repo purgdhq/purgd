@@ -196,7 +196,10 @@ fn head(found: &Found, report: &Report, is_clear: bool) -> Line {
     match &found.apps[..] {
         [only] => {
             let App { name, tool, .. } = &only.app.app;
-            let text = format!("  Installed with {}.", tool.name());
+            let text = match only.app.is_file() {
+                true => "  An AppImage.".to_owned(),
+                false => format!("  Installed with {}.", tool.name()),
+            };
             vec![
                 plain("   "),
                 bold(name),

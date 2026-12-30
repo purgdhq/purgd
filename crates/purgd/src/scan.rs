@@ -6,10 +6,10 @@ use purgd_core::engine::{Engine, Failure, Found, Group, Progress, Report, quote}
 use serde_json::json;
 
 use crate::Outcome;
-use crate::explain::system;
 use crate::list::{End, List};
 use crate::screen::{
-    FEW, Line, Screen, Span, alarm, bar, bold, dim, green, look_first, next, plain, yellow,
+    FEW, Line, Screen, Span, alarm, bar, bold, dim, green, look_first, next, plain, width_of_line,
+    yellow,
 };
 use crate::text::{count, names, shorten, size, width_of};
 
@@ -111,20 +111,19 @@ pub fn find_one<'e>(
     }
     let found = last_scan(engine, screen, None, false)?;
     let item = found.report().look_up(text, &home)?;
-    let is_scanned = true;
-    if let Some(item) = item {
-        return Ok(One {
-            found,
-            item,
-            is_scanned,
-        });
-    }
-    // It can be new since then, or something that has to stay, which isn't saved.
-    let found = match found.saved {
-        Some(_) => scan_now(engine, screen, None)?,
-        None => found,
+    let (found, item) = match item {
+        Some(item) => (found, item),
+        None => {
+            // It can be new since then, or something that has to stay, which isn't saved.
+            let found = match found.saved {
+                Some(_) => scan_now(engine, screen, None)?,
+                None => found,
+            };
+            let item = found.report().find(text, &home)?;
+            (found, item)
+        }
     };
-    let item = found.report().find(text, &home)?;
+    let is_scanned = true;
     Ok(One {
         found,
         item,
@@ -173,8 +172,8 @@ fn took(what: &str, seconds: f64) -> Line {
 /// With the first of the `details` that fits.
 pub fn in_progress(sign: Span, name: &str, details: &[Line], screen: &Screen) -> Vec<Line> {
     let start = vec![sign, plain(format!("  {name}  "))];
-    let used = start.iter().map(Span::width).sum();
-    let line = [start, screen.first_that_fits(details, used)].concat();
+    let details = screen.first_that_fits(details, width_of_line(&start));
+    let line = [start, details].concat();
     let stop = vec![dim("   Ctrl+C stops it.")];
     vec![Vec::new(), line, Vec::new(), stop]
 }
@@ -213,7 +212,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
         if screen.options.quiet {
             let trash = in_trash(&report);
             let trash = trash.map(|text| [vec![plain(BESIDE)], text].concat());
-            screen.print_all(sums(&report).into_iter().chain(trash).collect());
+            screen.print_all(sums(&report, screen).into_iter().chain(trash).collect());
             return Ok(true);
         }
         let bytes = size(report.scanned_bytes);
@@ -222,7 +221,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
             None => bytes,
         };
         let mut head = vec![Vec::new(), took(&what, report.seconds)];
-        let sums = sums(&report);
+        let sums = sums(&report, screen);
         if !sums.is_empty() {
             head.extend([vec![Vec::new()], sums].concat());
         }
@@ -266,7 +265,6 @@ fn print_all(list: &List, found: &Found, report: &Report, screen: &mut Screen) {
         lines.push(Vec::new());
         lines.extend(list.lines(screen));
     }
-    lines.extend(screen.page(&[system(report, screen)]));
     if let Some(note) = in_use_note(found, report, screen) {
         lines.extend([Vec::new(), note]);
     }
@@ -288,14 +286,13 @@ pub fn in_use_note(found: &Found, report: &Report, screen: &Screen) -> Option<Li
     let items = report.in_use();
     let named = items.iter().map(|item| report.items[*item].finding);
     let mut all: Vec<_> = named.clone().map(|f| f.entry.name.clone()).collect();
-    let text = match all.len() {
+    let (stay, they_are) = match all.len() {
         0 => return None,
-        1 => format!("   {} stays, because it is in use.", all[0]),
-        many => format!(
-            "   {} stay, because they are in use.",
-            names(&all, many, " and ")
-        ),
+        1 => ("stays", "it is"),
+        _ => ("stay", "they are"),
     };
+    let who = names(&all, all.len(), " and ");
+    let text = format!("   {who} {stay}, because {they_are} in use.");
     // Two with the same name would not say which.
     all.sort_unstable();
     all.dedup();
@@ -305,10 +302,6 @@ pub fn in_use_note(found: &Found, report: &Report, screen: &Screen) -> Option<Li
     }
     let freed: Vec<_> = items.iter().copied().zip(named.map(|f| f.freed)).collect();
     let (number, bytes) = (count(items.len(), "item"), size(found.bytes(&freed)));
-    let (stay, they_are) = match items.len() {
-        1 => ("stays", "it is"),
-        _ => ("stay", "they are"),
-    };
     let text = format!("   {number}, {bytes}, {stay} because {they_are} in use.");
     Some(vec![dim(text + "  See which: purgd explain")])
 }
@@ -349,22 +342,22 @@ pub fn all_tidy(found: &Found, report: &Report) -> Line {
     vec![green("✓  "), bold(text)]
 }
 
-/// Only the groups with something in them.
-fn sums(report: &Report) -> Vec<Line> {
+/// Only the groups with something in them, in one line if there is room.
+fn sums(report: &Report, screen: &Screen) -> Vec<Line> {
     let groups = [
-        (green("Safe to clean"), report.safe),
+        (green("Safe"), report.safe),
         (yellow("Needs a look"), report.review),
+        (plain("Unknown"), report.unknown),
     ];
-    let groups = groups.into_iter().filter(|(_, sum)| sum.items > 0);
-    let lines = groups.map(|(name, sum)| {
-        let (bytes, items) = (bold(size(sum.bytes)), dim(count(sum.items, "item")));
-        vec![plain("   "), name.left(16), bytes.right(8), items.right(11)]
-    });
-    let mut lines: Vec<_> = lines.collect();
-    if report.unknown.items > 0 {
-        let bytes = bold(size(report.unknown.bytes)).right(8);
-        let decide = dim("   you decide");
-        lines.push(vec![plain("   "), plain("Unknown").left(16), bytes, decide]);
+    let mut lines: Vec<Line> = Vec::new();
+    for (name, sum) in groups.into_iter().filter(|(_, sum)| sum.items > 0) {
+        let group = vec![plain("   "), name, plain(" "), bold(size(sum.bytes))];
+        let width = width_of_line(&group);
+        let fits = |line: &Line| screen.is_piped() || width_of_line(line) + width < screen.width;
+        match lines.last_mut().filter(|line| fits(line)) {
+            Some(line) => line.extend(group),
+            None => lines.push(group),
+        }
     }
     lines
 }
@@ -380,7 +373,7 @@ const BESIDE: &str = "   ";
 
 /// The line of a scan with the Trash, or both below each other if there is no room.
 pub fn beside_scan(scan: Line, trash: &Line, screen: &Screen) -> Vec<Line> {
-    let used = scan.iter().map(Span::width).sum();
+    let used = width_of_line(&scan);
     let beside = [vec![plain(BESIDE)], trash.clone()].concat();
     let fits = screen.is_piped()
         || !screen

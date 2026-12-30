@@ -144,7 +144,7 @@ impl<'v> Tree<'v> {
     /// Whether purgd knows it and offers it, so that ticks on the whole are about all that is
     /// inside. Of everything else the user has to tick each thing themselves.
     pub(super) fn is_offered(&self, i: usize) -> bool {
-        matches!(self.item(i).group, Group::Safe | Group::Review)
+        self.item(i).group.can_go()
     }
 
     /// What this is right inside of.

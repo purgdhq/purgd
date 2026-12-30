@@ -86,6 +86,7 @@ impl Engine {
         let mut found = self.look_at(items, show, &|_| {})?;
         (found.folder, found.saved) = (folder, Some(saved.time));
         found.hidden = saved.hidden;
+        found.no_row = (saved.folder == found.folder).then_some(saved.no_row);
         Ok(Some(found))
     }
 
@@ -288,6 +289,7 @@ impl Engine {
             bytes,
             assessment,
             smaller,
+            no_row: None,
             open,
             hidden,
             not_compared,

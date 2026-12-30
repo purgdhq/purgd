@@ -88,7 +88,7 @@ purgd cleans only inside your home folder. For the rest, it shows the command if
 |---|---|
 | `purgd scan` | Lists what takes space, to explain, choose and clean right there |
 | `purgd scan <folder>` | The same for one folder, such as `.` or `~/dev` |
-| `purgd explain` | Shows what stays, and why: in use, system and hidden space |
+| `purgd explain` | Shows what stays, and why: in use, system, apps, small things and hidden space |
 | `purgd explain <item>` | Explains one item, and what happens if it goes |
 | `purgd explain hidden` | Says where used space is that no file accounts for |
 | `purgd clean` | Shows what goes, from the last scan, asks, then moves it to the Trash |

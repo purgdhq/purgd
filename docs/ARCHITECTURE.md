@@ -32,7 +32,7 @@ Planned, not there yet: `purgd-app`, the desktop app, and `purgd-helper`, the re
 | `downloads` | *Which downloads aren't needed any more?* | Old installers and disk images (`downloads/packages.rs` for `.deb`), and copies of files that are elsewhere (`downloads/copies.rs`). [More below](#downloads). |
 | `clean` | *Remove it safely.* | Builds a plan (ready or refused, with reasons), then checks each item again at the moment it moves (`clean/look.rs`). On btrfs and XFS, space shared with other files isn't counted as freed (`clean/fiemap.rs`, the only `unsafe` in purgd). |
 | `trash` | *Remove it, but keep it.* | purgd's own freedesktop Trash: moves with `openat2` and `renameat2`, refuses symlinks anywhere in the path and other drives. Restore and permanent delete act only on items as they were listed. |
-| `store` | *What happened before?* | SQLite in `$XDG_DATA_HOME/purgd`: the totals of each scan, where the last one found something (never what), the action log (every move, restore and delete), remembered reviews, and how the list was sorted last. Migrations are `store/N.sql`. |
+| `store` | *What happened before?* | SQLite in `$XDG_DATA_HOME/purgd`: the totals of each scan, where the last one found something, the names and sizes of what stays, the action log (every move, restore and delete), remembered reviews, and how the list was sorted last. Migrations are `store/N.sql`. |
 | `engine` | *One door in.* | The single API that front ends call: scan, explain, open a folder, plan, clean, trash, history, rules. Results serialize to JSON for `--json`. |
 
 ### Downloads

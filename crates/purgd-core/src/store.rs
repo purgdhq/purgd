@@ -15,13 +15,13 @@ use rusqlite::{Connection, ErrorCode, Row, params};
 use serde::{Serialize, Serializer};
 
 use crate::assess::Finding;
-use crate::engine::Order;
+use crate::engine::{NoRow, Order};
 use crate::failure::Failure;
 use crate::hidden::Hidden;
 use crate::walker::{DAY, clock, now};
 
 /// Add new steps at the end and never change one that was released.
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     include_str!("store/1.sql"),
     include_str!("store/2.sql"),
     include_str!("store/3.sql"),
@@ -29,6 +29,7 @@ const MIGRATIONS: [&str; 7] = [
     include_str!("store/5.sql"),
     include_str!("store/6.sql"),
     include_str!("store/7.sql"),
+    include_str!("store/8.sql"),
 ];
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
@@ -159,6 +160,7 @@ pub(crate) struct SavedScan {
     pub knowledge: u64,
     pub items: BTreeSet<PathBuf>,
     pub hidden: Hidden,
+    pub no_row: NoRow,
 }
 
 #[derive(Debug)]
@@ -222,13 +224,16 @@ impl Store {
             tx.execute(&query, [bytes(&scan.folder)])?;
         }
         let hidden = serde_json::to_string(&scan.hidden).unwrap_or_default();
+        let no_row = serde_json::to_string(&scan.no_row).unwrap_or_default();
         tx.execute(
-            "INSERT INTO saved_scans VALUES (?, ?, ?, ?)",
+            "INSERT INTO saved_scans (folder, time, knowledge, hidden, no_row)
+                VALUES (?, ?, ?, ?, ?)",
             params![
                 bytes(&scan.folder),
                 scan.time,
                 scan.knowledge as i64,
-                hidden
+                hidden,
+                no_row,
             ],
         )?;
         let mut add = tx.prepare("INSERT OR REPLACE INTO places VALUES (?, ?)")?;
@@ -247,15 +252,17 @@ impl Store {
         now: i64,
         knowledge: u64,
     ) -> Result<Option<SavedScan>> {
-        let query = "SELECT folder, time, hidden, knowledge FROM saved_scans ORDER BY time DESC";
+        let query = "SELECT folder, time, hidden, knowledge, no_row FROM saved_scans
+            ORDER BY time DESC";
         let mut query = self.db.prepare(query)?;
         let rows = query.query_map([], |row| {
-            let hidden: String = row.get(2)?;
+            let (hidden, no_row): (String, String) = (row.get(2)?, row.get(4)?);
             Ok(SavedScan {
                 folder: OsString::from_vec(row.get(0)?).into(),
                 time: row.get(1)?,
                 knowledge: number(row, 3)?,
                 hidden: serde_json::from_str(&hidden).unwrap_or_default(),
+                no_row: serde_json::from_str(&no_row).unwrap_or_default(),
                 items: BTreeSet::new(),
             })
         })?;

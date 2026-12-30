@@ -19,7 +19,7 @@ pub use self::choice::{Choice, Order};
 pub use self::find::find;
 pub use self::history::{History, Run};
 pub use self::parts::{Part, Picked};
-pub use self::report::{Group, Item, Report, Rule, Sum};
+pub use self::report::{Group, Item, NoRow, Report, Rule, Stay, Sum};
 pub use self::scan::Progress;
 pub use self::trash::Trashed;
 use crate::assess::Assessment;
@@ -63,8 +63,10 @@ pub struct Found<'a> {
     began: i64,
     bytes: u64,
     assessment: Assessment<'a>,
-    /// How many folders without a row there are, next to those that have one.
+    /// How many folders and files were too small to be judged on their own.
     smaller: usize,
+    /// Of the scan that found these places. A new one works it out itself.
+    no_row: Option<NoRow>,
     open: OpenFiles,
     hidden: Hidden,
     not_compared: BTreeSet<String>,

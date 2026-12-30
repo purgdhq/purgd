@@ -10,12 +10,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use purgd_core::clean::Plan;
-use purgd_core::engine::{
-    Details, Engine, Failure, Found, Group, Order, Picked, Reason, Report, Sum,
-};
+use purgd_core::engine::{Details, Engine, Failure, Found, Group, Order, Picked, Reason, Report};
 
 use self::moving::Going;
 pub use self::moving::{as_json, reason};
+use self::table::Rest;
 use self::tree::{Tree, What};
 use crate::Outcome;
 use crate::explain::comparing;
@@ -36,7 +35,7 @@ pub struct List<'v> {
     /// The names are paths in a folder, so what they are is in the line below the list.
     is_folder: bool,
     /// What has no row. Not if the user named the items.
-    rest: Option<Sum>,
+    rest: Option<Rest>,
     order: Order,
     /// Among the rows.
     at: usize,
@@ -116,7 +115,7 @@ impl<'v> List<'v> {
 
     /// Says how much has no row.
     pub fn with_rest(self) -> Self {
-        let rest = self.tree.report.smaller;
+        let rest = Rest::of(self.tree.report);
         Self { rest, ..self }
     }
 
@@ -223,11 +222,12 @@ impl<'v> List<'v> {
             (View::Card(_), _) => {}
             (View::Question(going), Key::Up | Key::Down) => going.moves.scroll(key == Key::Down),
             (View::Question(_), Key::Escape) => self.view = View::List,
-            (View::Question(going), _) => match turn(&mut going.button, 2, key) {
-                true if going.button == 0 => return Some(Press::Move),
-                true => self.view = View::List,
-                false => {}
-            },
+            (View::Question(going), _) => {
+                if turn(&mut going.button, 2, key) {
+                    let is_yes = going.button == 0;
+                    return Some(if is_yes { Press::Move } else { Press::Leave });
+                }
+            }
         }
         None
     }

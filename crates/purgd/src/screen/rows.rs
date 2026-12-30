@@ -1,13 +1,14 @@
 //! The rows of a list that the user moves in: a box, the size, the name and when.
 
-use purgd_core::engine::Order;
+use std::ops::Range;
 
-use super::{Line, NAME, Screen, Span, bold, dim, plain};
-use crate::text::{ago, shorten, size, width_of};
+use super::{Line, NAME, Screen, bold, dim, plain, width_of_line};
+use crate::screen::Span;
+use crate::text::{shorten, size, width_of};
 
 /// Where the names start.
 pub const START: usize = 17;
-/// Between a size and a name. The sign of an open folder is in the middle of it.
+/// Between a size and a name. The sign of a folder is in the middle of it.
 pub const GAP: &str = "   ";
 /// Room for names, so that short ones don't bring the last column close.
 const SHORTEST: usize = 28;
@@ -26,7 +27,23 @@ pub struct Columns {
 pub struct Place {
     /// How many folders of the list it is in.
     pub depth: usize,
+    pub opens: bool,
     pub is_open: bool,
+}
+
+/// What a list is sorted by.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sorted {
+    Size,
+    Safety,
+    /// The newest or the oldest first, for a window without a column for it.
+    Time(&'static str),
+}
+
+/// The part of a list that is in the window.
+pub struct Shown {
+    pub rows: Range<usize>,
+    all: usize,
 }
 
 impl Columns {
@@ -36,8 +53,7 @@ impl Columns {
             let name = widest.max(SHORTEST) + 2;
             return Self { name, age: AGE + 2 };
         }
-        // A picture never uses the last column.
-        let room = screen.width.saturating_sub(START + 1);
+        let room = room_for_names(screen);
         let name = widest.clamp(SHORTEST, NAME) + 2;
         match name + AGE <= room {
             true => Self { name, age: AGE },
@@ -49,19 +65,18 @@ impl Columns {
         }
     }
 
-    /// Also says how the list is sorted, if that can change.
-    pub fn titles(&self, when: &str, order: Option<Order>) -> Line {
+    /// Also says how the list is sorted.
+    pub fn titles(&self, when: &str, sorted: Sorted) -> Line {
         let sign = |is_it: bool| if is_it { " ↓" } else { "" };
-        let gap = format!("{:<3}", sign(order == Some(Order::Largest)));
-        let item = match order {
-            Some(Order::Safest) => "Item, safest first",
-            // Without a column for it.
-            Some(Order::Oldest) if self.age == 0 => "Item, oldest first",
-            _ => "Item",
+        let gap = format!("{:<3}", sign(sorted == Sorted::Size));
+        let item = match sorted {
+            Sorted::Safety => "Item, safest first".to_owned(),
+            Sorted::Time(first) if self.age == 0 => format!("Item, {first}"),
+            _ => "Item".to_owned(),
         };
         let when = match self.age {
             0 => String::new(),
-            _ => format!("{when}{}", sign(order == Some(Order::Oldest))),
+            _ => format!("{when}{}", sign(matches!(sorted, Sorted::Time(_)))),
         };
         let start = plain(" ".repeat(6));
         let item = dim(item).left(self.name);
@@ -75,16 +90,16 @@ impl Columns {
         bytes: u64,
         place: Place,
         name: &str,
-        time: Option<i64>,
+        age: String,
     ) -> Line {
         let room = self.name.saturating_sub(2);
         // In a narrow window the deepest ones stand no further in, so that their names have room.
         let depth = place.depth.min(room.saturating_sub(SHORTEST / 2) / 2);
         let mut guides = GAP.to_owned() + &"│ ".repeat(depth);
-        if place.is_open {
+        if place.opens {
             // Right before the name, where the guide of the folder around it would be.
             guides = guides.chars().take(GAP.len() + 2 * depth - 2).collect();
-            guides += "▼ ";
+            guides += if place.is_open { "▼ " } else { "▶ " };
         }
         let name = shorten(name, room - 2 * depth);
         let name = if place.is_open {
@@ -92,7 +107,6 @@ impl Columns {
         } else {
             plain(name)
         };
-        let age = time.map_or("unknown".to_owned(), ago);
         let age = if self.age > 0 { age } else { String::new() };
         vec![
             bold(if is_here { " › " } else { "   " }),
@@ -103,26 +117,59 @@ impl Columns {
             dim(age).left(self.age),
         ]
     }
+
+    /// Where the arrows are.
+    pub fn edge(&self) -> usize {
+        START + self.name + if self.age > 0 { self.age + 2 } else { 0 }
+    }
 }
 
-/// Below a list that has more than what is shown.
-pub fn arrows(is_more_above: bool, is_more_below: bool) -> Line {
-    let text = match (is_more_above, is_more_below) {
-        (true, true) => "↑ ↓",
-        (true, false) => "↑",
-        (false, true) => "↓",
-        (false, false) => return Vec::new(),
-    };
-    vec![plain(" ".repeat(START)), dim(text)]
+/// A picture never uses the last column, and the one before it is for the arrows.
+pub fn room_for_names(screen: &Screen) -> usize {
+    screen.width.saturating_sub(START + 2)
+}
+
+impl Shown {
+    pub fn new(rows: Range<usize>, all: usize) -> Self {
+        Self { rows, all }
+    }
+
+    pub fn has_end(&self) -> bool {
+        self.rows.end == self.all
+    }
+
+    /// ↑ beside the first of these `lines` if there is more above, and ↓ beside the last one if
+    /// there is more below.
+    pub fn with_arrows(&self, mut lines: Vec<Line>, edge: usize) -> Vec<Line> {
+        let (is_more_above, is_more_below) = (self.rows.start > 0, !self.has_end());
+        let last = lines.len().saturating_sub(1);
+        let mut add = |at: usize, sign: &str| {
+            if let Some(line) = lines.get_mut(at) {
+                let space = edge.saturating_sub(width_of_line(line));
+                line.push(dim(" ".repeat(space) + sign));
+            }
+        };
+        match last {
+            0 if is_more_above && is_more_below => add(0, "↕"),
+            _ => {
+                if is_more_above {
+                    add(0, "↑");
+                }
+                if is_more_below {
+                    add(last, "↓");
+                }
+            }
+        }
+        lines
+    }
 }
 
 impl Screen {
     /// Where nobody can move to a row to see more: with where it is, beside it or below.
     pub fn row_with_path(&self, mut row: Line, path: &str) -> Vec<Line> {
-        let used: usize = row.iter().map(Span::width).sum();
         let room = match self.is_piped() {
             true => usize::MAX,
-            false => self.width.saturating_sub(used + 3),
+            false => self.width.saturating_sub(width_of_line(&row) + 3),
         };
         if room < SHORTEST / 2 {
             let path = shorten(path, self.width.saturating_sub(START + 1));
@@ -137,9 +184,11 @@ impl Screen {
         self.height.saturating_sub(1 + others).max(1)
     }
 
-    /// The first of the rows that are shown, with the one `at` which the user is among them.
-    pub fn first_row(&self, at: usize, rows: usize, room: usize) -> usize {
-        at.saturating_sub(room / 2).min(rows.saturating_sub(room))
+    /// Of `all` rows those that are shown, with the one `at` which the user is among them.
+    pub fn shown(&self, at: usize, all: usize, others: usize) -> Shown {
+        let room = self.room(others);
+        let first = at.saturating_sub(room / 2).min(all.saturating_sub(room));
+        Shown::new(first..all.min(first + room), all)
     }
 
     /// One line below a list about the row that the user is on: a path, and what is around it.
@@ -158,23 +207,17 @@ impl Screen {
         vec![plain("   "), dim(text)]
     }
 
-    /// Below a list: what the keys do, and last in green what the next one does.
-    pub fn below_list(&self, keys: &str, step: Result<String, &str>) -> Vec<Line> {
+    /// Below a list: what the keys do, and last in green what the next one does. Without a `step`
+    /// its line is empty, so that nothing moves once there is one.
+    pub fn below_list(&self, keys: &str, step: Option<String>) -> Vec<Line> {
         let mut lines = self.about_keys(keys);
         if self.is_tall() {
             lines.push(Vec::new());
         }
-        lines.push(self.first_step(step));
-        lines
-    }
-
-    /// Dim if there is nothing to do yet.
-    fn first_step(&self, step: Result<String, &str>) -> Line {
         let bar = if self.is_fancy { "┃ " } else { "" };
-        match step {
-            Ok(text) => vec![super::next(format!("{bar}{text}"))],
-            Err(text) => vec![dim(format!("   {text}"))],
-        }
+        let step = step.map(|text| vec![super::next(format!("{bar}{text}"))]);
+        lines.push(step.unwrap_or_default());
+        lines
     }
 
     /// What the keys do. A key is never on another line than what it does.

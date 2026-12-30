@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use super::{Line, Screen, Span, Style, bold, green, plain, red};
+use super::{Line, Screen, Span, Style, bold, green, plain, red, width_of_line};
 use crate::keys::{self, Drawn, Key, Keys, Listening};
 use crate::text::{shorten, width_of};
 
@@ -67,12 +67,14 @@ impl Screen {
         }
     }
 
-    /// Buttons are never shortened: people have to see what they can answer.
-    pub fn with_buttons(
+    /// Buttons are never shortened: people have to see what they can answer. `keys` says what the
+    /// keys do.
+    pub fn question(
         &self,
         question: &[Span],
         buttons: &[(Style, &str)],
         at: usize,
+        keys: &str,
     ) -> Vec<Line> {
         let buttons = buttons.iter().enumerate().map(|(i, (style, text))| {
             let button = match i == at {
@@ -83,19 +85,16 @@ impl Screen {
         });
         let buttons: Vec<Line> = buttons.collect();
         let line = [&[bold("?  ")], question].concat();
-        let fits = |line: &Line| {
-            let used: usize = line.iter().map(Span::width).sum();
-            !self.is_terminal || used < self.width
-        };
-        let (row, all) = (buttons.concat(), [&line[..], &buttons.concat()].concat());
-        if self.is_wide() && fits(&all) {
-            return vec![all];
-        }
         let mut lines = self.fold(line, self.width.saturating_sub(1));
-        match fits(&row) {
+        let row = buttons.concat();
+        match !self.is_terminal || width_of_line(&row) < self.width {
             true => lines.push(row),
             false => lines.extend(buttons),
         }
+        if self.is_tall() {
+            lines.push(Vec::new());
+        }
+        lines.extend(self.about_keys(keys));
         lines
     }
 

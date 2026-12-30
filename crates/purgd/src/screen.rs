@@ -26,6 +26,11 @@ pub struct Span(pub Style, pub String);
 
 pub type Line = Vec<Span>;
 
+/// Without the spaces that `paint` puts around a label.
+pub fn width_of_line(line: &[Span]) -> usize {
+    line.iter().map(Span::width).sum()
+}
+
 pub struct Screen {
     pub options: Options,
     /// Paths in here are shown with `~`.
@@ -230,7 +235,7 @@ impl Screen {
     pub fn first_that_fits(&self, lines: &[Line], used: usize) -> Line {
         // A picture never uses the last column.
         let room = self.width.saturating_sub(used + 1);
-        let fits = |line: &&Line| line.iter().map(Span::width).sum::<usize>() <= room;
+        let fits = |line: &&Line| width_of_line(line) <= room;
         lines.iter().find(fits).cloned().unwrap_or_default()
     }
 
@@ -250,7 +255,7 @@ impl Screen {
         // `paint` puts a space on both sides of a label.
         let labels = line.iter().filter(|span| matches!(span.0, Style::Label));
         let spaces = if self.is_fancy { 2 * labels.count() } else { 0 };
-        let used = spaces + line.iter().map(Span::width).sum::<usize>();
+        let used = spaces + width_of_line(&line);
         let Some(Span(style, text)) = line.pop_if(|_| self.is_terminal && used > width) else {
             return vec![line];
         };
@@ -286,7 +291,7 @@ impl Screen {
     fn with_command(&self, shade: Style, title: &[Span], gap: &str, command: &str) -> Vec<Line> {
         let bar = Span(shade, if self.is_fancy { "┃ " } else { "" }.to_owned());
         let start = [std::slice::from_ref(&bar), title].concat();
-        let used = start.iter().map(Span::width).sum::<usize>() + gap.len() + width_of(command);
+        let used = width_of_line(&start) + gap.len() + width_of(command);
         let command = bold(command);
         // A picture never uses the last column.
         match self.is_terminal && used >= self.width {
@@ -368,12 +373,17 @@ impl Screen {
         self.lay_out_at(if self.is_fancy { "  " } else { "" }, parts)
     }
 
+    /// Headings at the very left, with what belongs to them three cells in.
+    pub fn sections(&self, parts: &[Vec<Line>]) -> Vec<Line> {
+        self.lay_out_at("", parts)
+    }
+
     /// In line with a list and what is above it.
     pub fn page(&self, parts: &[Vec<Line>]) -> Vec<Line> {
         self.lay_out_at("   ", parts)
     }
 
-    pub fn lay_out_at(&self, start: &str, parts: &[Vec<Line>]) -> Vec<Line> {
+    fn lay_out_at(&self, start: &str, parts: &[Vec<Line>]) -> Vec<Line> {
         let mut parts = parts.to_vec();
         let widest = column(&parts);
         let spans = parts.iter_mut().flatten().flatten();

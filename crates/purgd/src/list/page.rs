@@ -4,8 +4,7 @@ use super::tree::Tick;
 use super::{List, View};
 use crate::explain::card;
 use crate::scan::beside_scan;
-use crate::screen::rows::arrows;
-use crate::screen::{FEW, Line, Screen, Span, dim, label, plain, yellow};
+use crate::screen::{FEW, Line, Screen, Span, dim, label, plain, width_of_line, yellow};
 
 impl List<'_> {
     pub(super) fn picture(&self, screen: &Screen) -> Vec<Line> {
@@ -46,8 +45,7 @@ impl List<'_> {
     pub(super) fn head(&self, screen: &Screen) -> Vec<Line> {
         let mut head = self.head[..self.head.len().min(2)].to_vec();
         if let Some(line) = head.get_mut(1).filter(|_| self.is_plan) {
-            // `paint` puts a space on both sides of the label.
-            let used = 2 + line.iter().map(Span::width).sum::<usize>();
+            let used = width_of_line(line);
             line.extend(screen.first_that_fits(&[vec![dim("  r scans again")]], used));
         }
         head
@@ -74,43 +72,40 @@ impl List<'_> {
             true => lines.extend(self.head.iter().skip(2).cloned()),
             false => lines.truncate(2),
         }
-        let titles = columns.titles("Last changed", Some(self.order));
+        let titles = columns.titles("Last changed", self.sorted_by());
         lines.extend([Vec::new(), titles]);
         let mut about = self.about(self.here(), &going, screen);
         if let Some(sign) = sign {
             about.splice(..1, [sign, plain("  ")]);
         }
-        let end = [
-            vec![Vec::new(), about, Vec::new()],
-            self.notes(screen),
-            below,
-        ]
-        .concat();
+        let mut notes = self.notes(screen);
+        if !notes.is_empty() {
+            notes.insert(0, Vec::new());
+        }
+        let end = [vec![Vec::new(), about], notes, below].concat();
         let rest = self.rest(screen);
         let all = rows.len() + usize::from(rest.is_some());
-        let room = screen.room(lines.len() + end.len() + 1);
         // The last line belongs to the last row.
         let at = if self.at + 1 == rows.len() {
             all - 1
         } else {
             self.at
         };
-        let first = screen.first_row(at, all, room);
-        let shown = first..rows.len().min(first + room);
-        let is_end = first + room >= all;
-        for (place, i) in shown.clone().zip(&rows[shown.clone()]) {
-            lines.push(self.row(*i, place == self.at, &going, &columns));
-        }
-        lines.extend(rest.filter(|_| is_end));
-        lines.push(arrows(first > 0, !is_end));
-        [lines, end].concat()
+        let shown = screen.shown(at, all, lines.len() + end.len());
+        let numbers = shown.rows.clone();
+        // One more than there are items is the line of the rest.
+        let rows = numbers.map(|place| match rows.get(place) {
+            Some(i) => self.row(*i, place == self.at, &going, &columns),
+            None => rest.clone().unwrap_or_default(),
+        });
+        let rows = shown.with_arrows(rows.collect(), columns.edge());
+        [lines, rows, end].concat()
     }
 
     pub(super) fn keys(&self, screen: &Screen) -> Vec<Line> {
-        let step = match self.is_ticked() {
-            true => Ok(format!("c cleans {}", self.ticked())),
-            false => Err("Tick what can go, then c cleans it"),
-        };
+        let step = self
+            .is_ticked()
+            .then(|| format!("c cleans {}", self.ticked()));
         let mut nodes = self.tree.rows().iter().map(|i| self.tree.node(*i));
         let opens = if nodes.any(|node| node.opens) {
             " → opens,"

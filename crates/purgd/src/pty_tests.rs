@@ -819,7 +819,7 @@ fn a_list_stays_where_it_is_while_its_keys_change() {
     });
 }
 
-/// The arrows say where there is more, and take one line from the first row to the last.
+/// The arrows say where there is more, at the end of the first and of the last row.
 #[test]
 fn a_list_that_scrolls_ends_with_its_hint_in_every_window() {
     for (columns, rows) in [(80, 24), (45, 16)] {
@@ -832,22 +832,34 @@ fn a_list_that_scrolls_ends_with_its_hint_in_every_window() {
             let text = lines.join("\n");
             assert!(last.unwrap().starts_with("┃ c cleans "), "{text}");
             assert!(lines.len() <= rows.into(), "{text}");
-            let is_arrow = |line: &&str| ["↑", "↓", "↑ ↓"].contains(line);
-            let mut places = lines.iter().map(|line| line.trim()).enumerate();
-            places
-                .find(|(_, line)| is_arrow(line))
-                .map(|(i, line)| (i, line.to_owned()))
+            let place = |sign: char| {
+                let line = |line: &String| line.trim_end().ends_with(sign);
+                let i = lines.iter().position(line)?;
+                Some((i, lines[i].trim_end().chars().count()))
+            };
+            (place('↑'), place('↓'))
         };
-        let (place, first) = arrow(&session).unwrap();
-        assert_eq!(first, "↓");
-        let mut seen = vec![first];
-        while seen.last().unwrap() != "↑" {
+        let (none, last) = arrow(&session);
+        assert_eq!((none, last.is_some()), (None, true));
+        let mut first = None;
+        let mut seen = vec!["↓"];
+        while *seen.last().unwrap() != "↑" {
             assert!(seen.len() < 60, "{seen:?}");
             session.press("\x1b[B");
             session.wait_for_pictures(1);
-            let (now, arrows) = arrow(&session).unwrap();
-            assert_eq!(now, place, "{}", session.terminal.text());
-            seen.push(arrows);
+            let (up, down) = arrow(&session);
+            first = first.or(up);
+            assert!(
+                down.is_none() || down == last,
+                "{}",
+                session.terminal.text()
+            );
+            assert!(up.is_none() || up == first, "{}", session.terminal.text());
+            seen.push(match (up, down) {
+                (Some(_), Some(_)) => "↑ ↓",
+                (Some(_), None) => "↑",
+                _ => "↓",
+            });
         }
         seen.dedup();
         assert_eq!(seen, ["↓", "↑ ↓", "↑"]);
@@ -878,7 +890,7 @@ fn without_keys_nothing_waits() {
         left[0].clone()
     };
     let quiet = first("scan -q");
-    assert!(quiet.trim_start().starts_with("Safe to clean"), "{quiet}");
+    assert!(quiet.trim_start().starts_with("Safe "), "{quiet}");
     assert_eq!(first("scan --json"), "{");
     assert!(first("explain nothing-like-it").starts_with("✕  "));
     let whole = first("without keys: scan");
@@ -988,8 +1000,8 @@ fn a_long_clean_keeps_the_largest_in_view_and_counts_all() {
             let text = picture.join("\n");
             let rows: Vec<_> = picture.iter().filter(is_row).collect();
             assert!(rows[0].contains("npm cache"), "{text}");
-            let hidden = format!("and {} smaller ones", 24 - rows.len());
-            assert!(rows.len() < 24 && text.contains(&hidden), "{text}");
+            let last = rows[rows.len() - 1];
+            assert!(rows.len() < 24 && last.ends_with('↓'), "{text}");
             session.let_go(&gate);
         }
         // What changed couldn't move.
@@ -1065,7 +1077,7 @@ fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
         let split = |lines: Vec<String>| {
             let plan = lines
                 .iter()
-                .rposition(|line| line.trim_start().starts_with("Plan"));
+                .rposition(|line| line.contains("From your scan"));
             let below = lines[plan.unwrap()..].to_vec();
             (plan.unwrap(), below)
         };
@@ -1271,7 +1283,10 @@ fn low_windows_and_quiet_only_get_the_short_result() {
     let words = "without colours: clean --yes";
     let (_, left) = Session::purgd(&Demo::new(), words, 100, 45).end();
     let moved = left.iter().filter(|line| line.contains(" ✓  ")).count();
-    assert!(left[0].contains("Plan") && moved == 4, "{left:#?}");
+    assert!(
+        left[0].contains("From your scan") && moved == 4,
+        "{left:#?}"
+    );
 }
 
 /// What goes to stderr doesn't know about the picture.
@@ -1359,7 +1374,7 @@ fn restoring_from_the_list_says_what_came_back_and_what_did_not() {
     let start = shown(&session.terminal);
     let rows: Vec<_> = start
         .iter()
-        .filter(|line| line.contains("  Item 1"))
+        .filter(|line| line.contains("▶ Item 1"))
         .collect();
     let place = |name: &str| rows.iter().position(|row| row.contains(name)).unwrap();
     // Only those two.
@@ -1658,7 +1673,7 @@ fn space_on_an_unknown_folder_opens_its_card_and_ticks_nothing() {
     session.wait_for("c cleans 4 items");
     let row = |session: &Session| {
         let lines = shown(&session.terminal);
-        let row = lines.into_iter().find(|line| line.contains("  Games "));
+        let row = lines.into_iter().find(|line| line.contains("▶ Games "));
         row.unwrap()
     };
     assert!(row(&session).starts_with(" › [ ]"));

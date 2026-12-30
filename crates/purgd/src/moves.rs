@@ -2,15 +2,14 @@
 //! the question stay in their places while it happens.
 
 use std::collections::HashSet;
-use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use purgd_core::engine::Reason;
 use purgd_core::store::Status;
 
-use crate::screen::rows::{GAP, START, arrows};
-use crate::screen::{FEW, Line, Screen, Span, bar, bold, dim, green, plain, red};
+use crate::screen::rows::{Columns, GAP, START, Shown, room_for_names};
+use crate::screen::{FEW, Line, Screen, Span, bar, bold, dim, green, plain, red, width_of_line};
 use crate::text::{count, size, split, width_of, wrap};
 
 pub struct Row {
@@ -95,15 +94,13 @@ impl Moves {
             .iter()
             .map(|row| lines(row, plain(""), screen))
             .collect();
-        let more = |shown: Range<usize>| arrows(shown.start > 0, shown.end < rows.len());
-        let (start, lines) = fit(
+        let (shown, lines) = fit(
             &rows,
             self.first.load(Ordering::Relaxed),
             screen.room(others),
-            &more,
         );
-        self.first.store(start, Ordering::Relaxed);
-        lines
+        self.first.store(shown.rows.start, Ordering::Relaxed);
+        shown.with_arrows(lines, self.edge(screen))
     }
 
     /// The same rows, each with ✓ once it is done.
@@ -119,10 +116,16 @@ impl Moves {
                 State::Failed(_) => lines(row, red(" ✕ "), screen),
             });
         let rows: Vec<_> = rows.collect();
-        fit(&rows, 0, screen.room(others), &|shown| {
-            smaller(rows.len() - shown.len())
-        })
-        .1
+        let (shown, lines) = fit(&rows, 0, screen.room(others));
+        shown.with_arrows(lines, self.edge(screen))
+    }
+
+    /// Where a list with these names has its arrows, or further right if a name goes on there.
+    fn edge(&self, screen: &Screen) -> usize {
+        let widest = self.rows.iter().map(|row| width_of(&row.name)).max();
+        let widest = widest.unwrap_or(0);
+        let end = START + widest.min(room_for_names(screen));
+        Columns::new(widest, screen).edge().max(end)
     }
 
     /// The last picture: what `also` failed and what failed now with the reasons, then what moved.
@@ -146,16 +149,16 @@ impl Moves {
             failed.push(below_names(format!("{more} more stayed")));
         }
         let others = others + failed.len();
-        let done_lines = match done.is_empty() {
-            true => Vec::new(),
-            false => {
-                fit(&done, 0, screen.room(others), &|shown| {
-                    smaller(done.len() - shown.len())
-                })
-                .1
-            }
-        };
-        [failed, done_lines].concat()
+        let room = screen.room(others);
+        let (shown, mut lines) = fit(&done, 0, room);
+        if !shown.has_end() {
+            // Nobody can scroll there any more, so words say that there is more.
+            let (shown, some) = fit(&done, 0, room.saturating_sub(1));
+            lines = some;
+            let hidden = count(done.len() - shown.rows.len(), "smaller one");
+            lines.push(below_names(format!("and {hidden}")));
+        }
+        [failed, lines].concat()
     }
 
     /// What it does and how far it is.
@@ -168,9 +171,9 @@ impl Moves {
             &bar(done as u64, all as u64, 20),
         ];
         let start = vec![sign, plain("  "), bold(name)];
-        let used = start.iter().map(Span::width).sum();
         let details = [with_bar.concat(), vec![text]];
-        [start, screen.first_that_fits(&details, used)].concat()
+        let details = screen.first_that_fits(&details, width_of_line(&start));
+        [start, details].concat()
     }
 }
 
@@ -178,15 +181,11 @@ fn below_names(text: String) -> Line {
     vec![plain(" ".repeat(START)), dim(text)]
 }
 
-fn smaller(hidden: usize) -> Line {
-    below_names(format!("and {}", count(hidden, "smaller one")))
-}
-
 /// A name is never shortened here, since people have to see all that goes.
 fn lines(row: &Row, sign: Span, screen: &Screen) -> Vec<Line> {
     let room = match screen.is_piped() {
         true => usize::MAX,
-        false => screen.width.saturating_sub(START + 1),
+        false => room_for_names(screen),
     };
     let mut names = split(&row.name, room).into_iter();
     let start = vec![
@@ -203,7 +202,7 @@ fn lines(row: &Row, sign: Span, screen: &Screen) -> Vec<Line> {
 /// With the reason beside the name, or below if there is no room.
 fn failure(row: &Row, why: &Reason, screen: &Screen) -> Vec<Line> {
     let mut lines = lines(row, red(" ✕ "), screen);
-    let (why, room) = (why.to_string(), screen.width.saturating_sub(START + 1));
+    let (why, room) = (why.to_string(), room_for_names(screen));
     let used = width_of(&row.name) + 2;
     if used + width_of(&why) <= room {
         lines[0].push(dim(format!("  {why}")));
@@ -214,18 +213,8 @@ fn failure(row: &Row, why: &Reason, screen: &Screen) -> Vec<Line> {
     lines
 }
 
-/// The rows that fit, from the one `first` on or an earlier one, so that no room stays empty. If
-/// some don't, `say` is the line below about which ones are shown.
-fn fit(
-    rows: &[Vec<Line>],
-    first: usize,
-    room: usize,
-    say: &dyn Fn(Range<usize>) -> Line,
-) -> (usize, Vec<Line>) {
-    if rows.iter().map(Vec::len).sum::<usize>() <= room {
-        return (0, rows.concat());
-    }
-    let room = room.saturating_sub(1);
+/// The rows that fit, from the one `first` on or an earlier one, so that no room stays empty.
+fn fit(rows: &[Vec<Line>], first: usize, room: usize) -> (Shown, Vec<Line>) {
     let fitting = |rows: &mut dyn Iterator<Item = &Vec<Line>>| {
         let mut used = 0;
         let fits = |row: &&Vec<Line>| {
@@ -234,12 +223,11 @@ fn fit(
         };
         rows.take_while(fits).count().max(1)
     };
-    let last = rows.len() - fitting(&mut rows.iter().rev());
+    let last = rows.len().saturating_sub(fitting(&mut rows.iter().rev()));
     let first = first.min(last);
-    let shown = fitting(&mut rows[first..].iter());
-    let mut lines = rows[first..first + shown].concat();
-    lines.push(say(first..first + shown));
-    (first, lines)
+    let end = rows.len().min(first + fitting(&mut rows[first..].iter()));
+    let lines = rows[first..end].concat();
+    (Shown::new(first..end, rows.len()), lines)
 }
 
 #[cfg(test)]
@@ -293,12 +281,10 @@ mod tests {
         let mut seen = String::new();
         for _ in 0..9 {
             let rows = texts(moves.asked(18, &screen));
-            let arrows = rows.last().unwrap().trim_start();
-            assert!(
-                rows.len() <= 5 && ["↓", "↑ ↓", "↑"].contains(&arrows),
-                "{rows:?}"
-            );
-            seen += &rows.iter().map(|row| row.trim_start()).collect::<String>();
+            let is_more = rows[0].ends_with('↑') || rows.last().unwrap().ends_with('↓');
+            assert!(rows.len() <= 5 && is_more, "{rows:?}");
+            let name = |row: &String| row.trim_end_matches(['↑', '↓']).trim().to_owned();
+            seen += &rows.iter().map(name).collect::<String>();
             moves.scroll(true);
         }
         moves.asked(18, &screen);
@@ -307,6 +293,10 @@ mod tests {
             assert!(seen.contains(name), "no {name} in {seen}");
         }
         let rows = texts(moves.moving(18, &screen));
+        assert!(rows.last().unwrap().ends_with('↓'), "{rows:?}");
+        // Nobody can scroll in what stays on the screen.
+        (0..5).for_each(|i| moves.set(i, &Status::Done));
+        let rows = texts(moves.ended(Vec::new(), 18, &screen));
         assert_eq!(rows.last().unwrap().trim_start(), "and 2 smaller ones");
     }
 

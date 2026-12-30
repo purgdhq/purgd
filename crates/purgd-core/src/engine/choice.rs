@@ -40,14 +40,15 @@ impl Order {
 }
 
 impl Report<'_> {
-    /// What a list shows: all that can go, and what takes much space, whether it can go or not.
+    /// What a list shows: all that can go, and what takes much space. In a list of everything only
+    /// if some of it can go, but who names a folder wants to know what is in it.
     pub fn rows(&self, order: Order) -> Vec<usize> {
         let items = self.items.iter().enumerate();
         let items = items.filter(|(i, item)| {
-            let can_go = matches!(item.group, Group::Safe | Group::Review);
-            let is_all = !can_go && item.finding.path == self.folder;
-            let has_row = (can_go || !item.is_small) && !is_all && Some(*i) != self.trash;
-            item.counts() && has_row
+            let is_all = item.finding.path == self.folder || Some(*i) == self.trash;
+            let has_something = item.group == Group::Unknown && !item.is_locked;
+            let is_wanted = has_something || !self.is_everything();
+            item.counts() && (item.group.can_go() || !item.is_small && !is_all && is_wanted)
         });
         let mut items: Vec<_> = items.map(|(i, _)| i).collect();
         self.sort(&mut items, order);
@@ -77,10 +78,7 @@ impl Report<'_> {
 
     /// What would be there too if no program used it, the largest first.
     pub fn in_use(&self) -> Vec<usize> {
-        self.largest_first(|item| {
-            let can_go = matches!(item.group, Group::Safe | Group::Review);
-            can_go && item.is_in_use() && item.finding.freed > 0
-        })
+        self.largest_first(|item| item.group.can_go() && item.is_in_use() && item.finding.freed > 0)
     }
 
     fn largest_first(&self, is_wanted: impl Fn(&Item) -> bool) -> Vec<usize> {

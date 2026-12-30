@@ -483,10 +483,26 @@ impl Catalog {
         stay.find(|entry| entry.path.covers(&at).is_some() || at.can_hold(&entry.path))
     }
 
+    fn main_folders(&self) -> impl Iterator<Item = PathBuf> {
+        let main = self.known().filter(|(entry, _)| entry.is_main_folder());
+        main.map(|(_, folder)| folder)
+    }
+
+    pub(crate) fn is_main_folder(&self, path: &Path) -> bool {
+        self.main_folders().any(|folder| folder == path)
+    }
+
     /// Whether this is one, or has one inside.
     pub(crate) fn holds_main_folder(&self, path: &Path) -> bool {
-        let mut main = self.known().filter(|(entry, _)| entry.is_main_folder());
-        main.any(|(_, folder)| folder.starts_with(path))
+        self.main_folders().any(|folder| folder.starts_with(path))
+    }
+
+    /// Whether purgd never lists what is in it.
+    pub(crate) fn is_private(&self, path: &Path) -> bool {
+        self.find(path).is_some_and(|found| {
+            let is_protected = found.entry.verdict() == Verdict::Protected;
+            is_protected && !found.is_user_rule && !found.entry.is_main_folder()
+        })
     }
 
     /// Whether a file is right in Downloads, where its name says what it is. See safety rule 3.

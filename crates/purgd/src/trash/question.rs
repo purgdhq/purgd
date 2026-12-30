@@ -56,9 +56,8 @@ impl Question {
         } else {
             "keeps them"
         };
-        let mut lines = screen.with_buttons(&question, &buttons, self.button);
-        lines.extend(screen.about_keys(&format!("Enter confirms, Esc {escape}")));
-        lines
+        let keys = format!("Enter confirms, Esc {escape}");
+        screen.question(&question, &buttons, self.button, &keys)
     }
 }
 

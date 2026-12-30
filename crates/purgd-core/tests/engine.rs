@@ -139,6 +139,60 @@ fn a_clean_contains_what_is_safe_or_what_was_named() {
     assert_eq!(found.bytes(&all[1..]), freed(pip));
 }
 
+/// Safety rules 5 and 6 hold in the Trash too.
+#[test]
+fn a_folder_in_the_trash_shows_what_is_right_in_it() {
+    let now = SystemTime::now();
+    let trash = "me/.local/share/Trash";
+    let mut fixture = Fixture::new()
+        .file("me/outside/huge", 9_000_000, now)
+        .file(&format!("{trash}/files/work/small"), 5_000, now)
+        .file(&format!("{trash}/files/work/deep/a/b"), 2_000_000, now)
+        .symlink(
+            &format!("{trash}/files/work/link"),
+            "../../../../../outside",
+        )
+        .file(&format!("{trash}/files/keys/id"), 5_000, now)
+        .file(&format!("{trash}/files/key/id"), 5_000, now)
+        .file(&format!("{trash}/files/file"), 5_000, now)
+        .file(&format!("{trash}/files/lost/a"), 5_000, now);
+    let engine = common::engine(&fixture);
+    let home = engine.home.path.clone();
+    for (name, path) in [
+        ("work", "work"),
+        ("keys", ".ssh"),
+        ("key", ".ssh/old"),
+        ("file", "file"),
+    ] {
+        let info = format!("{trash}/info/{name}.trashinfo");
+        fixture = fixture.file(&info, 0, now);
+        let path = home.join(path);
+        let text = format!(
+            "[Trash Info]\nPath={}\nDeletionDate=2026-12-01T10:00:00\n",
+            path.display()
+        );
+        fs::write(fixture.root().join(info), text).unwrap();
+    }
+    let all = engine.trash().unwrap();
+    let opens: Vec<_> = all.iter().filter(|item| item.opens).collect();
+    assert_eq!(opens.len(), 1, "{all:#?}");
+    let work = opens[0];
+    assert_eq!(work.path, home.join("work"));
+    let inside = engine.inside_trashed(work).unwrap();
+    let names: Vec<_> = inside.iter().map(|part| &*part.name).collect();
+    assert_eq!(names, ["deep", "small", "link"]);
+    // The link itself, and not what it points to.
+    assert!(inside[2].bytes < 5_000 && inside[0].bytes >= 2_000_000);
+    for item in all.iter().filter(|item| !item.opens) {
+        assert!(engine.inside_trashed(item).unwrap().is_empty());
+    }
+    // Something else has its name now.
+    let folder = fixture.root().join(format!("{trash}/files/work"));
+    fs::rename(&folder, fixture.root().join("moved")).unwrap();
+    fs::create_dir(&folder).unwrap();
+    assert!(engine.inside_trashed(work).is_err());
+}
+
 /// Deleting is for good, and other programs use the same Trash.
 #[test]
 fn only_what_purgd_moved_is_ours() {

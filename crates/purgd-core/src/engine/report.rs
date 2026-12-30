@@ -1,11 +1,12 @@
 //! What a scan found, in words and sums.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::find::{find, slug, starts_with_words};
 use super::scan::is_large;
@@ -18,6 +19,9 @@ use crate::hidden::Hidden;
 use crate::platform::id_of;
 use crate::store::{SavedScan, Store};
 use crate::unknown::{self, HAS_TO_STAY, Lock, ONLY_INSIDE, UNREAD};
+
+/// From here on, space that belongs to several places has a line of its own.
+const SHARED: u64 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,7 +60,30 @@ pub struct Item<'f> {
     pub finding: &'f Finding<'f>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize)]
+impl Group {
+    /// Whether purgd offers it.
+    pub fn can_go(self) -> bool {
+        matches!(self, Self::Safe | Self::Review)
+    }
+}
+
+/// What takes space and isn't in the list, apart from [`Group::System`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoRow {
+    /// The largest first. Each is at least 1 % of all that was looked at, or shared.
+    pub stays: Vec<Stay>,
+    /// Everything else, each of it less than that.
+    pub small: Sum,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stay {
+    pub name: String,
+    pub bytes: u64,
+    pub why: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sum {
     pub bytes: u64,
     pub items: usize,
@@ -73,8 +100,8 @@ pub struct Report<'f> {
     pub review: Sum,
     /// Only what the user can decide about: some of it can be ticked.
     pub unknown: Sum,
-    /// What has no row. Not of places that were saved, as the others weren't looked at.
-    pub smaller: Option<Sum>,
+    /// `None` if only a part of what a scan found was looked at again.
+    pub no_row: Option<NoRow>,
     pub trash_bytes: u64,
     /// Everything else in the home.
     pub kept_bytes: u64,
@@ -131,9 +158,8 @@ fn shown(path: &Path, home: &Path) -> String {
 impl Item<'_> {
     /// Whether it takes space that can be free again now. What a program uses has to wait.
     pub(super) fn counts(&self) -> bool {
-        let can_wait = matches!(self.group, Group::Safe | Group::Review);
         let is_small = self.group == Group::Unknown && self.is_small;
-        self.finding.freed > 0 && !is_small && !(can_wait && self.is_in_use())
+        self.finding.freed > 0 && !is_small && !(self.group.can_go() && self.is_in_use())
     }
 
     /// A program had something in it open during the scan.
@@ -243,7 +269,7 @@ impl Found<'_> {
             safe,
             review,
             unknown: sum(Group::Unknown),
-            smaller: None,
+            no_row: self.no_row.clone(),
             trash_bytes: trash,
             kept_bytes: home.saturating_sub(safe.bytes + review.bytes + trash),
             unchecked: &self.open.unchecked,
@@ -259,25 +285,88 @@ impl Found<'_> {
             items,
         };
         if self.saved.is_none() {
-            report.smaller = Some(self.smaller(&report));
+            report.no_row = Some(self.no_row(&report));
         }
         report
     }
 
-    /// All that is in no row and isn't waiting for a program.
-    fn smaller(&self, report: &Report) -> Sum {
+    /// All that is in no row, isn't waiting for a program and isn't in the Trash.
+    fn no_row(&self, report: &Report) -> NoRow {
         let listed = [report.rows(Order::Largest), report.in_use()].concat();
         let listed: HashSet<_> = listed.into_iter().chain(report.trash).collect();
-        let bytes = listed.iter().map(|i| report.items[*i].finding.freed);
-        let items = report.items.iter().enumerate();
-        let small = items.filter(|(i, item)| {
-            let is_alone = item.finding.outer.is_none() && item.finding.path != self.folder;
-            is_alone && item.finding.freed > 0 && !listed.contains(i)
-        });
-        Sum {
-            items: self.smaller + small.count(),
-            bytes: self.bytes.saturating_sub(bytes.sum()),
+        let shown = listed.iter().map(|i| report.items[*i].finding.freed);
+        let mut left = self.bytes.saturating_sub(shown.sum());
+
+        let bytes = self.without_leftovers();
+        let (mut stays, mut small) = (BTreeMap::new(), self.smaller);
+        for (i, item) in report.items.iter().enumerate() {
+            let is_all = item.finding.path == self.folder;
+            if listed.contains(&i) || is_all || bytes[i] == 0 {
+                continue;
+            } else if item.group == Group::System && report.is_everything() {
+                left = left.saturating_sub(bytes[i]);
+            } else if is_large(bytes[i], self.bytes) {
+                let key = (item.finding.entry.name.clone(), self.why_it_stays(item));
+                *stays.entry(key).or_default() += bytes[i];
+            } else {
+                small += usize::from(item.finding.outer.is_none());
+            }
         }
+        let shared = self.assessment.shared_bytes();
+        if shared >= SHARED {
+            let why = "used in several places".to_owned();
+            stays.insert(("Shared files".to_owned(), Some(why)), shared);
+        }
+        let stays = stays.into_iter();
+        let mut stays: Vec<_> = stays
+            .map(|((name, why), bytes)| Stay { name, bytes, why })
+            .collect();
+        stays.sort_by_key(|stay| Reverse(stay.bytes));
+        let bytes = left.saturating_sub(stays.iter().map(|stay| stay.bytes).sum());
+        let items = small;
+        NoRow {
+            stays,
+            small: Sum { bytes, items },
+        }
+    }
+
+    /// The size of each finding. Leftovers were found inside others, which don't know it.
+    fn without_leftovers(&self) -> Vec<u64> {
+        let findings = &self.assessment.findings;
+        let mut bytes: Vec<_> = findings.iter().map(|finding| finding.freed).collect();
+        let is_leftover = |finding: &&Finding| finding.source == Source::Leftover;
+        for leftover in findings.iter().filter(is_leftover) {
+            let mut left = leftover.freed;
+            let mut take = |place: &Path, most: u64| {
+                let around = findings.iter().enumerate();
+                let around = around
+                    .filter(|(_, other)| !is_leftover(other) && place.starts_with(&other.path));
+                let part = left.min(most);
+                if let Some((i, _)) = around.max_by_key(|(_, other)| other.path.as_os_str().len()) {
+                    bytes[i] = bytes[i].saturating_sub(part);
+                }
+                left -= part;
+            };
+            for place in &leftover.elsewhere {
+                let folder = self.scan.find_any(place);
+                let folder = folder.map(|i| &self.scan.folders[i as usize]);
+                take(place, folder.map_or(0, |folder| folder.totals.disk));
+            }
+            take(&leftover.path, u64::MAX);
+        }
+        bytes
+    }
+
+    fn why_it_stays(&self, item: &Item) -> Option<String> {
+        let finding = item.finding;
+        let is_private = matches!(finding.about, Some(About::Folder(i))
+            if self.scan.folders[i as usize].sensitive);
+        let why = match finding.source {
+            _ if is_private => "private",
+            Source::UserRule if item.group == Group::Kept => "your own rule",
+            _ => item.cannot_move?,
+        };
+        Some(why.to_owned())
     }
 
     fn sum(&self, places: Vec<usize>) -> Sum {
@@ -302,6 +391,7 @@ impl Found<'_> {
             knowledge: self.engine.catalog.fingerprint(),
             items: items.map(|finding| finding.path.clone()).collect(),
             hidden: self.hidden.clone(),
+            no_row: report.no_row.clone().unwrap_or_default(),
         })?;
         if self.folder.as_os_str().is_empty() {
             let (_, used) = self.engine.used();
@@ -336,6 +426,21 @@ impl Found<'_> {
 }
 
 impl Report<'_> {
+    /// Whether this isn't only about one folder.
+    pub fn is_everything(&self) -> bool {
+        self.folder.as_os_str().is_empty()
+    }
+
+    /// How much is in no row, all together.
+    pub fn no_row_bytes(&self) -> Option<u64> {
+        let NoRow { stays, small } = self.no_row.as_ref()?;
+        let system = self.in_group(Group::System).into_iter();
+        let system = system.filter(|_| self.is_everything());
+        let system = system.map(|i| self.items[i].finding.freed);
+        let all = stays.iter().map(|stay| stay.bytes).chain(system);
+        Some(all.sum::<u64>() + small.bytes)
+    }
+
     /// The item that this text means. `None` if there is none here.
     pub fn look_up(&self, text: &str, home: &Path) -> Result<Option<usize>> {
         let items = self.items.iter();

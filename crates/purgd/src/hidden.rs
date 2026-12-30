@@ -49,16 +49,12 @@ pub fn part(report: &Report, screen: &Screen) -> Vec<Line> {
             ));
         }
     }
-    if rows.is_empty() {
-        return rows;
-    }
     let is_btrfs = hidden.disks.iter().any(|disk| disk.fs_type == "btrfs");
-    if is_btrfs && hidden.snapshots.iter().any(needs_root) {
+    if !rows.is_empty() && is_btrfs && hidden.snapshots.iter().any(needs_root) {
         let note = "size unknown without root".to_owned();
         rows.extend(row(String::new(), "Snapshots", note));
     }
-    let title = section("Hidden", "In no file that purgd can see.");
-    [vec![title], rows].concat()
+    section("Hidden", "In no file that purgd can see.", rows)
 }
 
 pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
@@ -175,7 +171,7 @@ fn about(disk: &Disk) -> Vec<Line> {
         seen += &format!(", with the swap file {path}, {bytes}");
     }
     let mut lines = vec![
-        fact("Where", format!("{places}, {}", disk.fs_type)),
+        fact("Path", format!("{places}, {}", disk.fs_type)),
         fact("Used", size(disk.used_bytes)),
         fact("In the scan", seen),
     ];

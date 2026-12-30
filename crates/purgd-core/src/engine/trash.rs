@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use serde::Serialize;
 
 use super::find::slug;
-use super::{Engine, Result};
+use super::{Engine, Inside, Result};
 use crate::store::{Action, Status, What};
 use crate::trash::{Trash, TrashError, TrashItem};
 use crate::walker::DAY;
@@ -23,6 +23,9 @@ pub struct Trashed {
     pub path: PathBuf,
     pub bytes: u64,
     pub moved: Option<i64>,
+    /// Whether purgd may show what is in it. Of what is private, only the size is known.
+    #[serde(skip)]
+    pub opens: bool,
     #[serde(skip)]
     item: TrashItem,
 }
@@ -55,7 +58,9 @@ impl Engine {
                 let name = cleaned
                     .remove(&key)
                     .map(|name| name.unwrap_or("Moved by purgd".into()));
+                let is_open = |path: &PathBuf| !self.catalog.is_private(path);
                 Trashed {
+                    opens: item.is_folder && item.original.as_ref().is_some_and(is_open),
                     id: slug(name.as_deref().unwrap_or(&item.name.to_string_lossy())),
                     name,
                     path: item.original.clone().unwrap_or_else(|| (&item.name).into()),
@@ -81,6 +86,15 @@ impl Engine {
         // Equal ones keep the order from above.
         list.sort_by_key(|item| Reverse((item.moved.map(day), item.bytes)));
         Ok(list)
+    }
+
+    /// What is right in it, the largest first. Empty for what doesn't open.
+    pub fn inside_trashed(&self, item: &Trashed) -> Result<Vec<Inside>> {
+        if !item.opens {
+            return Ok(Vec::new());
+        }
+        let (path, scan) = Trash::new(&self.home, &self.mounts).look_inside(&item.item)?;
+        Ok(Inside::of(&path, &scan, 0)?)
     }
 
     /// Moves these back to where they were.

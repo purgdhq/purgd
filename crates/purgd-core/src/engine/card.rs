@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -14,12 +15,16 @@ use crate::assess::{Finding, Source};
 use crate::catalog::Clean;
 use crate::clean::{CANNOT_READ, NEVER_WHOLE, OUTSIDE, Watch, check_unused};
 use crate::platform::{is_hidden, on_disk};
+use crate::unknown;
+use crate::walker::Scan;
 
 /// What takes a look at the disk to know.
 #[derive(Default, Serialize)]
 pub struct Details {
     /// Why it can't go, whatever the user does.
     pub why_not: Option<String>,
+    /// It never goes whole, but what is inside can.
+    pub in_parts: bool,
     /// Why it can't be cleaned right now.
     pub in_use: Option<String>,
     pub shared_with: Vec<String>,
@@ -36,6 +41,28 @@ pub struct Inside {
     pub name: String,
     pub bytes: u64,
     pub changed: i64,
+}
+
+impl Inside {
+    /// What is right in a folder, which has the number `at` in the scan. The largest first.
+    pub(super) fn of(folder: &Path, scan: &Scan, at: u32) -> io::Result<Vec<Self>> {
+        let folders = scan.folders.iter();
+        let folders = folders.filter(|inner| inner.parent == Some(at));
+        let folders: HashMap<_, _> = folders.map(|inner| (&*inner.name, inner.totals)).collect();
+        let entries = fs::read_dir(folder)?.flatten();
+        let inside = entries.filter_map(|entry| {
+            let (meta, name) = (entry.metadata().ok()?, entry.file_name());
+            let totals = folders.get(&*name);
+            Some(Self {
+                bytes: totals.map_or(on_disk(&meta), |totals| totals.disk),
+                changed: totals.map_or(meta.mtime(), |totals| totals.newest),
+                name: name.to_string_lossy().into_owned(),
+            })
+        });
+        let mut inside: Vec<_> = inside.collect();
+        inside.sort_by_cached_key(|inner| (Reverse(inner.bytes), inner.name.clone()));
+        Ok(inside)
+    }
 }
 
 /// What a file manager doesn't show, so that the user knows it goes too.
@@ -69,6 +96,7 @@ impl Found<'_> {
         });
         let mut details = Details {
             why_not: self.why_not(item),
+            in_parts: item.group == Group::Unknown && item.cannot_move.is_some() && !item.is_locked,
             exact_copy_of: finding
                 .may_be_copy_of
                 .as_ref()
@@ -96,11 +124,14 @@ impl Found<'_> {
     /// The same for something inside an item.
     pub fn explain_part(&self, part: &Part) -> Result<Details> {
         let finding = &part.finding;
+        let lock = unknown::lock(&finding.path, &self.engine.catalog);
+        let is_locked = lock.is_some_and(|lock| lock.is_for_all);
         let mut details = Details {
             why_not: finding
                 .reason
                 .clone()
                 .filter(|_| part.cannot_move.is_some()),
+            in_parts: part.opens && part.cannot_move.is_some() && !is_locked,
             in_use: seen_in_use(finding),
             ..Details::default()
         };
@@ -141,25 +172,7 @@ impl Found<'_> {
 
     /// What is directly inside, largest first.
     fn inside(&self, folder: &Path) -> Result<Vec<Inside>> {
-        self.with_folder(folder, |found, at| {
-            let folders = found.scan.folders.iter();
-            let folders = folders.filter(|inner| inner.parent == Some(at));
-            let folders: HashMap<_, _> =
-                folders.map(|inner| (&*inner.name, inner.totals)).collect();
-            let entries = fs::read_dir(folder)?.flatten();
-            let inside = entries.filter_map(|entry| {
-                let (meta, name) = (entry.metadata().ok()?, entry.file_name());
-                let totals = folders.get(&*name);
-                Some(Inside {
-                    bytes: totals.map_or(on_disk(&meta), |totals| totals.disk),
-                    changed: totals.map_or(meta.mtime(), |totals| totals.newest),
-                    name: name.to_string_lossy().into_owned(),
-                })
-            });
-            let mut inside: Vec<_> = inside.collect();
-            inside.sort_by_cached_key(|inner| (Reverse(inner.bytes), inner.name.clone()));
-            Ok(inside)
-        })
+        self.with_folder(folder, |found, at| Ok(Inside::of(folder, &found.scan, at)?))
     }
 
     /// Folders at any depth, and files right inside.

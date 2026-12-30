@@ -52,6 +52,7 @@ pub struct TrashItem {
     pub bytes: u64,
     /// `None` if only the information about it is left.
     pub id: Option<FileId>,
+    pub is_folder: bool,
 }
 
 #[derive(Debug)]
@@ -137,6 +138,7 @@ impl<'a> Trash<'a> {
             let bytes = folders.get(&*name).copied();
             TrashItem {
                 bytes: bytes.or(stat.as_ref().map(disk)).unwrap_or(0),
+                is_folder: stat.as_ref().is_some_and(is_folder),
                 id: stat.map(|stat| id_of(&stat)),
                 name,
                 original,
@@ -144,6 +146,16 @@ impl<'a> Trash<'a> {
             }
         });
         Ok(items.collect())
+    }
+
+    /// Where the item is now, with the sizes of its folders. Its own is the first.
+    pub fn look_inside(&self, item: &TrashItem) -> Result<(PathBuf, Scan)> {
+        let path = self.path.join("files").join(&item.name);
+        let scan = self.measure(path.clone());
+        match scan.folders.first() {
+            Some(folder) if Some(folder.id) == item.id => Ok((path, scan)),
+            _ => Err(TrashError::Changed),
+        }
     }
 
     pub fn restore(&self, store: &Store, item: &TrashItem) -> Result<Action> {

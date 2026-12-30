@@ -2,14 +2,42 @@
 
 use std::collections::HashMap;
 
-use purgd_core::engine::Group;
+use purgd_core::engine::{Group, Order, Report};
 
 use super::List;
 use super::tree::{Tick, What};
 use crate::scan::SMALL;
-use crate::screen::rows::{Columns, GAP, Place};
-use crate::screen::{Line, Screen, Span, bold, dim, green, plain, red, yellow};
-use crate::text::{count, size, width_of};
+use crate::screen::rows::{Columns, GAP, Place, Sorted, room_for_names};
+use crate::screen::{Line, Screen, Span, bold, dim, green, plain, yellow};
+use crate::text::{ago, count, size, width_of};
+
+/// All that has no row, in one line at the end.
+pub(super) struct Rest {
+    bytes: u64,
+    /// What it is, in the words that fit.
+    names: [&'static str; 2],
+}
+
+impl Rest {
+    /// `None` if nobody knows, or if it isn't worth a line.
+    pub(super) fn of(report: &Report) -> Option<Self> {
+        let bytes = report.no_row_bytes().filter(|bytes| *bytes >= SMALL)?;
+        let is_small = report.no_row.as_ref()?.stays.is_empty();
+        let names = match (report.is_everything(), is_small) {
+            (true, _) => [
+                "The system, apps and small things: purgd explain",
+                "The rest: purgd explain",
+            ],
+            // In one folder everything else has a row.
+            (false, true) => ["Small things"; 2],
+            (false, false) => [
+                "Small things, and files used in several places",
+                "Small and shared files",
+            ],
+        };
+        Some(Self { bytes, names })
+    }
+}
 
 impl List<'_> {
     /// Of a row. In one folder, items are called by where they are.
@@ -47,19 +75,30 @@ impl List<'_> {
         going: &HashMap<usize, u64>,
         columns: &Columns,
     ) -> Line {
-        let (finding, node) = (self.tree.finding(i), self.tree.node(i));
-        let mark = self.mark(i, is_here, self.tree.tick(i, going));
+        let node = self.tree.node(i);
         let place = Place {
             depth: node.depth,
+            opens: node.opens,
             is_open: node.is_open,
         };
-        let (bytes, time) = (finding.freed, Some(finding.newest));
-        columns.row(is_here, mark, bytes, place, &self.name(i), time)
+        self.row_at(place, i, is_here, going, columns)
     }
 
-    /// Green only ever means safe, and red that it can't be ticked. What purgd doesn't know has no
-    /// box until the user is there.
-    fn mark(&self, i: usize, is_here: bool, tick: Tick) -> Span {
+    fn row_at(
+        &self,
+        place: Place,
+        i: usize,
+        is_here: bool,
+        going: &HashMap<usize, u64>,
+        columns: &Columns,
+    ) -> Line {
+        let (finding, mark) = (self.tree.finding(i), self.mark(i, self.tree.tick(i, going)));
+        let age = ago(finding.newest);
+        columns.row(is_here, mark, finding.freed, place, &self.name(i), age)
+    }
+
+    /// Green only ever means safe. What can't be ticked itself has no box.
+    fn mark(&self, i: usize, tick: Tick) -> Span {
         let group = self.tree.item(i).group;
         let on = match group {
             Group::Safe => green,
@@ -69,17 +108,27 @@ impl List<'_> {
         match tick {
             Tick::All => on("[✓]"),
             Tick::Some => on("[-]"),
-            Tick::None if !self.tree.can_tick(i) => red(" ● "),
+            Tick::None if !self.tree.can_tick(i) => plain(""),
             Tick::None if group == Group::Review => yellow("[!]"),
-            Tick::None if is_here || self.tree.is_offered(i) => dim("[ ]"),
-            Tick::None => plain(""),
+            Tick::None if group == Group::Safe => dim("[ ]"),
+            Tick::None => plain("[ ]"),
         }
     }
 
-    /// What all the others add up to that are too small for a row.
+    pub(super) fn sorted_by(&self) -> Sorted {
+        match self.order {
+            Order::Largest => Sorted::Size,
+            Order::Safest => Sorted::Safety,
+            Order::Oldest => Sorted::Time("oldest first"),
+        }
+    }
+
     pub(super) fn rest(&self, screen: &Screen) -> Option<Line> {
-        let rest = self.rest.filter(|rest| rest.bytes >= SMALL)?;
-        let bytes = size(rest.bytes);
+        let Rest { bytes, names } = self.rest.as_ref()?;
+        let bytes = size(*bytes);
+        let [long, short] = names;
+        let has_room = screen.is_piped() || width_of(long) <= room_for_names(screen);
+        let name = if has_room { long } else { short };
         let bytes = match screen.is_piped() {
             true => plain(bytes),
             false => dim(bytes),
@@ -88,7 +137,7 @@ impl List<'_> {
             plain(" ".repeat(6)),
             bytes.right(8),
             plain(GAP),
-            dim(format!("{} smaller", rest.items)),
+            dim(*name),
         ])
     }
 
@@ -125,10 +174,10 @@ impl List<'_> {
     pub fn lines(&self, screen: &Screen) -> Vec<Line> {
         let (columns, none) = (self.columns(screen), HashMap::new());
         let rows = self.tree.top().iter().flat_map(|i| {
-            let row = self.row(*i, false, &none, &columns);
+            let row = self.row_at(Place::default(), *i, false, &none, &columns);
             screen.row_with_path(row, &screen.tidy(&self.tree.finding(*i).path))
         });
-        let titles = columns.titles("Last changed", Some(self.order));
+        let titles = columns.titles("Last changed", self.sorted_by());
         [titles]
             .into_iter()
             .chain(rows)

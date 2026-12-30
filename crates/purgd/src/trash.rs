@@ -114,12 +114,20 @@ fn browse(engine: &Engine, screen: &mut Screen, all: Vec<Trashed>) -> Outcome {
     let all_bytes = all_bytes(&all);
     let mut list = List::new(all);
     while let Some(next) = screen.pick(&mut list, &List::picture, &List::press) {
-        let is_delete = matches!(next, Next::Delete);
+        let is_delete = match next {
+            Next::Leave => break,
+            Next::Open => {
+                list.open(engine, screen);
+                continue;
+            }
+            Next::Restore => false,
+            Next::Delete => true,
+        };
         let mut work = Work::new(is_delete, list.ticked(), Some(all_bytes), screen);
-        let answer = match next {
-            Next::Leave => Answer::Leave,
-            Next::Restore => Answer::Yes,
-            Next::Delete => work.ask(screen),
+        let answer = if is_delete {
+            work.ask(screen)
+        } else {
+            Answer::Yes
         };
         match answer {
             Answer::Yes => return work.run(true, engine, screen),
@@ -133,6 +141,8 @@ fn browse(engine: &Engine, screen: &mut Screen, all: Vec<Trashed>) -> Outcome {
 
 /// What the user wants after the list.
 enum Next {
+    /// This can take a while.
+    Open,
     Restore,
     Delete,
     Leave,

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::assess::About;
 use crate::catalog::{Catalog, Entry};
-use crate::clean::{NEVER_WHOLE, OUTSIDE};
+use crate::clean::OUTSIDE;
 use crate::platform::is_hidden;
 use crate::walker::Scan;
 
@@ -20,6 +20,8 @@ pub struct Lock {
     pub is_for_all: bool,
 }
 
+const MAIN_FOLDER: &str = "It is one of your main folders, so it always stays.";
+const HOLDS_MAIN: &str = "One of your main folders is in it, so it always stays.";
 pub(crate) const ONLY_INSIDE: &str = "only what is inside can go";
 pub(crate) const HAS_TO_STAY: &str = "something in it has to stay";
 pub(crate) const UNREAD: &str = "purgd can't read all of it";
@@ -71,7 +73,9 @@ pub(crate) fn lock(path: &Path, catalog: &Catalog) -> Option<Lock> {
         return Some(Lock::for_all("it belongs to an app", why));
     }
     if catalog.holds_main_folder(path) {
-        return Some(Lock::new(ONLY_INSIDE, NEVER_WHOLE));
+        let is_one = catalog.is_main_folder(path);
+        let why = if is_one { MAIN_FOLDER } else { HOLDS_MAIN };
+        return Some(Lock::new(ONLY_INSIDE, why));
     }
     if let Some(entry) = catalog.stays_with(path) {
         let why = format!("It has to stay: {}.", entry.name);

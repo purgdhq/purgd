@@ -149,8 +149,8 @@ impl List<'_> {
             lines.push(Vec::new());
         }
         lines.extend(self.notes(screen));
-        lines.extend(screen.with_buttons(&question, &buttons, going.button));
-        lines.extend(screen.about_keys("Enter confirms, Esc goes back to the list"));
+        let keys = "Enter confirms, Esc edits the list";
+        lines.extend(screen.question(&question, &buttons, going.button, keys));
         lines
     }
 

@@ -8,7 +8,7 @@ use crate::Outcome;
 use crate::list::{End, List, as_json, reason};
 use crate::rules::mistake;
 use crate::scan::{One, all_tidy, command, find_one, in_use_note, last_scan, scan_now};
-use crate::screen::{FEW, Line, Screen, bold, dim, label, look_first, plain, yellow};
+use crate::screen::{FEW, Line, Screen, Span, bold, dim, look_first, plain, yellow};
 use crate::text::{count, since, size};
 
 /// From then on, a scan is so old that people should know.
@@ -190,22 +190,28 @@ fn take_impossible(
 }
 
 fn head(engine: &Engine, subject: &Subject) -> Vec<Line> {
-    let mut line = vec![plain("   "), label("Plan"), plain("  ")];
-    line.extend(match subject.is_scanned {
-        true => from_scan(engine, &subject.found),
-        false => vec![plain("Checked just now.")],
-    });
+    let line = came_from(engine, &subject.found, subject.is_scanned, plain);
     vec![Vec::new(), line]
 }
 
-/// How old the scan is that the places are from. They were all checked again since then.
-pub fn from_scan(engine: &Engine, found: &Found) -> Line {
-    let age = found.saved.map_or(0, |time| (engine.now)() - time);
-    let text = plain(format!("From your scan {}.", since(age)));
-    match age >= OLD {
-        true => vec![yellow("!  "), text],
-        false => vec![text],
+/// How old the scan is that the places are from. They were all checked again since then. Without a
+/// scan their places were known. In line with a list below it.
+pub fn came_from(
+    engine: &Engine,
+    found: &Found,
+    is_scanned: bool,
+    shade: fn(String) -> Span,
+) -> Line {
+    if !is_scanned {
+        return vec![plain("   "), shade("Looked at just now.".to_owned())];
     }
+    let age = found.saved.map_or(0, |time| (engine.now)() - time);
+    let sign = if age >= OLD {
+        yellow("!  ")
+    } else {
+        plain("   ")
+    };
+    vec![sign, shade(format!("From your scan {}.", since(age)))]
 }
 
 fn nothing(

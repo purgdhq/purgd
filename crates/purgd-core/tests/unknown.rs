@@ -100,7 +100,7 @@ fn plan_for(found: &Found, path: &Path) -> Plan {
 }
 
 #[test]
-fn what_takes_space_has_a_row_whatever_it_is() {
+fn what_takes_space_has_a_row_or_a_reason() {
     let fixture = mixed();
     let (engine, home) = (engine(&fixture), home(&fixture));
     let found = engine.scan(&|_| {}).unwrap();
@@ -118,17 +118,14 @@ fn what_takes_space_has_a_row_whatever_it_is() {
         ("disk.img", Group::Unknown, None, false),
         ("dev/app/target", Group::Review, None, false),
         ("Documents", Group::Unknown, inside, true),
-        (".old", Group::Unknown, app, true),
-        (".var/app/org.x.y", Group::Unknown, app, true),
-        (".local/share/player", Group::Unknown, app, true),
-        (".local/state/thing", Group::Unknown, app, true),
-        (".cache/thing", Group::Unknown, app, true),
         (".npm/_cacache", Group::Safe, None, false),
-        (".config/editor", Group::Unknown, app, true),
-        (".ssh", Group::Kept, None, false),
         ("dev", Group::Unknown, None, true),
     ];
     assert_eq!(all, expected);
+    // What there is nothing to do with, with the reason. The two with one name are one.
+    let stays = &report.no_row.as_ref().unwrap().stays;
+    let stays: Vec<_> = stays.iter().map(|stay| stay.why.as_deref()).collect();
+    assert_eq!(stays, [app, app, app, app, app, Some("private")]);
     // The sum has what the user can decide about, so not what is of an app.
     let mine = ["Spiele", "Videos", "disk.img", "Documents", "dev"];
     let mine = rows(&report, &home)
@@ -160,20 +157,24 @@ fn the_rows_add_up_to_what_was_scanned() {
         let report = found.report();
         let rows = report.rows(Order::Largest).into_iter();
         let sum: u64 = rows.map(|i| report.items[i].finding.freed).sum();
-        let smaller = report.smaller.unwrap();
-        assert_eq!(sum + smaller.bytes, report.scanned_bytes, "{folder:?}");
-        // Files with two names are in no row, so they are left.
+        let rest = report.no_row_bytes().unwrap();
+        assert_eq!(sum + rest, report.scanned_bytes, "{folder:?}");
+        let no_row = report.no_row.as_ref().unwrap();
+        let system = report.in_group(Group::System);
+        let system = system.iter().map(|i| report.items[*i].finding.freed);
+        let stays = no_row.stays.iter().map(|stay| stay.bytes);
+        let parts: u64 = system.chain(stays).sum();
+        assert_eq!(parts + no_row.small.bytes, rest, "{folder:?}");
         let linked = if folder.is_some_and(|folder| folder.ends_with("dev")) {
             20
         } else {
             70
         };
-        let others = PART / 2;
-        let bytes = smaller.bytes;
-        assert!(
-            (linked * PART..linked * PART + others).contains(&bytes),
-            "{bytes}"
-        );
+        let mut stays = no_row.stays.iter();
+        let shared = stays.find(|stay| stay.name == "Shared files");
+        let shared = shared.unwrap_or_else(|| panic!("{folder:?}: {no_row:#?}"));
+        assert!((linked * PART..linked * PART + PART / 2).contains(&shared.bytes));
+        assert!(no_row.small.bytes < PART, "{:?}", no_row.small);
     }
 }
 
@@ -588,10 +589,13 @@ fn other_names_and_moved_folders_are_the_same() {
         ("Music", Some("only what is inside can go")),
         ("Videos", None),
         ("Vidéos perso", Some("only what is inside can go")),
-        ("réglages/app", app),
-        ("état/app", app),
     ];
     assert_eq!(all, expected.map(|(path, lock)| (path.to_owned(), lock)));
+    let stays = report.no_row.as_ref().unwrap().stays.iter();
+    let stays: Vec<_> = stays
+        .map(|stay| (&*stay.name, stay.why.as_deref()))
+        .collect();
+    assert_eq!(stays, [("app", app)]);
 }
 
 /// Then no file in the home may be ticked by its name alone.
@@ -610,7 +614,7 @@ fn a_main_folder_that_is_the_home_is_none() {
         let found = engine.scan(&|_| {}).unwrap();
         let report = found.report();
         let rows: HashSet<_> = report.rows(Order::Largest).into_iter().collect();
-        assert_eq!(rows.len(), 3, "{value}");
+        assert_eq!(rows.len(), 2, "{value}");
         assert!(report.confirmed_by_tick(&rows, &HashSet::new()).is_empty());
         assert_eq!(plan_for(&found, &home.join(".x")).ready().count(), 0);
         let one = report.find("~/dev", &home).unwrap();
@@ -671,7 +675,10 @@ fn a_list_of_downloads_is_like_downloads_opened() {
     ];
     assert_eq!(names, expected);
     let sum: u64 = rows.iter().map(|i| report.items[*i].finding.freed).sum();
-    assert_eq!(sum + report.smaller.unwrap().bytes, report.scanned_bytes);
+    assert_eq!(
+        sum + report.no_row.as_ref().unwrap().small.bytes,
+        report.scanned_bytes
+    );
     let ticked = rows.iter().copied().collect();
     assert_eq!(
         report.confirmed_by_tick(&ticked, &HashSet::new()),
@@ -695,12 +702,15 @@ fn a_saved_scan_has_the_same_rows() {
     found.save(&found.report()).unwrap();
     let saved = engine.saved(None).unwrap().unwrap();
     assert_eq!(show(&saved), show(&found));
-    // What wasn't looked at isn't in a sum.
-    assert!(saved.report().smaller.is_none());
+    let bytes = found.report().no_row_bytes();
+    assert!(bytes.is_some() && saved.report().no_row_bytes() == bytes);
+    assert_eq!(saved.report().no_row, found.report().no_row);
     let inside = Some(home.join("Spiele"));
     let saved = engine.saved(inside.as_deref()).unwrap().unwrap();
     let names: Vec<_> = show(&saved).into_iter().map(|(path, ..)| path).collect();
     assert_eq!(names, ["Spiele/one", "Spiele/two"]);
+    // How much is left in one folder wasn't saved.
+    assert!(saved.report().no_row.is_none());
     // The scan of one folder only saved what is in it.
     for folder in ["Spiele", "Videos"] {
         let folder = home.join(folder);
@@ -746,7 +756,7 @@ fn a_home_with_nothing_in_it_has_no_rows() {
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
     assert!(report.rows(Order::Largest).is_empty());
-    assert_eq!(report.smaller.unwrap().items, 0);
+    assert_eq!(report.no_row.as_ref().unwrap().small.items, 0);
 }
 
 #[test]

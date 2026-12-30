@@ -7,7 +7,7 @@ Rules for everyone who works on purgd, people and AI agents.
 Weakening one needs the maintainer's yes first.
 
 1. **Scanning never changes anything.** The only write is purgd's own database.
-2. **Cleaning moves to the Trash**, by purgd itself. Only what is in the Trash can be deleted for good, and only after a question. `purgd remove` uses the app's own package tool, and its question says that this can't be undone.
+2. **Cleaning moves to the Trash**, by purgd itself. Only what is in the Trash can be deleted for good, and only after a question. `purgd remove` uses the app's own package tool, and its question says that this can't be undone. An AppImage goes to the Trash.
 3. **Only Safe items start ticked, and the apps named in `purgd remove`. `--yes` takes only those.**
    - Keep and Protected are never cleaned.
    - Review needs a look at its card first. Only build output (`tick-in-list`) and single files in Downloads can be ticked in the list.

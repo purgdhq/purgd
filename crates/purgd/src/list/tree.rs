@@ -332,11 +332,13 @@ impl<'v> Tree<'v> {
         if self.goes_with(i).is_some() || all == [i] {
             self.turn(i);
             return true;
+        } else if all.is_empty() {
+            return false;
         }
         let is_on = !all.iter().all(|i| self.nodes[*i].is_on);
         self.untick_inside(i);
         all.iter().for_each(|i| self.nodes[*i].is_on = is_on);
-        !all.is_empty()
+        true
     }
 
     /// Only for what has a tick of its own, or goes already.

@@ -1583,6 +1583,13 @@ fn downloads_opens_and_only_ticked_files_go() {
             shown.text
         );
     }
+    // What is ticked in it stays ticked.
+    let keys = [Key::Right, Key::Down, SPACE, Key::Up, SPACE, CLEAN, LEAVE];
+    demo.show("clean downloads", Some(100), &keys).has(&[
+        "[-]    2 MB ▼ Downloads",
+        "!  This can't be ticked. Enter says why.\n",
+        "Move 1 item, 2 MB to",
+    ]);
     demo.add("Videos/film", 50_000_000);
     let shown = demo.show("scan", Some(100), &[SORT, SPACE, YES, LEAVE]);
     shown.has(&[

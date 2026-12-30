@@ -69,6 +69,7 @@ The CLI and the app must never implement their own cleanup logic; both call core
 - A picture that changes is replaced in one write and never wiped in between. Its lines keep their places. The last state of every step is shown, however short it was, and nothing waits for a picture.
 - A result or an error starts at the very left with its sign, right below the command. What belongs to it is three cells in. Text that wraps lines up with its own first line.
 - At most one hint per screen, only for a real next step that people couldn't guess. It is one line and the last thing on the screen: a green bar, a short label with the exact number, then the command. For example "┃ You can free 5.6 GB with purgd clean".
+- If there is a new version, two lines after every command say so, below the hint: "A new purgd is out: 0.3.0 → 0.3.1" and "To update, run: purgd update".
 - In a list, the dim line with the keys comes before the hint. With nothing ticked the green line is empty, but keeps its place.
 - Back/forward and reload restore the exact view.
 

@@ -7,6 +7,7 @@ What changed in each version of purgd, the newest first.
 ### Added
 
 - **70 more known places,** such as Playwright browsers, Steam's graphics cache, ccache, Deno, Bazel, Android Studio and more browsers.
+- **Old versions of tools:** Node.js, Rust, Python, Ruby and Java versions that a newer one replaced and no project names. They are never ticked for you.
 
 ## [0.2.5] - 2026-12-30
 

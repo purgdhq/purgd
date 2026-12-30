@@ -83,7 +83,7 @@ impl Pattern {
     }
 
     /// If it can only be one path.
-    pub(super) fn as_path(&self) -> Option<PathBuf> {
+    pub(crate) fn as_path(&self) -> Option<PathBuf> {
         let names = self.parts.iter().map(|part| match part {
             Part::Names(names) if names.len() == 1 => Some(&names[0]),
             _ => None,

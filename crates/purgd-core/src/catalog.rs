@@ -17,6 +17,7 @@ use toml::Spanned;
 use crate::assess::Build;
 use crate::downloads::Downloads;
 use crate::failure::{BAD_RULES, Failure};
+use crate::leftovers::versions::{self, Placed, Tool};
 use crate::platform::{Family, Home};
 pub use pattern::Pattern;
 pub(crate) use pattern::{Part, is_like};
@@ -118,6 +119,7 @@ pub(crate) struct BuiltIn {
     pub entry: Vec<Entry>,
     pub build: Vec<Build>,
     pub leftover: Leftovers,
+    pub version: Vec<Tool>,
     pub downloads: Downloads,
 }
 
@@ -160,6 +162,7 @@ pub(crate) static PRIVATE: LazyLock<Entry> = LazyLock::new(|| Entry {
 pub struct Catalog {
     pub(crate) home: PathBuf,
     pub(crate) app_places: Vec<PathBuf>,
+    pub(crate) versions: Vec<Placed>,
     built_in: Vec<Entry>,
     rules: Vec<Entry>,
     rules_path: Option<PathBuf>,
@@ -289,6 +292,7 @@ impl Catalog {
         Self {
             home: home.path.clone(),
             app_places: app_places(home),
+            versions: versions::placed(&trusted),
             built_in,
             rules: Vec::new(),
             rules_path: None,

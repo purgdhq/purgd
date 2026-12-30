@@ -1,7 +1,7 @@
 //! Folders and files that no entry is about. purgd shows them because they take space, and only the
 //! user can say whether they can go. All that makes them impossible to move is decided here.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::assess::About;
@@ -103,6 +103,8 @@ pub struct Rows {
     pub(crate) about: HashSet<About>,
     /// Also in something that has to stay, as the user asked for what is in there.
     pub(crate) in_what_stays: bool,
+    /// Older versions of tools.
+    pub(crate) versions: HashMap<u32, Entry>,
 }
 
 impl Rows {
@@ -125,6 +127,7 @@ impl Rows {
                 return Self {
                     about: folders.map(About::Folder).chain(files).collect(),
                     in_what_stays: true,
+                    ..Self::default()
                 };
             }
         };
@@ -150,6 +153,7 @@ impl Rows {
                 .chain(files)
                 .collect(),
             in_what_stays: !matches!(show, Show::Everything),
+            ..Self::default()
         }
     }
 }

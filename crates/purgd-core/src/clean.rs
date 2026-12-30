@@ -4,7 +4,7 @@ mod fiemap;
 mod look;
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -15,6 +15,7 @@ use crate::assess::{Assessment, Finding, Source};
 use crate::catalog::{Catalog, Clean, Entry, Verdict};
 use crate::downloads::copies;
 use crate::failure::{Failure, Reason};
+use crate::leftovers::versions::{is_version, old_versions};
 use crate::platform::{FileId, OpenFiles};
 use crate::store::{Action, Status, Store, What};
 use crate::trash::Trash;
@@ -35,6 +36,8 @@ pub struct Plan {
     pub items: Vec<PlanItem>,
     /// Some of this shares space with other files, so more may be freed.
     pub may_free_more: bool,
+    /// Of `Assessment::pins`.
+    pins: BTreeSet<PathBuf>,
 }
 
 impl Plan {
@@ -157,6 +160,7 @@ pub fn plan(
     Plan {
         items,
         may_free_more: shared(&paths, &paths, checks.watch) > 0,
+        pins: assessment.pins.clone(),
     }
 }
 
@@ -283,7 +287,7 @@ pub fn apply(
                 let error = format!("{} is inside and has to stay.", inner.display());
                 Err(Failure::new(error, "").into())
             }
-            None => check(item, &catalog.reloaded(), &touched, stop),
+            None => check(item, &catalog.reloaded(), &plan.pins, &touched, stop),
         };
         // A check can take long, so it stops halfway.
         if stop.load(Ordering::Relaxed) {
@@ -324,6 +328,7 @@ fn failed(item: &PlanItem, why: Failure) -> Action {
 fn check(
     item: &PlanItem,
     catalog: &Catalog,
+    pins: &BTreeSet<PathBuf>,
     touched: &HashSet<PathBuf>,
     stop: &AtomicBool,
 ) -> Result<(), Reason> {
@@ -354,7 +359,16 @@ fn check(
             }
         };
     }
-    let entry = catalog.find(path).map(|found| found.entry);
+    let found = catalog.find(path);
+    let is_of_tool = is_version(catalog, path) && found.as_ref().is_some_and(|f| !f.is_user_rule);
+    let entry = match is_of_tool {
+        true if old_versions(catalog, pins).contains_key(path) => None,
+        true => {
+            let error = "Something needs this version now.";
+            return Err(Failure::new(error, "Scan again.").into());
+        }
+        false => found.map(|found| found.entry),
+    };
     let stays = entry.filter(|entry| entry.verdict().stays());
     let inside = catalog.kept_inside(path, entry.unwrap_or(&item.entry));
     if let Some(entry) = stays.or(inside.first().copied()) {

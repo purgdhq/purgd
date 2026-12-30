@@ -12,6 +12,7 @@ use crate::assess::{Assessment, Source, assess};
 use crate::downloads::{self, LeftOut, Search};
 use crate::dpkg;
 use crate::hidden::{self, Hidden};
+use crate::leftovers::versions::{self, is_pin, is_version, old_versions};
 use crate::leftovers::{self, Places};
 use crate::platform::{Home, MountKind, OpenFiles, mount_holding};
 use crate::unknown::{Lock, Rows, Show};
@@ -35,6 +36,8 @@ struct Area {
     items: BTreeSet<PathBuf>,
     /// What else they are judged by.
     around: BTreeSet<PathBuf>,
+    /// What names versions of tools, if a scan of everything found it.
+    pins: Option<BTreeSet<PathBuf>>,
 }
 
 impl Area {
@@ -60,7 +63,8 @@ impl Engine {
             let error = format!("{} is not a folder.", folder.display());
             return Err(Failure::new(error, "Name the folder that it is in."));
         }
-        let mut found = self.look_at([folder.clone()].into(), Show::Inside(&folder), progress)?;
+        let items = [folder.clone()].into();
+        let mut found = self.look_at(items, None, Show::Inside(&folder), progress)?;
         found.folder = folder;
         Ok(found)
     }
@@ -74,16 +78,19 @@ impl Engine {
         let Some(saved) = self.store()?.saved_scan(&folder, (self.now)(), knowledge)? else {
             return Ok(None);
         };
+        let (pins, items): (BTreeSet<_>, BTreeSet<_>) = saved
+            .items
+            .into_iter()
+            .partition(|item| is_pin(item) && !item.is_dir());
         // Inside something that has a row, only that row was saved. Then all of it counts.
-        let is_in_row = saved.items.iter().any(|item| folder.starts_with(item));
-        let items = saved.items.into_iter();
-        let items = items.filter(|item| item.starts_with(&folder));
+        let is_in_row = items.iter().any(|item| folder.starts_with(item));
+        let items = items.into_iter().filter(|item| item.starts_with(&folder));
         let items = items.chain(is_in_row.then(|| folder.clone())).collect();
         let show = match folder.as_os_str().is_empty() {
             true => Show::Everything,
             false => Show::Inside(&folder),
         };
-        let mut found = self.look_at(items, show, &|_| {})?;
+        let mut found = self.look_at(items, Some(pins), show, &|_| {})?;
         (found.folder, found.saved) = (folder, Some(saved.time));
         found.hidden = saved.hidden;
         found.no_row = (saved.folder == found.folder).then_some(saved.no_row);
@@ -94,12 +101,23 @@ impl Engine {
     /// that is at the same place for everyone.
     pub fn known(&self, text: &str) -> Result<Option<Found<'_>>> {
         let path = self.path_of(text)?.or_else(|| self.known_place(text));
-        path.map(|path| self.look_inside(&path)).transpose()
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        // Alone it isn't clear whether something needs it.
+        if is_version(&self.catalog, &path)
+            && let Some(found) = self.saved(Some(&path))?
+            && let mut findings = found.assessment.findings.iter()
+            && findings.any(|one| one.source == Source::Version && one.path == path)
+        {
+            return Ok(Some(found));
+        }
+        self.look_inside(&path).map(Some)
     }
 
     pub(super) fn look_inside(&self, path: &Path) -> Result<Found<'_>> {
         let path = [path.to_owned()].into();
-        self.look_at(BTreeSet::clone(&path), Show::Itself(&path), &|_| {})
+        self.look_at(BTreeSet::clone(&path), None, Show::Itself(&path), &|_| {})
     }
 
     /// `None` if this is a name. Fails with a reason if purgd doesn't look there.
@@ -188,6 +206,7 @@ impl Engine {
     fn look_at(
         &self,
         items: BTreeSet<PathBuf>,
+        pins: Option<BTreeSet<PathBuf>>,
         show: Show,
         progress: &(dyn Fn(Progress) + Sync),
     ) -> Result<Found<'_>> {
@@ -195,6 +214,7 @@ impl Engine {
         let mut area = Area {
             around: around.collect(),
             items,
+            pins,
         };
         loop {
             let found = self.look(Some(&area), show, progress)?;
@@ -253,10 +273,20 @@ impl Engine {
 
         // In tests, never the real ones.
         homes.retain(|home| home.path.starts_with(&self.root));
-        let rows = Rows::of(&mut scan, &self.catalog, show, &|disk| {
+        let pins = match area {
+            None => Some(versions::pins(&scan, &self.catalog)),
+            Some(area) => area.pins.clone(),
+        };
+        let mut rows = Rows::of(&mut scan, &self.catalog, show, &|disk| {
             is_large(disk, bytes)
         });
+        if let Some(pins) = &pins {
+            let old = old_versions(&self.catalog, pins).into_iter();
+            let old = old.filter_map(|(path, entry)| Some((scan.find(&path)?, entry)));
+            rows.versions = old.collect();
+        }
         let (mut assessment, mut left_out) = self.assess(&scan, &open, &homes, &rows);
+        assessment.pins = pins.unwrap_or_default();
         let is_wanted = |path: &Path| area.is_none_or(|area| area.covers(path));
         for finding in &mut assessment.findings {
             if finding.source == Source::Unknown

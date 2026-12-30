@@ -354,9 +354,11 @@ impl<'a> Walker<'a> {
         // A root inside another root is walked on its own.
         boundaries.extend(walk.roots.iter().chain(mounted).cloned());
         let builds = BUILT_IN.build.iter().map(|build| &*build.marker);
+        let pins = BUILT_IN.version.iter().flat_map(|tool| &tool.pins);
+        let pins = pins.map(|pin| &**pin);
         Self {
             walk,
-            markers: builds.chain(OTHER_MARKERS).collect(),
+            markers: builds.chain(OTHER_MARKERS).chain(pins).collect(),
             boundaries,
             sensitive: Sensitive::new(walk.homes, walk.mounts),
             state: Mutex::default(),

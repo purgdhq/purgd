@@ -385,11 +385,12 @@ impl Found<'_> {
         let store = self.engine.store()?;
         let findings = self.assessment.findings.iter();
         let items = findings.filter(|found| !found.verdict.stays() || found.is_main_folder());
+        let items = items.map(|finding| &finding.path);
         store.save_scan(&SavedScan {
             folder: self.folder.clone(),
             time: (self.engine.now)(),
             knowledge: self.engine.catalog.fingerprint(),
-            items: items.map(|finding| finding.path.clone()).collect(),
+            items: items.chain(&self.assessment.pins).cloned().collect(),
             hidden: self.hidden.clone(),
             no_row: report.no_row.clone().unwrap_or_default(),
         })?;
@@ -490,8 +491,11 @@ impl Report<'_> {
     /// The shortest text that finds an item.
     pub fn short(&self, item: usize, home: &Path) -> String {
         let Item { id, finding, .. } = &self.items[item];
-        if matches!(finding.source, Source::Download | Source::Unknown) {
-            // All downloads of a kind have the same words, and they say nothing about this one.
+        if matches!(
+            finding.source,
+            Source::Download | Source::Version | Source::Unknown
+        ) {
+            // Others have the same words, and they say nothing about this one.
             return shown(&finding.path, home);
         }
         let project = finding.path.parent().and_then(Path::file_name);

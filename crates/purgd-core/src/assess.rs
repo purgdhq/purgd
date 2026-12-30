@@ -37,6 +37,8 @@ pub enum Source {
     UserRule,
     Build,
     Leftover,
+    /// An older version of a tool, inside a folder that has to stay.
+    Version,
     Download,
     /// No entry is about it. It has a row because it takes space.
     Unknown,
@@ -94,6 +96,8 @@ pub struct Assessment<'a> {
     /// Outer ones before those inside them.
     pub findings: Vec<Finding<'a>>,
     shared: Shared,
+    /// The files that say which versions of tools are needed.
+    pub(crate) pins: BTreeSet<PathBuf>,
 }
 
 /// By the findings that have a name of the file. `None` is for names outside of all, or not found.
@@ -147,7 +151,11 @@ pub fn assess<'a>(
     let shared = assessor.share(&around);
     assessor.keep_what_is_inside();
     let findings = assessor.findings;
-    Assessment { findings, shared }
+    Assessment {
+        findings,
+        shared,
+        pins: BTreeSet::new(),
+    }
 }
 
 impl<'a> Finding<'a> {
@@ -322,6 +330,11 @@ impl<'a> Assessor<'a, '_> {
         outer: Option<usize>,
     ) -> Option<(PathBuf, Source, Cow<'a, Entry>)> {
         let scan = self.scan;
+        if let About::Folder(i) = about
+            && let Some(entry) = self.rows.versions.get(&i)
+        {
+            return Some((scan.path(i), Source::Version, Cow::Owned(entry.clone())));
+        }
         let (name, parent, is_sensitive) = match about {
             About::Folder(i) => {
                 let folder = &scan.folders[i as usize];

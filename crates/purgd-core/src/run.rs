@@ -6,15 +6,18 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::fs::{MemfdFlags, memfd_create};
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, geteuid, kill_process, kill_process_group};
 
+/// For the one that asks for the password to be ready.
+const MOST_WAIT: Duration = Duration::from_secs(5);
 /// Lists of files can take some MB.
 const MOST_BYTES: u64 = 10_000_000;
 
@@ -104,6 +107,101 @@ pub(crate) struct Ended {
     pub complaint: String,
 }
 
+/// Asks for the password in the terminal, for a `pkexec` that purgd starts.
+struct Agent;
+
+static AGENT: Mutex<Option<Child>> = Mutex::new(None);
+
+impl Agent {
+    /// `None` if it can't ask here. Not the one inside `pkexec`: that runs as root, and newer
+    /// versions of polkit then refuse the right password.
+    fn start(program: &Path) -> Option<Self> {
+        // Held, so that a signal can't come before anybody knows of it.
+        let mut known = lock(&AGENT);
+        let mut agent = Command::new(program)
+            .args(["--process", &process::id().to_string()])
+            // It closes this once it is ready.
+            .args(["--notify-fd", "1"])
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let ready = agent.stdout.take();
+        *known = Some(agent);
+        drop(known);
+        // From here on it ends in every case.
+        let agent = Self;
+        let (sender, receiver) = channel();
+        thread::spawn(move || {
+            let _ = ready.map(|mut ready| ready.read_to_end(&mut Vec::new()));
+            let _ = sender.send(());
+        });
+        receiver.recv_timeout(MOST_WAIT).ok()?;
+        Some(agent)
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        end_agent();
+    }
+}
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Before a signal ends purgd: otherwise what asks for the password would stay.
+pub fn end_agent() {
+    let Some(mut agent) = lock(&AGENT).take() else {
+        return;
+    };
+    // This way it first shows again what is typed.
+    if let Some(id) = i32::try_from(agent.id()).ok().and_then(Pid::from_raw) {
+        let _ = kill_process(id, Signal::TERM);
+    }
+    let end = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < end && matches!(agent.try_wait(), Ok(None)) {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let _ = agent.kill();
+    let _ = agent.wait();
+}
+
+/// Runs a program as root. The desktop asks for the password in a window of its own. Without one,
+/// the question is in the terminal.
+pub(crate) fn as_root(
+    tools: &Path,
+    program: &str,
+    words: &[&OsStr],
+    on_start: &dyn Fn(),
+) -> io::Result<Ended> {
+    let path = tools.join(program);
+    if geteuid().is_root() {
+        return in_terminal(&path, words, Some(program), on_start);
+    }
+    let words = [&["--disable-internal-agent".as_ref(), path.as_ref()], words].concat();
+    let ask = || in_terminal(&tools.join("pkexec"), &words, Some(program), on_start);
+    let ended = ask()?;
+    if !ended.has_no_agent() {
+        return Ok(ended);
+    }
+    match Agent::start(&tools.join("pkttyagent")) {
+        Some(_agent) => ask(),
+        None => Ok(ended),
+    }
+}
+
+impl Ended {
+    /// Nothing asked for a password, as nothing could.
+    pub fn has_no_agent(&self) -> bool {
+        let is_refused = self.code == Some(127) && !self.is_started;
+        is_refused && self.complaint.contains("No authentication agent found")
+    }
+}
+
 /// Waits for a program that can ask for a password in the terminal, such as `pkexec`. That one then
 /// becomes the `real` one, which must not be stopped halfway, and `on_start` is called.
 pub(crate) fn in_terminal(
@@ -121,6 +219,8 @@ pub(crate) fn in_terminal(
             "PATH",
             "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         )
+        // What it complains about is looked at.
+        .env("LC_ALL", "C")
         // With these, flatpak would work somewhere else than where purgd looked.
         .env_remove("FLATPAK_USER_DIR")
         .env_remove("FLATPAK_SYSTEM_DIR")

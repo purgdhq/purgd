@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 use std::{fs, iter, mem, process, thread};
 
+use purgd_core::end_agent;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::retry_on_intr;
 use rustix::process::{Signal, getpgrp, kill_current_process_group};
@@ -80,6 +81,16 @@ impl Listening {
         *stop_flag() = Some(stop.clone());
         Some(Self)
     }
+}
+
+/// Before another program asks for a password, which must not stay if a signal ends purgd.
+pub fn watch_ends() {
+    let ends = [SIGTERM, SIGHUP, SIGQUIT].into_iter();
+    watch(
+        &ends
+            .filter(|signal| !is_ignored(*signal))
+            .collect::<Vec<_>>(),
+    );
 }
 
 impl Drop for Listening {
@@ -336,6 +347,7 @@ fn obey(signal: i32, mut is_back: bool) -> bool {
                     thread::sleep(Duration::from_secs(1));
                     end(signal);
                 });
+                end_agent();
             }
             // Held until the end, so that nothing changes the terminal again.
             let mut taken = taken();

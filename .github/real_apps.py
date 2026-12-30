@@ -1,5 +1,5 @@
-"""purgd remove with the real apt, Flatpak and pkexec. It adds a user and removes apps, so it only
-runs on a computer that GitHub throws away afterwards."""
+"""purgd remove with the real apt, Flatpak, Snap and pkexec. It adds a user and removes apps, so
+it only runs on a computer that GitHub throws away afterwards."""
 
 import fcntl
 import os
@@ -95,6 +95,27 @@ def add_flatpak(name, option, user=None):
     return data
 
 
+def add_snap():
+    """Made here, as few small snaps in the store are in the menu. Returns a file of the user."""
+    build = Path("/tmp/build/snap")
+    (build / "meta/gui").mkdir(parents=True)
+    (build / "bin").mkdir()
+    (build / "bin/demo").write_text("#!/bin/sh\n")
+    (build / "bin/demo").chmod(0o755)
+    (build / "meta/snap.yaml").write_text(
+        "name: purgd-demo\nversion: '1'\nsummary: Demo\ndescription: Demo\nbase: core24\n"
+        "confinement: strict\ngrade: stable\napps:\n  purgd-demo:\n    command: bin/demo\n"
+    )
+    entry = "[Desktop Entry]\nType=Application\nName=Snapdemo\nExec=purgd-demo\n"
+    (build / "meta/gui/purgd-demo.desktop").write_text(entry)
+    run("snap", "pack", str(build), "/tmp/build", "--filename=demo.snap")
+    run("snap", "install", "--dangerous", "/tmp/build/demo.snap")
+    run("mkdir", "-p", str(HOME / "snap/purgd-demo/common"), user=USER)
+    mine = HOME / "snap/purgd-demo/common/mine"
+    run("sh", "-c", 'echo "my work" > "$0"', str(mine), user=USER)
+    return mine
+
+
 shutil.copy(sys.argv[1], "/usr/local/bin/purgd")
 run("useradd", "--create-home", "--groups", "sudo", USER)
 subprocess.run(["chpasswd"], input=f"{USER}:{PASSWORD}", text=True, check=True)
@@ -131,3 +152,26 @@ for name, data in [("Everyone", everyone), ("Own", own)]:
 
 _, text, _ = purgd("remove", ("q leaves", "q"))
 check("what they left is found", all(name in text for name in ["Everyone", "Own"]))
+
+# What snapd does with the data can't be undone by purgd, so it is proven here.
+mine = add_snap()
+for keeps_copies in [True, False]:
+    if not keeps_copies:
+        run("snap", "set", "system", "snapshots.automatic.retention=no")
+        run("snap", "install", "--dangerous", "/tmp/build/demo.snap")
+    code, text, _ = purgd("remove snapdemo --yes")
+    check("--yes never takes data along", code != 0 and mine.exists() and "Snapdemo stays" in text)
+    code, text, left = purgd(
+        "remove snapdemo",
+        ("c removes 1 item", "c"),
+        (r"Its data goes too,[\s\S]*can't be restored[\s\S]*Cancel", "\x1b[D\r"),
+        (PASSWORD_ASKED, PASSWORD + "\n"),
+    )
+    is_gone = not list(Path("/var/lib/snapd/snaps").glob("purgd-demo_*"))
+    check("the snap is gone", not left and code == 0 and is_gone)
+    check("snapd deleted its data", not mine.exists())
+    copy = re.search(r"sudo snap restore (\d+)", text)
+    check("purgd only names a copy that is there", bool(copy) == keeps_copies)
+    if copy:
+        run("snap", "restore", copy[1])
+        check("the copy brings the data back", mine.read_text() == "my work\n")

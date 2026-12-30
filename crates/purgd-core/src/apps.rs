@@ -21,7 +21,7 @@ use crate::dpkg::Status;
 use crate::failure::{Failure, Reason};
 use crate::key_file::KeyFile;
 use crate::platform::{Home, Mount, OpenFiles};
-use crate::run::{Ended, in_terminal};
+use crate::run::{Ended, as_root, in_terminal};
 use crate::walker::{Scan, Walk};
 
 type Result<T, E = Failure> = std::result::Result<T, E>;
@@ -295,7 +295,14 @@ impl Leaving {
                 code: Some(127),
                 is_started: false,
                 ..
-            } => Err(Failure::new("Your system didn't allow it.", "")),
+            } => {
+                let error = match ended.has_no_agent() {
+                    true => "Nothing here can ask for the password.",
+                    false => "Your system didn't allow it.",
+                };
+                let command = tool.command(package);
+                Err(Failure::with_command(error, "Remove it yourself.", command))
+            }
             Ended { code: None, .. } => Err(Failure::new("It was stopped.", "")),
             Ended { complaint, .. } => {
                 let error = format!("{} couldn't remove {name}.", tool.name());
@@ -548,7 +555,6 @@ fn can_ask(app: &App, root: &Path) -> Result<()> {
     Err(Failure::with_command(error, "Remove it yourself.", command))
 }
 
-/// Runs it with `pkexec`, which asks for the password.
 fn run_as_root(
     root: &Path,
     program: &str,
@@ -556,14 +562,9 @@ fn run_as_root(
     parts: &[String],
     on_start: &dyn Fn(),
 ) -> io::Result<Ended> {
-    let path = root.join("usr/bin").join(program);
-    if geteuid().is_root() {
-        return run(&path, words, parts, Some(program), on_start);
-    }
-    let path = path.to_string_lossy();
-    let words = [&[&*path], words].concat();
-    let pkexec = root.join("usr/bin/pkexec");
-    run(&pkexec, &words, parts, Some(program), on_start)
+    let words = words.iter().map(AsRef::as_ref);
+    let words: Vec<&OsStr> = words.chain(parts.iter().map(AsRef::as_ref)).collect();
+    as_root(&root.join("usr/bin"), program, &words, on_start)
 }
 
 /// Runs the tool, with the parts at the end of the words.

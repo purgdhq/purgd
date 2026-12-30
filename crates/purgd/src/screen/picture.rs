@@ -127,6 +127,7 @@ impl Screen {
             self.draw(&picture(self));
         }
         let _listening = self.is_real.then(|| Listening::new(stop));
+        keys::watch_ends();
         let lent = if self.is_real { Lent::new() } else { None };
         if lent.is_none() {
             // Then it writes below what is there.

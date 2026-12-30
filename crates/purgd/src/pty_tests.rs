@@ -1747,15 +1747,39 @@ fn the_picture_is_whole_after_the_system_asked_for_the_password() {
 }
 
 #[test]
-fn a_signal_at_the_password_leaves_the_terminal_as_it_was() {
+fn a_signal_at_the_password_leaves_nothing_behind() {
     if rustix::process::geteuid().is_root() {
         return;
     }
+    for signal in [Signal::TERM, Signal::HUP] {
+        let demo = Demo::with_apps();
+        let root = demo.fixture.root();
+        fs::write(root.join("no-window"), "").unwrap();
+        let session = at_the_password(&demo);
+        let agent = fs::read_to_string(root.join("agent")).unwrap();
+        let agent = Path::new("/proc").join(agent.trim());
+        assert!(agent.exists());
+        session.send(signal);
+        let (status, left) = session.end();
+        assert_eq!(status.signal(), Some(signal.as_raw()));
+        assert!(!left.concat().contains("Password"), "{left:#?}");
+        assert!(!agent.exists() && !root.join("removed").exists());
+    }
+    // Also if purgd itself never read keys.
     let demo = Demo::with_apps();
-    let session = at_the_password(&demo);
+    let root = demo.fixture.root();
+    fs::write(root.join("no-window"), "").unwrap();
+    let wait = "while [ -e \"$root/agent\" ]; do sleep 0.1; done";
+    fs::write(root.join("password"), wait).unwrap();
+    let mut session = Session::purgd(&demo, "remove slack --yes", 100, 30);
+    session.wait_for("If your system asks");
+    let start = Instant::now();
+    let agent = || fs::read_to_string(root.join("agent")).unwrap_or_default();
+    while !agent().ends_with('\n') {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        session.read(Duration::from_millis(5));
+    }
     session.send(Signal::TERM);
-    let (status, left) = session.end();
-    assert_eq!(status.signal(), Some(Signal::TERM.as_raw()));
-    assert!(!left.concat().contains("Password"), "{left:#?}");
-    assert!(!demo.fixture.root().join("removed").exists());
+    assert_eq!(session.end().0.signal(), Some(Signal::TERM.as_raw()));
+    assert!(!Path::new("/proc").join(agent().trim()).exists());
 }

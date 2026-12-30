@@ -15,6 +15,7 @@ mod key_file;
 pub mod leftovers;
 pub mod platform;
 mod run;
+pub use run::end_agent;
 pub mod store;
 pub mod trash;
 mod unknown;

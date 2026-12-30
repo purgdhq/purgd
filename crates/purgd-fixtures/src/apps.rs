@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 
 use super::Fixture;
 
-const TOOLS: [&str; 5] = ["apt-get", "dpkg", "flatpak", "pkexec", "snap"];
+const TOOLS: [&str; 6] = ["apt-get", "dpkg", "flatpak", "pkexec", "pkttyagent", "snap"];
 
 impl Fixture {
     /// Slack from apt, and Clock from Flatpak. The home is `me`.

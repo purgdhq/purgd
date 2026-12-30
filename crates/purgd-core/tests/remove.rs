@@ -525,3 +525,43 @@ fn a_snap_can_be_of_other_people_too() {
     let fixture = fixture.text("etc/passwd", &more).dir("people/you");
     assert!(has_others(&fixture));
 }
+
+#[test]
+fn without_a_window_the_question_is_in_the_terminal() {
+    // Root needs no password.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    for (has_agent, answer, reason) in [
+        (true, "", None),
+        (
+            true,
+            "exit 126",
+            Some("The question for the password was cancelled."),
+        ),
+        (true, "exit 127", Some("Your system didn't allow it.")),
+        (false, "", Some("Nothing here can ask for the password.")),
+    ] {
+        let fixture = slack().text("no-window", "").text("password", answer);
+        let root = fixture.root();
+        if !has_agent {
+            fs::remove_file(root.join("usr/bin/pkttyagent")).unwrap();
+        }
+        let engine = engine(&fixture);
+        let plan = plan_all(&leaving(&engine, &["slack"]).unwrap());
+        let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+        match (action.result, reason) {
+            (Status::Done, None) => {}
+            (Status::Failed(why), Some(reason)) => {
+                assert_eq!(why.error, reason);
+                let is_told = !why.command.is_empty();
+                assert_eq!(is_told, answer != "exit 126");
+            }
+            other => panic!("{other:?}"),
+        }
+        if has_agent {
+            let id = fs::read_to_string(root.join("agent")).unwrap();
+            assert!(!PathBuf::from("/proc").join(id.trim()).exists());
+        }
+    }
+}

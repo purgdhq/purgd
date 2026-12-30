@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stands in for pkttyagent. `agent` gets its number.
+[ "$1 $3 $4" = "--process --notify-fd 1" ] && kill -0 "$2" || exit 2
+echo $$ > "${0%/usr/bin/pkttyagent}/agent"
+exec sleep 60 > /dev/null

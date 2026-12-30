@@ -1,5 +1,12 @@
 #!/bin/sh
-# Stands in for pkexec. `password` has what to do instead of asking for one.
+# Stands in for pkexec. `password` has what to do instead of asking for one. With `no-window`, only
+# pkttyagent can ask.
 root=${0%/usr/bin/pkexec}
+[ "$1" = --disable-internal-agent ] || exit 2
+shift
+if [ -e "$root/no-window" ] && ! kill -0 "$(cat "$root/agent" 2> /dev/null)" 2> /dev/null; then
+    echo "Error executing command as another user: No authentication agent found." >&2
+    exit 127
+fi
 [ ! -e "$root/password" ] || . "$root/password"
 exec "$@"

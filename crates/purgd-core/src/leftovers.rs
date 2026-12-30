@@ -17,6 +17,7 @@ use crate::walker::Scan;
 mod flatpak;
 mod kernels;
 pub(crate) mod versions;
+pub(crate) use flatpak::name_apps;
 pub use flatpak::unused_runtimes;
 pub use kernels::old_kernels;
 

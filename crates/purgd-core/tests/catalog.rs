@@ -456,7 +456,12 @@ fn what_the_user_chose_or_made_needs_a_look() {
         ~/.cache/JetBrains ~/.cache/Google/AndroidStudio2026.1 \
         ~/.cache/whisper ~/.cache/llama.cpp ~/.cache/ms-playwright ~/.cache/puppeteer \
         ~/.cache/Cypress ~/.yarn/berry/cache ~/.pub-cache/hosted ~/Games/Heroic/Prefixes \
-        ~/.local/share/gnome-boxes/images";
+        ~/.local/share/gnome-boxes/images ~/.cache/pre-commit ~/.cache/lutris \
+        ~/.config/hexchat/logs ~/.config/Slack/Crashpad ~/.cache/bazel ~/.cache/torch/hub \
+        ~/.codex/.tmp ~/.cache/codex-runtimes ~/.gradle/wrapper/dists ~/.m2/wrapper/dists \
+        ~/.local/share/pnpm/store ~/.var/app/net.lutris.Lutris/cache/lutris \
+        ~/.var/app/org.telegram.desktop/cache \
+        ~/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata/temp_data";
     for path in paths.split_whitespace() {
         for path in [path, &format!("{path}/a")] {
             assert_eq!(verdict(&catalog, path), Verdict::Review, "{path}");

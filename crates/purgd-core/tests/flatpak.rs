@@ -2,10 +2,12 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::time::SystemTime;
 
-use common::disk;
+use common::{disk, engine, write};
 use purgd_core::assess::Finding;
 use purgd_core::catalog::Verdict;
+use purgd_core::engine::Group;
 use purgd_core::leftovers::unused_runtimes;
 use purgd_fixtures::Fixture;
 
@@ -295,4 +297,41 @@ fn a_rule_that_protects_one_runtime_keeps_all() {
     };
     assert_eq!(count("~/Documents"), 1);
     assert_eq!(count("~/.local/share/flatpak/runtime/P"), 0);
+}
+
+#[test]
+fn the_cache_of_an_app_has_its_name_and_needs_a_look() {
+    let now = SystemTime::now();
+    let app = "var/lib/flatpak/app/org.telegram.desktop";
+    let entry = "current/active/export/share/applications/org.telegram.desktop.desktop";
+    let fixture = Fixture::new()
+        .file("me/.var/app/org.telegram.desktop/cache/a", 2_000_000, now)
+        .file("me/.var/app/org.gone.App/cache/a", 2_000_000, now)
+        .file(
+            "me/.var/app/org.mozilla.firefox/cache/mozilla/a",
+            2_000_000,
+            now,
+        )
+        .file("me/.var/app/app.zen_browser.zen/cache/a", 2_000_000, now)
+        .dir(&format!("{app}/x86_64/stable/1"))
+        .symlink(&format!("{app}/x86_64/stable/active"), "1")
+        .symlink(&format!("{app}/current"), "x86_64/stable");
+    let entry = fixture.root().join(app).join(entry);
+    write(&entry, "[Desktop Entry]\nName=Telegram\nName[de]=Anders\n");
+    let engine = engine(&fixture);
+    let found = engine.scan(&|_| {}).unwrap();
+    let report = found.report();
+    let items = report.items.iter();
+    let items = items.filter(|item| item.group.can_go());
+    let mut items: Vec<_> = items
+        .map(|item| (&*item.finding.entry.name, item.group))
+        .collect();
+    items.sort_by_key(|(name, _)| *name);
+    let expected = [
+        ("Firefox cache", Group::Safe),
+        ("Org.gone.App cache", Group::Review),
+        ("Org.mozilla.firefox cache", Group::Review),
+        ("Telegram cache", Group::Review),
+    ];
+    assert_eq!(items, expected);
 }

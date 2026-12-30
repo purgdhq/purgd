@@ -8,8 +8,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::{Inside, Places, filled, finding};
-use crate::assess::Finding;
-use crate::catalog::{BUILT_IN, Catalog, Verdict};
+use crate::assess::{Finding, Source};
+use crate::catalog::{BUILT_IN, Catalog, Verdict, capital};
 use crate::platform::{Home, id_of};
 use crate::walker::Scan;
 
@@ -63,6 +63,46 @@ pub fn unused_runtimes(places: &Places, scan: &Scan, catalog: &Catalog) -> Vec<F
     let needed = user.needed_by(&system);
     let for_user = user.unused("--user", &user.needed(), &needed, scan, catalog);
     for_all.into_iter().chain(for_user).collect()
+}
+
+/// The folder of an app has its id as a name, such as `org.telegram.desktop`. People know another.
+pub(crate) fn name_apps(places: &Places, findings: &mut [Finding]) {
+    let apps = places.home.path.join(".var/app");
+    let ours = findings
+        .iter_mut()
+        .filter(|found| found.source == Source::BuiltIn);
+    for finding in ours {
+        let inside = finding.path.strip_prefix(&apps).ok();
+        let id = inside.and_then(|inside| inside.iter().next()?.to_str());
+        let Some((id, name)) = id.and_then(|id| Some((capital(id), app_name(places, id)?))) else {
+            continue;
+        };
+        // Known entries have the name already.
+        if finding.entry.name.starts_with(&id) {
+            let entry = finding.entry.to_mut();
+            entry.name = entry.name.replace(&id, &name);
+            entry.condition = entry
+                .condition
+                .as_ref()
+                .map(|text| text.replace(&id, &name));
+        }
+    }
+}
+
+/// From its entry in the menu. `None` if it isn't installed any more.
+fn app_name(places: &Places, id: &str) -> Option<String> {
+    let user = places.home.data().join("flatpak");
+    let installations = [user, places.root.join("var/lib/flatpak")];
+    installations.iter().find_map(|folder| {
+        let shared = folder
+            .join("app")
+            .join(id)
+            .join("current/active/export/share");
+        let entry = shared.join("applications").join(format!("{id}.desktop"));
+        let entry = KeyFile::read(&entry).ok()?;
+        let name = entry.get("Desktop Entry", "Name")?;
+        (!name.is_empty()).then(|| name.to_owned())
+    })
 }
 
 /// Not of the system, or of a service.

@@ -1407,8 +1407,8 @@ fn a_long_list_scrolls_in_the_same_columns() {
     assert!(!rows.contains(['↑', '↓']), "{shown}");
 }
 
-/// Telegram media, with two large files and three small ones.
-const MEDIA: &str = ".var/app/org.telegram.desktop/data/TelegramDesktop/tdata/temp_data";
+/// Extensions of VS Code, with two large files and three small ones.
+const EXTENSIONS: &str = ".config/Code/CachedExtensionVSIXs";
 
 #[test]
 fn an_item_opens_into_all_of_its_parts() {
@@ -1420,23 +1420,23 @@ fn an_item_opens_into_all_of_its_parts() {
         ("2.png", 20_000),
         ("3.png", 20_000),
     ] {
-        demo.add(&format!("{MEDIA}/{name}"), bytes);
+        demo.add(&format!("{EXTENSIONS}/{name}"), bytes);
     }
     // Without the film.
     let keys = [Key::Right, Key::Down, SPACE, Key::Up, CLEAN, YES];
     demo.show("scan", Some(100), &keys).has(&[
-        "[✓]   14 MB ▶ Telegram media ",
-        "temp_data, → opens its 5 files\n",
+        "[✓]   14 MB ▶ VS Code downloads ",
+        "CachedExtensionVSIXs, → opens its 5 files\n",
         "[✓]    9 MB   │ film.mkv ",
         "[✓]   20 kB   │ 3.png ",
-        "[-]   14 MB ▼ Telegram media ",
-        "temp_data, 9 MB stays\n",
+        "[-]   14 MB ▼ VS Code downloads ",
+        "CachedExtensionVSIXs, 9 MB stays\n",
         // As one, since purgd knows all of it.
-        "         5 MB   Telegram media\n",
+        "         5 MB   VS Code downloads\n",
         "Move 5 items, 12 MB to",
         "✓  Moved 12 MB, 5 items to the Trash",
     ]);
-    let left = fs::read_dir(demo.path(MEDIA)).unwrap();
+    let left = fs::read_dir(demo.path(EXTENSIONS)).unwrap();
     let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(left, ["film.mkv"]);
 }

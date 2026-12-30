@@ -358,6 +358,7 @@ impl Engine {
             homes,
             mounts: &self.mounts,
         };
+        leftovers::name_apps(&places, &mut assessment.findings);
         let dpkg = dpkg::Status::read(&self.root);
         let snaps = leftovers::old_snaps(&places, scan, catalog, open);
         let runtimes = leftovers::unused_runtimes(&places, scan, catalog);

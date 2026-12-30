@@ -6,7 +6,7 @@ What changed in each version of purgd, the newest first.
 
 ### Added
 
-- **Remove apps** with `purgd remove slack`, and see what else belongs to them. For apt, Flatpak and Snap.
+- **Remove apps** with `purgd remove slack`, and see what else belongs to them. For apt, pacman, Flatpak and Snap.
 - **Find what removed apps left** with `purgd remove`.
 - **Update** with `purgd update`. purgd tells you when there is a new version.
 - **Old versions of tools,** such as Node.js, Rust and Python.

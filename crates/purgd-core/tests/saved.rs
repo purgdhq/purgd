@@ -3,7 +3,7 @@
 mod common;
 
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -400,8 +400,7 @@ fn a_part_passes_the_same_checks_as_an_item() {
     let _other = Running::holding(&folder.join("talk.mp4"));
     let plan = found.plan_with_parts(&none, &none, &all, &|| {});
     // One is in use now, and one was replaced after the scan.
-    fs::remove_file(folder.join("song.ogg")).unwrap();
-    File::create(folder.join("new")).unwrap();
+    fs::rename(folder.join("song.ogg"), fixture.root().join("old")).unwrap();
     fs::write(folder.join("song.ogg"), "new").unwrap();
     let results = engine.clean(&plan, &mut |_| {}).unwrap();
     assert!(

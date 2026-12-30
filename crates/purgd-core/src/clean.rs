@@ -424,7 +424,6 @@ fn check(
     }
     let on_file = &|| {};
     let watch = Watch { stop, on_file };
-    let look = || Ok::<_, Reason>(OpenFiles::current().map_err(Failure::from)?);
     if let Some(app) = &item.app
         && item.itself().is_none()
         && app.app.needs_files(computer)
@@ -433,37 +432,68 @@ fn check(
         return Err(Failure::new(error, "").into());
     }
     if item.source == Source::AppFile {
-        if let Some(entry) = catalog.kept_of_app(path) {
-            return Err(must_stay(entry));
-        } else if !item.app.as_ref().is_some_and(|app| app.has_file(path)) {
-            return Err(Failure::from(TrashError::ChangedSinceScan).into());
-        }
-        return check_unused(path, &look()?, watch);
+        return check_app_file(item, catalog, watch);
     }
     if item.source == Source::OfApp {
         let is_beside = item.app.as_ref().is_some_and(|app| app.is_next_to_it(path));
-        return check_of_app(path, is_beside, catalog, &look()?, watch);
+        return check_of_app(path, is_beside, catalog, &open_files()?, watch);
     }
     if let Some(last_change) = item.picked {
-        if let Some(lock) = unknown::lock(path, catalog) {
-            return Err(Failure::new(lock.why, "").into());
-        }
-        // In one go, as there can be millions of files in it.
-        let mut newest = i64::MIN;
-        check_all(path, &look()?, watch, &mut |path, meta| {
-            if !touched.contains(path) {
-                newest = newest.max(walker::last_change(meta));
-            }
-        })?;
-        // A clock that was set back since then hides what changed.
-        return match newest <= last_change && last_change <= walker::clock() {
-            true => Ok(()),
-            false => {
-                let error = "It changed since you saw it in the list.";
-                Err(Failure::new(error, "Scan again.").into())
-            }
-        };
+        return check_picked(path, last_change, catalog, touched, watch);
     }
+    check_entry(item, catalog, pins)?;
+    match &item.copy_of {
+        Some(other) => check_copy(path, other, catalog, watch),
+        None => check_unused(path, &open_files()?, watch),
+    }
+}
+
+fn open_files() -> Result<OpenFiles, Reason> {
+    Ok(OpenFiles::current().map_err(Failure::from)?)
+}
+
+/// An app that is one file, or its entry in the menu.
+fn check_app_file(item: &PlanItem, catalog: &Catalog, watch: Watch) -> Result<(), Reason> {
+    let path = &item.path;
+    if let Some(entry) = catalog.kept_of_app(path) {
+        return Err(must_stay(entry));
+    } else if !item.app.as_ref().is_some_and(|app| app.has_file(path)) {
+        return Err(Failure::from(TrashError::ChangedSinceScan).into());
+    }
+    check_unused(path, &open_files()?, watch)
+}
+
+/// What purgd doesn't know, and the user picked. It has to be as it was in the list.
+fn check_picked(
+    path: &Path,
+    last_change: i64,
+    catalog: &Catalog,
+    touched: &HashSet<PathBuf>,
+    watch: Watch,
+) -> Result<(), Reason> {
+    if let Some(lock) = unknown::lock(path, catalog) {
+        return Err(Failure::new(lock.why, "").into());
+    }
+    // In one go, as there can be millions of files in it.
+    let mut newest = i64::MIN;
+    check_all(path, &open_files()?, watch, &mut |path, meta| {
+        if !touched.contains(path) {
+            newest = newest.max(walker::last_change(meta));
+        }
+    })?;
+    // A clock that was set back since then hides what changed.
+    match newest <= last_change && last_change <= walker::clock() {
+        true => Ok(()),
+        false => {
+            let error = "It changed since you saw it in the list.";
+            Err(Failure::new(error, "Scan again.").into())
+        }
+    }
+}
+
+/// Whether nothing says that it has to stay, or that something inside does.
+fn check_entry(item: &PlanItem, catalog: &Catalog, pins: &BTreeSet<PathBuf>) -> Result<(), Reason> {
+    let path = &item.path;
     let found = catalog.find(path);
     let is_of_tool = is_version(catalog, path) && found.as_ref().is_some_and(|f| !f.is_user_rule);
     let entry = match is_of_tool {
@@ -478,15 +508,16 @@ fn check(
     };
     let stays = entry.filter(|entry| entry.verdict().stays());
     let inside = catalog.kept_inside(path, entry.unwrap_or(&item.entry));
-    if let Some(entry) = stays.or(inside.first().copied()) {
-        return Err(must_stay(entry));
+    match stays.or(inside.first().copied()) {
+        Some(entry) => Err(must_stay(entry)),
+        None => Ok(()),
     }
+}
 
-    let Some(other) = &item.copy_of else {
-        return check_unused(path, &look()?, watch);
-    };
-    let compared = copies::compare(path, other, catalog, stop, &|_| {})?;
-    let open = look()?;
+/// Whether the `other` one is still the same, byte for byte.
+fn check_copy(path: &Path, other: &Path, catalog: &Catalog, watch: Watch) -> Result<(), Reason> {
+    let compared = copies::compare(path, other, catalog, watch.stop, &|_| {})?;
+    let open = open_files()?;
     check_unused(path, &open, watch)?;
     check_unused(other, &open, watch)?;
     // Nothing slow comes between this and the move.

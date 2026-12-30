@@ -53,7 +53,7 @@ pub(crate) enum Output {
 /// What a program prints that changes nothing. It ends after `most_time`, or once `stop` is set.
 pub(crate) fn output(
     program: &Path,
-    words: &[&OsStr],
+    words: &[impl AsRef<OsStr>],
     most_time: Duration,
     stop: &AtomicBool,
 ) -> Output {
@@ -66,14 +66,14 @@ pub(crate) fn redirect(curl: &Path, address: &str, stop: &AtomicBool) -> Output 
     let words = "-q --silent --head --proto =https --max-time 10 --user-agent purgd \
                  --output /dev/null --write-out %{redirect_url}";
     let words = words.split_whitespace().chain([address]);
-    let words: Vec<&OsStr> = words.map(AsRef::as_ref).collect();
+    let words: Vec<_> = words.collect();
     output_with(curl, &words, &FOR_NETWORK, Duration::from_secs(12), stop)
 }
 
 /// `kept` are the variables that it gets.
 fn output_with(
     program: &Path,
-    words: &[&OsStr],
+    words: &[impl AsRef<OsStr>],
     kept: &[&str],
     most_time: Duration,
     stop: &AtomicBool,
@@ -279,15 +279,16 @@ pub fn end_agent() {
 pub(crate) fn as_root(
     tools: &Path,
     program: &str,
-    words: &[&OsStr],
+    words: &[impl AsRef<OsStr>],
     on_start: &dyn Fn(),
 ) -> io::Result<Ended> {
     let path = tools.join(program);
     if geteuid().is_root() {
         return in_terminal(&path, words, Some(program), on_start);
     }
-    let words = [&["--disable-internal-agent".as_ref(), path.as_ref()], words].concat();
-    let ask = || in_terminal(&tools.join("pkexec"), &words, Some(program), on_start);
+    let mut all = vec!["--disable-internal-agent".as_ref(), path.as_os_str()];
+    all.extend(words.iter().map(AsRef::as_ref));
+    let ask = || in_terminal(&tools.join("pkexec"), &all, Some(program), on_start);
     let ended = ask()?;
     if ended.is_started || !ended.complaint.contains("No authentication agent found") {
         return Ok(ended);
@@ -305,7 +306,7 @@ pub(crate) fn as_root(
 /// becomes the `real` one, which must not be stopped halfway, and `on_start` is called.
 pub(crate) fn in_terminal(
     program: &Path,
-    words: &[&OsStr],
+    words: &[impl AsRef<OsStr>],
     real: Option<&str>,
     on_start: &dyn Fn(),
 ) -> io::Result<Ended> {

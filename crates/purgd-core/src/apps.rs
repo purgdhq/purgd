@@ -25,7 +25,7 @@ use crate::dpkg::Status;
 use crate::failure::{Failure, Reason, quote};
 use crate::key_file::KeyFile;
 use crate::platform::{Home, Mount, OpenFiles};
-use crate::run::{Ended, as_root, in_terminal};
+use crate::run::{Ended, as_root};
 use crate::walker::{Scan, Walk};
 
 type Result<T, E = Failure> = std::result::Result<T, E>;
@@ -639,22 +639,14 @@ fn run_as_root(
     parts: &[String],
     on_start: &dyn Fn(),
 ) -> io::Result<Ended> {
-    let words = words.iter().map(AsRef::as_ref);
-    let words: Vec<&OsStr> = words.chain(parts.iter().map(AsRef::as_ref)).collect();
+    let words = with_parts(words, parts);
     as_root(&root.join("usr/bin"), program, &words, on_start)
 }
 
-/// Runs the tool, with the parts at the end of the words.
-fn run(
-    program: &Path,
-    words: &[&str],
-    parts: &[String],
-    real: Option<&str>,
-    on_start: &dyn Fn(),
-) -> io::Result<Ended> {
-    let words = words.iter().map(AsRef::as_ref);
-    let words: Vec<&OsStr> = words.chain(parts.iter().map(AsRef::as_ref)).collect();
-    in_terminal(program, &words, real, on_start)
+/// The words for a tool, with the parts at the end.
+fn with_parts<'w>(words: &[&'w str], parts: &'w [String]) -> Vec<&'w str> {
+    let parts = parts.iter().map(String::as_str);
+    words.iter().copied().chain(parts).collect()
 }
 
 #[cfg(test)]

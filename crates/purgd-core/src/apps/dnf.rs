@@ -2,7 +2,6 @@
 //! its history has it.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -11,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use serde::Deserialize;
 
 use super::package::{self, MOST_TIME, Part, are_plain, entries};
-use super::{App, Installed, Leaving, Result, Tool, entries_in, run_as_root};
+use super::{App, Installed, Leaving, Result, Tool, entries_in, run_as_root, with_parts};
 use crate::failure::Failure;
 use crate::platform::OpenFiles;
 use crate::run::{Ended, Output, PrivateFolder, output};
@@ -41,12 +40,8 @@ struct Step {
 }
 
 fn rpm(root: &Path, words: &[&str], names: &[String]) -> Output {
-    let words = words
-        .iter()
-        .copied()
-        .chain(names.iter().map(String::as_str));
-    let words: Vec<&OsStr> = words.map(AsRef::as_ref).collect();
     let stop = AtomicBool::new(false);
+    let words = with_parts(words, names);
     output(&root.join("usr/bin/rpm"), &words, MOST_TIME, &stop)
 }
 
@@ -125,7 +120,7 @@ fn what_goes(app: &App, root: &Path, stop: &AtomicBool) -> Result<Vec<String>> {
     };
     let folder = PrivateFolder::new()?;
     let store = format!("--store={}", folder.0.display());
-    let words = ["remove", "-y", "--no-autoremove", &store, "--", package].map(AsRef::as_ref);
+    let words = ["remove", "-y", "--no-autoremove", &store, "--", package];
     match output(&root.join("usr/bin/dnf5"), &words, MOST_TIME, stop) {
         Output::Whole(_) => {}
         Output::Failed(_) => return Err(unclear("dnf refuses it")),

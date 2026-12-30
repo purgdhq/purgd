@@ -84,7 +84,7 @@ pub(super) fn left(dpkg: &Status) -> impl Iterator<Item = App> {
 /// What goes with it, as apt sees it. Only a simulation, which needs no rights.
 fn what_goes(app: &App, root: &Path, stop: &AtomicBool) -> Result<Vec<String>> {
     let package = &app.package;
-    let words = ["-s", "remove", "--", package].map(AsRef::as_ref);
+    let words = ["-s", "remove", "--", package];
     let text = match output(&root.join("usr/bin/apt-get"), &words, MOST_TIME, stop) {
         Output::Whole(text) => String::from_utf8_lossy(&text).into_owned(),
         _ => return Err(unclear(app, "See what it says.")),

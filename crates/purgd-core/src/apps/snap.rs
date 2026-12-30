@@ -218,9 +218,8 @@ fn has_other_people(computer: Computer) -> bool {
 
 /// The numbers of the copies that snapd made itself when this was removed.
 pub(super) fn copies(name: &str, root: &Path) -> BTreeSet<u64> {
-    let words = ["saved", name].map(AsRef::as_ref);
-    let snap = root.join("usr/bin/snap");
-    let Output::Whole(text) = output(&snap, &words, MOST_TIME, &AtomicBool::new(false)) else {
+    let (snap, stop) = (root.join("usr/bin/snap"), AtomicBool::new(false));
+    let Output::Whole(text) = output(&snap, &["saved", name], MOST_TIME, &stop) else {
         return BTreeSet::new();
     };
     let text = String::from_utf8_lossy(&text);

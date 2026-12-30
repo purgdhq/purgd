@@ -3,13 +3,13 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use super::{
-    App, Computer, Entry, Folder, Installed, Leaving, Result, Tool, names_in, programs_in, run,
-    run_as_root, scan,
+    App, Computer, Entry, Folder, Installed, Leaving, Result, Tool, names_in, programs_in, scan,
+    with_parts,
 };
 use crate::catalog::capital;
 use crate::leftovers::is_plain;
 use crate::platform::{OpenFiles, modified};
-use crate::run::Ended;
+use crate::run::{Ended, as_root, in_terminal};
 
 /// Where the apps of this tool are.
 fn apps(tool: Tool, computer: Computer) -> PathBuf {
@@ -120,13 +120,13 @@ pub(super) fn remove(
         Tool::FlatpakUser => ("--user", Some("flatpak")),
         _ => ("--system", None),
     };
-    let words = ["uninstall", "--assumeyes", option];
+    let words = with_parts(&["uninstall", "--assumeyes", option], parts);
     let tools = root.join("usr/bin");
-    let ended = run(&tools.join("flatpak"), &words, parts, real, on_start)?;
+    let ended = in_terminal(&tools.join("flatpak"), &words, real, on_start)?;
     // Without a window it can't ask for the password itself. As root it needs no permission.
     let refused = "Flatpak system operation Uninstall not allowed for user";
     if ended.complaint.contains(refused) && tools.join("pkexec").exists() {
-        return run_as_root(root, "flatpak", &words, parts, on_start);
+        return as_root(&tools, "flatpak", &words, on_start);
     }
     Ok(ended)
 }

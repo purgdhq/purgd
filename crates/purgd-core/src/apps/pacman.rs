@@ -80,7 +80,6 @@ fn what_goes(app: &App, root: &Path, stop: &AtomicBool) -> Result<Vec<String>> {
     loop {
         let words = "-R --print --print-format %n --noconfirm --".split(' ');
         let words: Vec<_> = words.chain(names.iter().map(String::as_str)).collect();
-        let words: Vec<_> = words.iter().map(AsRef::as_ref).collect();
         let unclear = || unclear(app, "See what it says.");
         let answer = match are_plain(&names) {
             true => output(&root.join("usr/bin/pacman"), &words, MOST_TIME, stop),

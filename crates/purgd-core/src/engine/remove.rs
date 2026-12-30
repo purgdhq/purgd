@@ -162,6 +162,7 @@ impl Found<'_> {
     /// Adds a row for the app and one that stands for all of it, and connects it to what the look
     /// found in its folders.
     fn add_app(&mut self, app: Arc<Leaving>, folders: &[&Path]) {
+        let catalog = &self.engine.catalog;
         let findings = &mut self.assessment.findings;
         let mut items = Vec::new();
         for (i, finding) in findings.iter_mut().enumerate() {
@@ -170,6 +171,19 @@ impl Found<'_> {
                 .any(|folder| finding.path.starts_with(folder))
             {
                 finding.app = Some(app.clone());
+                // The scan doesn't list small files, but a rule can protect one.
+                let rules = catalog.kept_inside(&finding.path, &finding.entry);
+                let is_there = |rule: &&&Entry| {
+                    let path = rule.path.as_path();
+                    path.is_some_and(|path| fs::symlink_metadata(path).is_ok())
+                };
+                if let Some(rule) = rules.iter().find(is_there)
+                    && finding.clean.take().is_some()
+                {
+                    let name = &rule.name;
+                    let why = "Can't be cleaned as a whole, because this has to stay";
+                    finding.reason = Some(format!("{why}: {name}"));
+                }
                 items.extend((!finding.verdict.stays()).then_some(i));
             }
         }

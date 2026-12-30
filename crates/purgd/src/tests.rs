@@ -2042,8 +2042,9 @@ fn remove_shows_all_of_an_app_and_asks_once() {
 /// Safety rule 3: what an app left is ticked at once, but not what has to stay.
 #[test]
 fn a_tick_on_an_app_is_for_all_that_can_go() {
-    let kept = "[[entry]]\npath = '~/.config/Slack/mine'\nprotect = true\n";
-    for (rules, ticked) in [("", 2), (kept, 1)] {
+    let kept = |name| format!("[[entry]]\npath = '~/.config/Slack/{name}'\nprotect = true\n");
+    // A folder, a small file, and one that isn't there.
+    for (rules, ticked) in [(kept("mine"), 1), (kept("mine/a"), 1), (kept("yours"), 2)] {
         let demo = Demo::with_apps();
         demo.plain("remove slack --yes");
         demo.add(".config/Slack/mine/a", 1);

@@ -1123,7 +1123,7 @@ fn what_needs_a_look_has_to_be_opened_before_its_tick() {
     let words = "clean ~/dev/api/.venv";
     // The first tick only opens it.
     let shown = demo.show(words, Some(100), &[SPACE, Key::Escape, CLEAN, LEAVE]);
-    shown.has(&["[!]    2 MB", "Why ask", "Nothing was moved."]);
+    shown.has(&["[!]    2 MB", "Why not safe", "Nothing was moved."]);
     assert!(!shown.text.contains("Move 1 item"), "{}", shown.text);
     // It was opened, so now a tick is enough.
     demo.show(words, Some(100), &[SPACE, CLEAN, LEAVE])

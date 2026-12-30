@@ -262,7 +262,7 @@ fn about(group: Group, finding: &Finding, details: &Details, screen: &Screen) ->
     } else if group == Group::Review {
         let why = finding.reason.as_deref().or(entry.condition.as_deref());
         let why = why.unwrap_or("Only you know whether you still need it.");
-        about.push(fact("Why ask", sentence(why)));
+        about.push(fact("Why not safe", sentence(why)));
     }
     if !entry.if_removed.is_empty() {
         let name = if details.in_parts {

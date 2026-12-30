@@ -14,10 +14,6 @@ pub const GAP: &str = "   ";
 const SHORTEST: usize = 28;
 /// "Last changed ↓", which is wider than "12 months ago".
 pub const AGE: usize = 14;
-/// The title of the last column for a duplicate.
-pub const SAME_IN: &str = "The same file is in";
-/// "Downloads, as note.txt", so that this has room next to names.
-pub const PLACE: usize = 22;
 
 /// How wide the names and the last column are. The same for every state of a list, so that nothing
 /// moves to the side.
@@ -64,7 +60,8 @@ impl Columns {
         let name = widest.clamp(SHORTEST, NAME) + 2;
         // The arrows are two cells after the last column.
         let both = room.saturating_sub(2);
-        let last = last.min(both.saturating_sub(name).max(PLACE));
+        // What is wider than an age is also said elsewhere.
+        let last = if both < SHORTEST + last { AGE } else { last };
         match name + last <= both {
             true => Self { name, last },
             false if both >= SHORTEST + last => Self {
@@ -78,9 +75,13 @@ impl Columns {
         }
     }
 
+    pub fn has_room(&self, last: &str) -> bool {
+        width_of(last) <= self.last
+    }
+
     /// `item` is what the names are. Also says how the list is sorted.
     pub fn titles(&self, item: &str, last: &str, sorted: Sorted) -> Line {
-        let has_time = self.last > 0 && last != SAME_IN;
+        let has_time = self.last > 0;
         let sign = |is_it: bool| if is_it { " ↓" } else { "" };
         let gap = format!("{:<3}", sign(sorted == Sorted::Size));
         let item = match sorted {

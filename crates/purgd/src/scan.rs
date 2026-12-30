@@ -4,6 +4,7 @@ use purgd_core::engine::{Engine, Found, Group, Report, quote};
 use serde_json::json;
 
 use crate::Outcome;
+use crate::duplicates;
 use crate::list::{End, List};
 use crate::screen::{
     FEW, Line, Screen, bold, dim, green, look_first, next, plain, width_of_line, yellow,
@@ -52,11 +53,12 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
         list = list
             .below(head.clone())
             .with_trash(trash.clone())
+            .with_duplicates()
             .with_rest();
         if let Some(trash) = trash {
             head.splice(1..2, beside_scan(head[1].clone(), &trash, screen));
         }
-        let can_pick = screen.can_ask && !items.is_empty();
+        let can_pick = screen.can_ask && !(items.is_empty() && report.duplicates.items == 0);
         if !can_pick {
             screen.print_all(head);
             print_all(&list, &found, &report, screen);
@@ -83,7 +85,7 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
 /// Every item, for scripts and where nobody can press keys.
 fn print_all(list: &List, found: &Found, report: &Report, screen: &mut Screen) {
     let mut lines = Vec::new();
-    if !report.choose(&[], true).items.is_empty() {
+    if !report.choose(&[], true).items.is_empty() || report.duplicates.items > 0 {
         lines.push(Vec::new());
         lines.extend(list.lines(screen));
     }
@@ -143,6 +145,8 @@ fn advise(found: &Found, report: &Report, screen: &mut Screen) {
         screen.advise_free(next, report.safe.bytes, &clean);
     } else if report.review.items > 0 {
         screen.advise_free(look_first, report.review.bytes, &clean);
+    } else if report.duplicates.items > 0 {
+        duplicates::advise("You have", report.duplicates.bytes, screen);
     } else {
         screen.end(all_tidy(found, report));
     }

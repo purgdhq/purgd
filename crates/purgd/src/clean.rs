@@ -5,16 +5,14 @@ use clap::Args;
 use purgd_core::engine::{Choice, Engine, Failure, Found, Group, Reason, Report, quote};
 
 use crate::Outcome;
+use crate::duplicates;
 use crate::list::{End, List, as_json, reason};
 use crate::scan::{One, all_tidy, command, find_one, in_use_note, last_scan, scan_now};
-use crate::screen::{FEW, Line, Screen, Span, bold, dim, green, look_first, plain, yellow};
+use crate::screen::{FEW, Line, Screen, Span, bold, dim, look_first, plain, yellow};
 use crate::text::{count, since, size};
 
 /// From then on, a scan is so old that people should know.
 const OLD: i64 = 60 * 60;
-
-/// Names all of them at once.
-pub const DUPLICATES: &str = "duplicates";
 
 #[derive(Args)]
 pub struct CleanArgs {
@@ -40,25 +38,15 @@ struct Subject<'e> {
 
 pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome {
     let is_asked = !args.yes;
-    let is_duplicates = args.items == [DUPLICATES];
-    if is_duplicates && !is_asked {
-        let error = "Nothing was moved: only you can say which duplicates go.";
-        let next = "Run it without --yes to choose.";
-        return Err(Failure::new(error, next));
+    // A folder with this name is `./duplicates`.
+    if args.items == [duplicates::NAME] {
+        return duplicates::clean(engine, screen, args.yes, args.scan);
     }
     let mut is_new = args.scan;
     loop {
         let subject = subject(engine, screen, &args.items, is_new)?;
         let Subject { found, named, .. } = &subject;
         let report = found.report();
-        // No name means everything.
-        if is_duplicates && named.is_empty() {
-            match screen.options.json {
-                true => screen.json(&as_json(0, &[], &[])),
-                false => screen.print(no_duplicates()),
-            }
-            return Ok(true);
-        }
         let mut choice = report.choose(named, is_asked);
         let can_ask = is_asked && screen.can_ask && !screen.options.json;
         let left = take_impossible(found, &report, &mut choice, can_ask, screen);
@@ -72,6 +60,9 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         let mut list = List::new(found, &report, items, ticked, subject.is_folder)
             .below(head(engine, &subject))
             .with(note.clone(), left.collect());
+        if choice.is_all {
+            list = list.hinting_duplicates();
+        }
         if !is_asked {
             return list.clean_now(engine, screen);
         }
@@ -98,10 +89,6 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
             }
         }
     }
-}
-
-pub fn no_duplicates() -> Line {
-    vec![green("✓  "), bold("No duplicates found.")]
 }
 
 fn subject<'e>(
@@ -133,11 +120,6 @@ fn subject<'e>(
         };
         return Ok(everything(found, named));
     };
-    if text == DUPLICATES {
-        let found = last_scan(engine, screen, None, is_new)?;
-        let named = found.report().duplicates();
-        return Ok(everything(found, named));
-    }
     if let Some(folder) = engine.path_of(text)?.filter(|path| path.is_dir()) {
         let found = last_scan(engine, screen, Some(&folder), is_new)?;
         let report = found.report();
@@ -246,7 +228,7 @@ fn nothing(
         screen.json(&as_json(0, &[], &left.collect::<Vec<(PathBuf, Reason)>>()));
         return Ok(choice.is_all);
     }
-    if choice.is_all && !report.in_group(Group::Review).is_empty() {
+    if choice.is_all && report.review.items > 0 {
         screen.print([bold("Nothing was moved.")]);
         screen.advise_free(look_first, report.review.bytes, &command(found, screen));
         return Ok(true);
@@ -256,6 +238,9 @@ fn nothing(
             let note = in_use_note(found, report, screen);
             let lines = [Some(all_tidy(found, report)), note];
             screen.print_all(lines.into_iter().flatten().collect());
+            if report.duplicates.items > 0 {
+                duplicates::advise("You have", report.duplicates.bytes, screen);
+            }
         }
         return Ok(true);
     }

@@ -147,6 +147,10 @@ impl List<'_> {
                 format!("{text}, {other}")
             });
         }
+        let finding = self.tree.finding(i);
+        if finding.may_be_duplicate_of.is_some() {
+            return screen.in_home(&finding.path);
+        }
         let is_part = matches!(self.tree.node(i).what, What::Part(_));
         match self.tree.outer(i).filter(|_| is_part) {
             Some(outer) => {
@@ -163,8 +167,7 @@ impl List<'_> {
         for (_, (PlanItem { bytes, .. }, i)) in units.filter(|(number, _)| moves(*number)) {
             match self.tree.node(*i).what {
                 What::Item(item) => whole.push((item, *bytes)),
-                What::Part(_) => parts += bytes,
-                What::Copies(_) => {}
+                _ => parts += bytes,
             }
         }
         self.tree.found.bytes(&whole) + parts
@@ -190,8 +193,7 @@ impl List<'_> {
         for i in self.tree.ticked() {
             match self.tree.node(i).what {
                 What::Item(item) => whole.push((item, self.tree.finding(i).freed)),
-                What::Part(_) => parts += self.tree.finding(i).freed,
-                What::Copies(_) => {}
+                _ => parts += self.tree.finding(i).freed,
             }
             rows.insert(self.tree.goes_as(i));
         }

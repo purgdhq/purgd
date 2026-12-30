@@ -2205,12 +2205,12 @@ comes-back = false
 condition = "Only you know whether you need both, and a program can need this one"
 
 [copies.all]
-name = "Possible duplicates"
+name = "Duplicates"
 verdict = "review"
-what = "Files that look the same as others of yours"
-if-removed = "Only those that you tick go"
+what = "A file that you seem to have more than once. Every byte is compared before one moves"
+if-removed = "Only the copies that you tick go, and one always stays"
 comes-back = false
-condition = "Only you know whether you need both, and a program can need one of them"
+condition = "Only you know which one you need, and a program can need one of them"
 
 [[downloads.installer]]
 types = [

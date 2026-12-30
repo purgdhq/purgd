@@ -32,7 +32,12 @@ pub struct Stay {
 impl Found<'_> {
     /// All that is in no row, isn't waiting for a program and isn't in the Trash.
     pub(super) fn no_row(&self, report: &Report) -> NoRow {
-        let listed = [report.rows(Order::Largest), report.in_use()].concat();
+        let listed = [
+            report.rows(Order::Largest),
+            report.copies(),
+            report.in_use(),
+        ]
+        .concat();
         let listed: HashSet<_> = listed.into_iter().chain(report.trash).collect();
         // The folder that a copy is in counts it too.
         let counts_twice = |finding: &Finding| {

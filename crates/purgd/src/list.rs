@@ -45,14 +45,18 @@ pub struct List<'v> {
     view: View,
     /// What was ticked and can't go, until the next key.
     refused: Vec<(PathBuf, Reason)>,
-    /// Space was pressed where nothing can be ticked, until the next key.
-    has_no_tick: bool,
+    /// Why a key did nothing, until the next one.
+    notice: Option<&'static str>,
     /// What the user named and can't go.
     left: Vec<(PathBuf, Reason)>,
     /// If so, the second line of the head says that it can be scanned again.
     is_plan: bool,
     /// What needs a look is ticked too, only for the question that this starts with.
     is_for_all: bool,
+    /// Without them, it is only to look at.
+    has_boxes: bool,
+    /// Whether it says after a clean that there are duplicates.
+    hints_duplicates: bool,
 }
 
 enum View {
@@ -91,24 +95,39 @@ impl<'v> List<'v> {
         ticked: &HashSet<usize>,
         is_folder: bool,
     ) -> Self {
+        let tree = Tree::new(found, report, items, ticked);
+        Self::of(tree, "Item", is_folder, Order::Safest)
+    }
+
+    /// Of the files that the user has more than once. Nothing starts ticked.
+    pub fn of_duplicates(found: &'v Found<'v>, report: &'v Report<'v>) -> Self {
+        let tree = Tree::of_duplicates(found, report);
+        let mut list = Self::of(tree, "File, and where it is", false, Order::Largest);
+        list.turn_open(list.here(), true);
+        list
+    }
+
+    fn of(tree: Tree<'v>, title: &'static str, is_folder: bool, order: Order) -> Self {
         let mut list = Self {
-            tree: Tree::new(found, report, items, ticked),
+            tree,
             head: Vec::new(),
             trash: None,
             note: None,
             is_folder,
-            title: "Item",
+            title,
             rest: None,
-            order: Order::Safest,
+            order,
             at: 0,
             view: View::List,
             refused: Vec::new(),
-            has_no_tick: false,
+            notice: None,
             left: Vec::new(),
             is_plan: false,
             is_for_all: false,
+            has_boxes: true,
+            hints_duplicates: false,
         };
-        list.sort(Order::Safest);
+        list.sort(order);
         list
     }
 
@@ -124,6 +143,25 @@ impl<'v> List<'v> {
     pub fn with_rest(self) -> Self {
         let rest = Rest::of(self.tree.report);
         Self { rest, ..self }
+    }
+
+    pub fn without_boxes(self) -> Self {
+        let has_boxes = false;
+        Self { has_boxes, ..self }
+    }
+
+    /// The last row says how to choose among the duplicates.
+    pub fn with_duplicates(mut self) -> Self {
+        self.tree.add_duplicates();
+        self
+    }
+
+    pub fn hinting_duplicates(self) -> Self {
+        let hints_duplicates = true;
+        Self {
+            hints_duplicates,
+            ..self
+        }
     }
 
     pub fn with(self, note: Option<Line>, left: Vec<(PathBuf, Reason)>) -> Self {
@@ -256,7 +294,7 @@ impl<'v> List<'v> {
             (View::List, _) => {
                 // It was about what was ticked before.
                 self.refused.clear();
-                self.has_no_tick = false;
+                self.notice = None;
                 return self.press_in_list(key);
             }
             (View::Card(Ok(_)), Key::Char(' ')) => {
@@ -288,6 +326,9 @@ impl<'v> List<'v> {
     fn press_in_list(&mut self, key: Key) -> Option<Press> {
         let i = self.here();
         match key {
+            Key::Enter | Key::Right | Key::Char(' ') if self.tree.is_duplicates(i) => {
+                self.notice = Some("Choose them with purgd clean duplicates");
+            }
             Key::Escape => return Some(Press::Leave),
             Key::Char('c') if self.is_ticked() => return Some(Press::Check),
             Key::Up => self.at = self.at.saturating_sub(1),
@@ -303,7 +344,11 @@ impl<'v> List<'v> {
                 self.turn_open(open, false);
             }
             Key::Enter => return Some(Press::Explain),
-            Key::Char(' ') => self.has_no_tick = !self.tree.space(i),
+            Key::Char(' ') if self.tree.is_last_copy(i) => self.notice = Some("One has to stay."),
+            Key::Char(' ') => {
+                let can_tick = self.tree.space(i);
+                self.notice = (!can_tick).then_some("This can't be ticked. Enter says why.");
+            }
             Key::Char('s') => return Some(Press::Sort),
             _ => {}
         }
@@ -330,7 +375,7 @@ impl<'v> List<'v> {
         let parts = screen.during(&engine.stop, &picture, || match &list.tree.node(i).what {
             What::Item(item) => list.tree.found.parts(&list.tree.report.items[*item]),
             What::Part(part) => list.tree.found.parts_in(part),
-            What::Copies(_) => Ok(Vec::new()),
+            _ => Ok(Vec::new()),
         });
         match parts {
             Ok(parts) => {
@@ -345,11 +390,11 @@ impl<'v> List<'v> {
         let (i, found) = (self.here(), self.tree.found);
         let details = match &self.tree.node(i).what {
             What::Part(part) => found.explain_part(part),
-            What::Copies(_) => Ok(Details::default()),
-            What::Item(item) => {
-                let item = &self.tree.report.items[*item];
-                comparing(engine, screen, item, |progress| {
-                    found.explain(item, progress)
+            What::Same(_) | What::Duplicates(_) => Ok(Details::default()),
+            What::Item(_) | What::Best(_) => {
+                let item = found.item(self.tree.finding(i));
+                comparing(engine, screen, &item, |progress| {
+                    found.explain(&item, progress)
                 })
             }
         };
@@ -449,7 +494,8 @@ impl<'v> List<'v> {
             match &self.tree.node(i).what {
                 What::Item(item) => drop(whole.insert(*item)),
                 What::Part(part) => parts.push(&part.finding),
-                What::Copies(_) => {}
+                What::Best(best) => parts.push(best),
+                What::Same(_) | What::Duplicates(_) => {}
             }
         }
         let found = self.tree.found;

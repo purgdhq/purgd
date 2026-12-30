@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::collections::HashSet;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -658,7 +659,7 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     fs::write(demo.path("Videos/holiday.mp4"), &text).unwrap();
     fs::write(demo.path("Downloads/film.mp4"), &text).unwrap();
     let scan = demo.plain("scan");
-    scan.has(&["3 MB   Possible duplicate ", "~/Downloads/film.mp4\n"]);
+    scan.has(&["3 MB   Duplicates  "]);
     assert!(!scan.text.contains("Exact") && !scan.text.contains("same"));
     let explain = demo.plain("explain film.mp4");
     explain.has(&[
@@ -682,7 +683,7 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     // Between the parts that a scan reads.
     text[700_000] = 2;
     fs::write(demo.path("Videos/holiday.mp4"), &text).unwrap();
-    demo.plain("scan").has(&["Possible duplicate"]);
+    demo.plain("scan").has(&["3 MB   Duplicates  "]);
     demo.refuses("explain film.mp4", &["It isn't the same as "]);
     let keys = [YES, SPACE, Key::Escape, LEAVE];
     let shown = demo.show(words, Some(100), &keys);
@@ -711,45 +712,62 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     assert_eq!(json["not_compared"], 1);
 }
 
+/// Three of one file and two of another, which has two names.
+fn with_duplicates() -> Demo {
+    let demo = Demo::new();
+    for folder in ["Videos", "Music", "Desktop"] {
+        demo.add(&format!("{folder}/holiday.mp4"), 3_000_000);
+    }
+    demo.add("Pictures/passport.jpg", 2_000_000);
+    demo.add("Desktop/scan.jpg", 2_000_000);
+    demo
+}
+
 /// Safety rule 3: a word for all of them never chooses for the user.
 #[test]
-fn duplicates_have_a_name_for_all_of_them() {
+fn duplicates_only_go_if_the_user_ticks_them() {
     let demo = Demo::new();
     for words in ["explain duplicates", "clean duplicates"] {
-        assert!(
-            demo.plain(words)
-                .has(&["✓  No duplicates found.\n"])
-                .is_done
-        );
+        let shown = demo.plain(words);
+        assert!(shown.has(&["✓  No duplicates found.\n"]).is_done);
     }
     assert_eq!(demo.json("explain duplicates"), (json!([]), true));
     assert_eq!(demo.json("clean duplicates").0["moved"], json!([]));
-    demo.add("Videos/holiday.mp4", 3_000_000);
-    demo.add("Desktop/holiday.mp4", 3_000_000);
-    demo.plain("scan");
-    demo.plain("explain duplicates")
-        .has(&["Possible duplicates, 1 file ", "purgd clean duplicates"]);
-    demo.add("Videos/thesis.zip", 2_000_000);
-    demo.add("Desktop/thesis.zip", 2_000_000);
-    demo.plain("scan");
-    demo.plain("explain duplicates").has(&[
-        "Possible duplicates, 2 files ",
-        "Needs a look",
-        "5 MB",
-    ]);
-    demo.refuses(
-        "clean duplicates --yes",
-        &["only you can say which duplicates go"],
-    );
-    demo.refuses("clean duplicates", &["Needs a look first"]);
-    assert!(demo.path("Desktop/holiday.mp4").exists());
 
+    let demo = with_duplicates();
+    demo.plain("scan");
+    let rows = [
+        "6 MB ▼ holiday.mp4, 3 copies",
+        "2 MB   │ Desktop, as scan.jpg ",
+    ];
+    let explain = demo.plain("explain duplicates");
+    explain
+        .has(&rows)
+        .has(&["You can free 8 MB with purgd clean duplicates"]);
+    assert!(!explain.text.contains('['), "{}", explain.text);
+    assert_eq!(
+        demo.json("explain duplicates").0.as_array().unwrap().len(),
+        3
+    );
+    let all = ["only you can say which duplicates go"];
+    demo.refuses("clean duplicates --yes", &all);
+    demo.refuses("clean duplicates", &["Nothing was moved."]);
+    demo.plain("clean duplicates").has(&rows);
+    demo.plain("clean --yes");
+    demo.refuses("clean --yes ~/Desktop/scan.jpg", &["Needs a look first"]);
     let shown = demo.show("clean duplicates", Some(100), &[LEAVE]);
-    shown.has(&["Desktop/holiday.mp4", "Desktop/thesis.zip"]);
-    assert!(!shown.text.contains("[✓]") && !shown.text.contains("npm"));
-    let shown = demo.show("clean duplicates", Some(100), &[SPACE, CLEAN, YES]);
-    shown.has(&["Moved 5 MB, 2 items to the Trash"]);
-    assert!(demo.path("Videos/holiday.mp4").exists() && demo.path("Videos/thesis.zip").exists());
+    assert!(
+        !shown.has(&rows[..1]).text.contains("[✓]"),
+        "{}",
+        shown.text
+    );
+    for path in [
+        "Videos/holiday.mp4",
+        "Music/holiday.mp4",
+        "Desktop/scan.jpg",
+    ] {
+        assert!(demo.path(path).exists(), "{path}");
+    }
     // A folder with this name.
     demo.add("duplicates/a", 9_000_000);
     demo.plain("explain ~/duplicates")
@@ -758,60 +776,80 @@ fn duplicates_have_a_name_for_all_of_them() {
 
 /// Safety rule 3.
 #[test]
-fn copies_are_one_row_and_a_tick_on_it_leaves_one_of_each() {
-    let demo = Demo::new();
-    for (name, bytes) in [
-        ("holiday.mp4", 3_000_000),
-        ("thesis.zip", 2_000_000),
-        ("note", 5),
-    ] {
-        demo.add(&format!("Videos/{name}"), bytes);
-        demo.add(&format!("Desktop/{name}"), bytes);
-    }
-    let scan = demo.plain("scan");
-    scan.has(&[
-        "Possible duplicates, 3 files",
-        "~/Desktop/holiday.mp4 and 2 more\n",
-    ]);
-    assert!(!scan.text.contains("thesis.zip"));
-    demo.plain("clean --yes");
-    for name in ["holiday.mp4", "thesis.zip", "note"] {
-        demo.refuses(
-            &format!("clean --yes ~/Desktop/{name}"),
-            &["Needs a look first"],
-        );
-        assert!(demo.path(&format!("Desktop/{name}")).exists());
-    }
-    // Only these, so the row is open.
-    let words = "clean ~/Desktop/holiday.mp4 ~/Desktop/thesis.zip ~/Desktop/note";
-    let shown = demo.show(words, Some(100), &[YES, Key::Escape, LEAVE]);
-    shown.has(&[
-        "Each looks the same as another file of yours",
-        "Only those that you tick go",
-    ]);
-    assert!(!shown.text.contains("[✓]") && !shown.text.contains("c cleans"));
-    let keys = [Key::Down, SPACE, CLEAN, YES];
+fn the_last_copy_without_a_tick_has_no_box() {
+    let demo = with_duplicates();
+    demo.plain("scan");
+    let words = "clean duplicates";
+    // All but the one in the best place, and none again.
+    let shown = demo.show(words, Some(100), &[SPACE, SPACE, LEAVE]);
+    shown.has(&["[✓]    6 MB ▼ holiday.mp4", "          3 MB   │ Videos "]);
+    let last = &shown.text[shown.text.rfind("Size").unwrap()..];
+    assert!(!last.contains("[✓]") && !last.contains("kept"), "{last}");
+    // The title and the ages are in the same place all the time.
+    let column = |line: &str, text: &str| line.split_once(text).map(|(start, _)| width_of(start));
+    let places = |text: &str| -> HashSet<_> {
+        let lines = shown.text.lines();
+        lines.filter_map(|line| column(line, text)).collect()
+    };
+    assert_eq!(places("Last changed").len(), 1);
+    assert_eq!(
+        [places("today"), places("kept")],
+        [places("Last changed"), places("Last changed")]
+    );
+
+    // The one in the best place can go too, but then another one stays.
+    let keys = [
+        SPACE,
+        Key::Down,
+        SPACE,
+        Key::Down,
+        SPACE,
+        Key::Up,
+        SPACE,
+        CLEAN,
+        YES,
+    ];
     demo.show(words, Some(100), &keys).has(&[
-        "The same file is in",
-        "│ Desktop/holiday.mp4",
-        "Looks the same as ~/Videos/holiday.mp4",
-        "[-]",
-        "Moved 3 MB, 1 item to the Trash",
+        "!  One has to stay.",
+        "[-]    6 MB ▼ holiday.mp4",
+        "3 MB   Videos/holiday.mp4",
+        "Moved 6 MB, 2 items to the Trash",
     ]);
     let is_there = |path: &str| demo.path(path).exists();
-    assert!(!is_there("Desktop/holiday.mp4") && is_there("Videos/holiday.mp4"));
-    assert!(is_there("Desktop/thesis.zip") && is_there("Desktop/note"));
+    assert!(is_there("Music/holiday.mp4") && is_there("Desktop/scan.jpg"));
+    assert!(!is_there("Videos/holiday.mp4") && !is_there("Desktop/holiday.mp4"));
+}
 
-    // On the row, one tick is for all of them, and the other one of each stays.
-    let words = "clean ~/Desktop/thesis.zip ~/Desktop/note";
-    let shown = demo.show(words, Some(100), &[SPACE, SPACE, CLEAN, LEAVE]);
-    shown.has(&["c cleans 2 items, 2 MB", "Nothing was moved."]);
-    assert!(!shown.text.contains("Move 2 items"), "{}", shown.text);
-    demo.show(words, Some(100), &[SPACE, CLEAN, YES])
-        .has(&["Moved 2 MB, 2 items to the Trash"]);
-    for name in ["thesis.zip", "note"] {
-        assert!(!is_there(&format!("Desktop/{name}")) && is_there(&format!("Videos/{name}")));
+#[test]
+fn a_scan_says_where_the_duplicates_are() {
+    let demo = with_duplicates();
+    let scan = demo.plain("scan");
+    scan.has(&["Needs a look 4 MB ", "8 MB   Duplicates "]);
+    assert!(!scan.text.contains("holiday") && !scan.text.contains("[!]    8 MB"));
+    let (json, _) = demo.json("scan");
+    assert_eq!(json["duplicates"]["items"], 3);
+    let command = "purgd clean duplicates";
+    for columns in [50, 70, 71, 80, 100] {
+        let last = [Key::Down; 12];
+        let keys = [&last[..], &[Key::Right, YES, SPACE, LEAVE]].concat();
+        let shown = demo.show("scan", Some(columns), &keys);
+        shown.has(&[&format!("!  Choose them with {command}\n")]);
+        let rows = shown
+            .text
+            .lines()
+            .filter(|line| line.contains(" Duplicates "));
+        for row in rows {
+            let is_whole = row.trim_end().ends_with(command);
+            assert!(!row.contains('…') && !row.contains('['), "{row}");
+            assert_eq!(is_whole, columns >= 71, "{columns}: {row}");
+        }
     }
+    // The only hint, and only where all was cleaned.
+    let hint = format!("You also have 8 MB in duplicates. Check them with {command}\n");
+    assert!(!demo.plain("clean --yes npm").text.contains(command));
+    let clean = demo.plain("clean --yes");
+    assert!(clean.text.ends_with(&hint), "{}", clean.text);
+    demo.plain("clean --yes").has(&["You can free 4 MB"]);
 }
 
 #[test]

@@ -615,8 +615,7 @@ fn in_one_folder_it_starts_there() {
     assert!(names(".ssh").iter().all(|(path, _)| path == ".ssh"));
 }
 
-/// In a list of only Downloads its files are rows, and one that purgd knows is one
-/// of them once.
+/// In a list of only Downloads its files are rows, without the one that is a duplicate.
 #[test]
 fn a_list_of_downloads_is_like_downloads_opened() {
     let now = SystemTime::now();
@@ -637,15 +636,12 @@ fn a_list_of_downloads_is_like_downloads_opened() {
     let names: Vec<_> = names
         .map(|(id, group)| (id.rsplit('/').next().unwrap(), group))
         .collect();
-    let expected = [
-        ("film", Group::Review),
-        ("talk", Group::Unknown),
-        ("photos", Group::Unknown),
-    ];
+    let expected = [("talk", Group::Unknown), ("photos", Group::Unknown)];
     assert_eq!(names, expected);
+    assert_eq!(report.duplicates.items, 1);
     let sum: u64 = rows.iter().map(|i| report.items[*i].finding.freed).sum();
     assert_eq!(
-        sum + report.no_row.as_ref().unwrap().small.bytes,
+        sum + report.duplicates.bytes + report.no_row.as_ref().unwrap().small.bytes,
         report.scanned_bytes
     );
 }

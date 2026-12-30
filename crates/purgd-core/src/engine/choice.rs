@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use super::{Group, Item, Report};
 use crate::age::Age;
-use crate::assess::Finding;
+use crate::assess::{Finding, Source};
 use crate::walker::now;
 
 /// Items are indexes in [`Report::items`].
@@ -45,14 +45,17 @@ impl Order {
 
 impl Report<'_> {
     /// What a list shows: all that can go, and what takes much space. In a list of everything only
-    /// if some of it can go, but who names a folder wants to know what is in it.
+    /// if some of it can go, but who names a folder wants to know what is in it. Without the
+    /// possible duplicates, which are in [`copies`](Self::copies).
     pub fn rows(&self, order: Order) -> Vec<usize> {
         let items = self.items.iter().enumerate();
         let items = items.filter(|(i, item)| {
             let is_all = item.finding.path == self.folder || Some(*i) == self.trash;
             let has_something = item.group == Group::Unknown && !item.is_locked;
             let is_wanted = has_something || !self.is_everything();
-            item.counts() && (item.group.can_go() || !item.is_small && !is_all && is_wanted)
+            item.finding.source != Source::Copy
+                && item.counts()
+                && (item.group.can_go() || !item.is_small && !is_all && is_wanted)
         });
         let mut items: Vec<_> = items.map(|(i, _)| i).collect();
         self.sort(&mut items, order);
@@ -84,11 +87,10 @@ impl Report<'_> {
         items
     }
 
-    /// The possible duplicates that a list shows, the largest first.
-    pub fn duplicates(&self) -> Vec<usize> {
-        let mut rows = self.rows(Order::Largest);
-        rows.retain(|i| self.items[*i].finding.may_be_duplicate_of.is_some());
-        rows
+    /// The possible duplicates, the largest first. Of each set, the one in the best place isn't
+    /// among them.
+    pub fn copies(&self) -> Vec<usize> {
+        self.largest_first(|item| item.is_copy())
     }
 
     /// The items that the user named. Without any, all that a list shows, or only the Safe ones if

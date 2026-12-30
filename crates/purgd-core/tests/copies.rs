@@ -496,13 +496,15 @@ fn each_byte_counts_once_and_an_old_installer_is_listed_once() {
             .iter()
             .filter(|item| item.finding.path.ends_with("Downloads/a.deb"));
         let names: Vec<_> = items.map(|item| item.finding.entry.name.clone()).collect();
-        let sums = [report.scanned_bytes, report.review.bytes, report.kept_bytes];
-        (names, sums, report.review.items)
+        let (review, copies) = (report.review.bytes, report.duplicates.bytes);
+        let sums = [report.scanned_bytes, review + copies, report.kept_bytes];
+        (names, sums, [report.review.items, report.duplicates.items])
     };
     let (installer, copy) = (sums(b"?"), sums(DEB));
     assert_eq!(installer.0, ["Old installer"]);
     assert_eq!(copy.0, ["Possible duplicate"]);
-    assert_eq!((installer.1, installer.2), (copy.1, copy.2));
+    assert_eq!(installer.1, copy.1);
+    assert_eq!((installer.2, copy.2), ([1, 0], [0, 1]));
 }
 
 /// Sets when it was changed, so that a test doesn't depend on how fast it is.

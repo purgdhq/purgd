@@ -78,6 +78,8 @@ pub struct Report<'f> {
     /// What is free again if all of the group go. Space that they share with others is left out.
     pub safe: Sum,
     pub review: Sum,
+    /// Possible duplicates, if one of each file stays. They aren't in `review`.
+    pub duplicates: Sum,
     /// Only what the user can decide about: some of it can be ticked.
     pub unknown: Sum,
     /// `None` if only a part of what a scan found was looked at again.
@@ -135,6 +137,10 @@ impl Item<'_> {
         self.finding.freed > 0 && !is_small && !(self.group.can_go() && self.is_in_use())
     }
 
+    pub(super) fn is_copy(&self) -> bool {
+        self.finding.source == Source::Copy && self.counts()
+    }
+
     /// A program had something in it open during the scan.
     pub fn is_in_use(&self) -> bool {
         !self.finding.in_use.is_empty()
@@ -142,7 +148,8 @@ impl Item<'_> {
 }
 
 impl Found<'_> {
-    fn item<'f>(&self, finding: &'f Finding) -> Item<'f> {
+    /// What people see of a finding.
+    pub fn item<'f>(&self, finding: &'f Finding) -> Item<'f> {
         let (entry, path) = (&finding.entry, &finding.path);
         let same_name = |other: &&Entry| other.name == entry.name;
         // Alone, the name of these could mean another place next time.
@@ -211,23 +218,29 @@ impl Found<'_> {
 }
 
 impl Found<'_> {
-    /// One for all these copies together. It never goes itself.
-    pub fn all_copies(&self, copies: &[&Finding]) -> Finding<'static> {
+    /// One for a file with all its copies. It never goes itself.
+    pub fn all_of(&self, best: &Finding, others: &[&Finding]) -> Finding<'static> {
+        let name = best.path.file_name().unwrap_or_default();
+        let name = format!("{}, {} copies", name.to_string_lossy(), others.len() + 1);
+        let bytes = others.iter().map(|copy| copy.freed).sum();
+        self.for_copies(Some(name), bytes, best.newest)
+    }
+
+    /// One for all of them.
+    pub fn duplicates(&self, report: &Report) -> Finding<'static> {
+        self.for_copies(None, report.duplicates.bytes, 0)
+    }
+
+    fn for_copies(&self, name: Option<String>, bytes: u64, newest: i64) -> Finding<'static> {
         let mut entry = BUILT_IN.copies.all.clone();
-        entry.name += &match copies.len() {
-            1 => ", 1 file".to_owned(),
-            many => format!(", {many} files"),
-        };
+        entry.name = name.unwrap_or(entry.name);
         if let Some(why) = entry.condition.as_mut().filter(|_| self.has_copied_folders) {
             *why += ". Whole folders that are there twice are left out";
         }
-        let bytes = copies.iter().map(|copy| copy.freed).sum();
-        let newest = copies.iter().map(|copy| copy.newest).max();
-        let (entry, path) = (Cow::Owned(entry), PathBuf::new());
-        let id = Default::default();
+        let (entry, id) = (Cow::Owned(entry), Default::default());
         Finding {
             clean: None,
-            ..Finding::new(Source::Copy, entry, path, id, bytes, newest.unwrap_or(0))
+            ..Finding::new(Source::Copy, entry, PathBuf::new(), id, bytes, newest)
         }
     }
 
@@ -235,13 +248,18 @@ impl Found<'_> {
         let findings = self.assessment.findings.iter();
         let items = findings.map(|finding| self.item(finding));
         let items: Vec<_> = items.collect();
-        let sum = |group| {
+        let sum_of = |is_wanted: &dyn Fn(&Item) -> bool| {
             let places = items.iter().enumerate();
-            let places =
-                places.filter(|(_, item)| item.group == group && item.counts() && !item.is_locked);
+            let places = places.filter(|(_, item)| is_wanted(item));
             self.sum(places.map(|(i, _)| i).collect())
         };
+        let sum = |group| {
+            sum_of(&|item| {
+                item.group == group && item.counts() && !item.is_locked && !item.is_copy()
+            })
+        };
         let (safe, review) = (sum(Group::Safe), sum(Group::Review));
+        let duplicates = sum_of(&|item| item.is_copy());
         let size = |path: &Path| {
             let id = id_of(&fs::metadata(path).ok()?);
             let mut folders = self.scan.folders.iter();
@@ -255,10 +273,11 @@ impl Found<'_> {
             seconds: self.seconds,
             safe,
             review,
+            duplicates,
             unknown: sum(Group::Unknown),
             no_row: self.no_row.clone(),
             trash_bytes: trash,
-            kept_bytes: home.saturating_sub(safe.bytes + review.bytes + trash),
+            kept_bytes: home.saturating_sub(safe.bytes + review.bytes + duplicates.bytes + trash),
             unchecked: &self.open.unchecked,
             unreadable: self.scan.unreadable.len() + self.scan.unreadable_sensitive,
             hidden: &self.hidden,

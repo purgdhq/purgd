@@ -46,7 +46,7 @@ pub(crate) struct Copies {
     /// What it is once every byte was compared.
     pub exact: String,
     one: Entry,
-    /// The row for all of them.
+    /// The row for all copies of a file.
     pub all: Entry,
 }
 

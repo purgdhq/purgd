@@ -53,9 +53,10 @@ fn freed(meta: &Metadata, disk: u64, shared: u64, known: &Known) -> u64 {
     disk.saturating_sub(elsewhere + inside)
 }
 
-/// The paths that have a row of their own in the list.
+/// The paths that have a row of their own, here or in the list of duplicates.
 fn with_rows<'r>(report: &'r Report) -> HashSet<&'r Path> {
     let rows = report.rows(Order::Largest).into_iter();
+    let rows = rows.chain(report.copies());
     rows.map(|i| &*report.items[i].finding.path).collect()
 }
 

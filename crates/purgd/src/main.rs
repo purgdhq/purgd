@@ -2,6 +2,7 @@
 
 mod card;
 mod clean;
+mod duplicates;
 mod explain;
 mod hidden;
 mod history;

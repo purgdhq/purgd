@@ -9,6 +9,7 @@ use serde_json::json;
 
 use super::{Going, List, as_json};
 use crate::Outcome;
+use crate::duplicates;
 use crate::moves::Row;
 use crate::screen::{FEW, Line, Screen, Span, bold, dim, green, next, plain, red};
 use crate::text::{count, names, size};
@@ -245,6 +246,13 @@ impl List<'_> {
             let text = "Some of the moved files share space with other files, so more than";
             let bytes = size(gone.bytes);
             screen.print([dim(format!("{text} {bytes} may be freed."))]);
+        }
+        let duplicates = match self.hints_duplicates && done.clone().next().is_some() {
+            true => duplicates::left(self.tree.report),
+            false => 0,
+        };
+        if duplicates > 0 {
+            return duplicates::advise("You also have", duplicates, screen);
         }
         if gone.apps.is_empty() {
             // They are often large, and the user moved them for the space.

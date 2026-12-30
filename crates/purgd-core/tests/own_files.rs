@@ -73,7 +73,7 @@ fn every_byte_is_there_once() {
     assert_eq!(names(&parts), expected);
     let film = report.find("~/Downloads/film", &engine.home.path);
     assert_eq!(report.items[film.unwrap()].group, Group::Review);
-    assert_eq!(report.review.items, 1);
+    assert_eq!((report.review.items, report.duplicates.items), (0, 1));
     let sum: u64 = parts.iter().map(|part| part.finding.freed).sum();
     let folder = common::disk(&home(&fixture).join("Downloads"));
     assert_eq!(sum, report.items[at].finding.freed - folder);

@@ -1,5 +1,6 @@
 //! What is on the screen: the list with its keys, one item, or the question.
 
+use super::table::LAST_CHANGED;
 use super::tree::Tick;
 use super::{List, View};
 use crate::card::card;
@@ -74,14 +75,11 @@ impl List<'_> {
             true => lines.extend(self.head.iter().skip(2).cloned()),
             false => lines.truncate(2),
         }
-        let titles = columns.titles(self.title, self.last_title(), self.sorted_by());
+        let titles = columns.titles(self.title, LAST_CHANGED, self.sorted_by());
         lines.extend([Vec::new(), titles]);
         let mut about = self.about(self.here(), &going, screen);
-        if self.has_no_tick {
-            about = vec![
-                yellow("!  "),
-                plain("This can't be ticked. Enter says why."),
-            ];
+        if let Some(notice) = self.notice {
+            about = vec![yellow("!  "), plain(notice)];
         }
         if let Some(sign) = sign {
             about.splice(..1, [sign, plain("  ")]);

@@ -1243,12 +1243,12 @@ fn ctrl_c_halfway_shows_what_moved_and_what_did_not() {
     );
 }
 
-/// How many items are in the Trash.
 /// Whether it is one of a list, with a size.
 fn is_row(line: &str) -> bool {
     line.contains(" MB  ") || line.contains(" kB  ")
 }
 
+/// How many items are in the Trash.
 fn moved(demo: &Demo) -> usize {
     let files = fs::read_dir(demo.path(".local/share/Trash/files"));
     files.map_or(0, |files| files.count())

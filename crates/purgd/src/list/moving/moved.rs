@@ -283,8 +283,8 @@ impl List<'_> {
         let left = all.saturating_sub(moved);
         if left > 0 && !screen.options.quiet {
             let whose = if gone.apps.len() == 1 { "Its" } else { "Their" };
-            let text = format!("   {whose} other files stayed, {}.", size(left));
-            screen.print([plain(text)]);
+            let text = format!("   {whose} other files stayed, {}. ", size(left));
+            screen.print([plain(text + "To delete them: "), bold("purgd remove")]);
         }
     }
 

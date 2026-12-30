@@ -2074,7 +2074,7 @@ fn remove_shows_all_of_an_app_and_asks_once() {
         "?  Remove Slack, 3 MB?\n   The app can't be restored from the Trash.",
         "Slack        removed with apt\n",
         "Slack cache  to the Trash\n",
-        "✓  Removed Slack, 3 MB\n   Its other files stayed, 6 MB.",
+        "✓  Removed Slack, 3 MB\n   Its other files stayed, 6 MB. To delete them: purgd remove\n",
         "purgd trash",
     ]);
     assert!(shown.is_done && !demo.path(".cache/slack").exists());

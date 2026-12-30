@@ -9,7 +9,7 @@ use std::{fs, io};
 use super::package::{self, MOST_TIME, Part, are_plain, entries, name_of, unclear};
 use super::{App, Installed, Leaving, Result, Tool, run_as_root};
 use crate::dpkg::{Installed as Package, Status};
-use crate::platform::{OpenFiles, modified};
+use crate::platform::{self, OpenFiles, modified};
 use crate::run::{Ended, Output, output};
 
 /// The paths that a package brought, one in each line.
@@ -21,9 +21,8 @@ fn list(root: &Path, package: &str) -> (PathBuf, String) {
     let path = if exact.exists() {
         exact
     } else {
-        let files = fs::read_dir(&info).into_iter().flatten().flatten();
         let start = format!("{package}:");
-        let mut files = files.filter(|file| {
+        let mut files = platform::entries(&info).filter(|file| {
             let name = file.file_name();
             let name = name.to_string_lossy();
             name.starts_with(&start) && name.ends_with(".list")
@@ -35,9 +34,8 @@ fn list(root: &Path, package: &str) -> (PathBuf, String) {
 }
 
 pub(super) fn add_all(installed: &mut Installed, root: &Path) {
-    let files = fs::read_dir(root.join("var/lib/dpkg/info"));
     let mut found = Vec::new();
-    for file in files.into_iter().flatten().flatten() {
+    for file in platform::entries(&root.join("var/lib/dpkg/info")) {
         let name = file.file_name();
         let Some(package) = name.to_str().and_then(|name| name.strip_suffix(".list")) else {
             continue;

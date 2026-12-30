@@ -1,14 +1,13 @@
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{
-    App, Computer, Entry, Folder, Installed, Leaving, Result, Tool, names_in, programs_in, scan,
-    with_parts,
+    App, Computer, Entry, Folder, Installed, Leaving, Result, Tool, programs_in, scan, with_parts,
 };
 use crate::catalog::capital;
 use crate::leftovers::is_plain;
-use crate::platform::{OpenFiles, modified};
+use crate::platform::{OpenFiles, folders_in, is_folder, is_missing, modified};
 use crate::run::{Ended, as_root, in_terminal};
 
 /// Where the apps of this tool are.
@@ -22,8 +21,8 @@ fn apps(tool: Tool, computer: Computer) -> PathBuf {
 
 /// The architecture and branch of all that is installed under this id, such as `x86_64/stable`.
 fn versions(place: &Path) -> Vec<String> {
-    let versions = names_in(place).into_iter().flat_map(|arch| {
-        let branches = names_in(&place.join(&arch)).into_iter();
+    let versions = folders_in(place).into_iter().flat_map(|arch| {
+        let branches = folders_in(&place.join(&arch)).into_iter();
         branches.map(move |branch| format!("{arch}/{branch}"))
     });
     let is_active =
@@ -34,7 +33,7 @@ fn versions(place: &Path) -> Vec<String> {
 pub(super) fn add_all(installed: &mut Installed, computer: Computer) {
     for tool in [Tool::Flatpak, Tool::FlatpakUser] {
         let folder = apps(tool, computer);
-        for id in names_in(&folder).into_iter().filter(|id| is_plain(id)) {
+        for id in folders_in(&folder).into_iter().filter(|id| is_plain(id)) {
             let place = folder.join(&id);
             let menu = place.join("current/active/export/share/applications");
             let entry = Entry::read(&menu.join(format!("{id}.desktop")));
@@ -53,10 +52,7 @@ pub(super) fn add_all(installed: &mut Installed, computer: Computer) {
 
 pub(super) fn is_there(app: &App, computer: Computer) -> bool {
     let place = apps(app.tool, computer).join(&app.package);
-    // What can't be read counts as there.
-    let is_missing =
-        fs::symlink_metadata(&place).is_err_and(|error| error.kind() == ErrorKind::NotFound);
-    !is_missing && (fs::read_dir(&place).is_err() || !versions(&place).is_empty())
+    !is_missing(&place) && (fs::read_dir(&place).is_err() || !versions(&place).is_empty())
 }
 
 pub(super) fn leaving(app: &App, computer: Computer, open: &OpenFiles) -> Result<Leaving> {
@@ -92,8 +88,7 @@ pub(super) fn is_elsewhere(app: &App, computer: Computer) -> bool {
 /// What an app keeps in the home, if it is sure that only this one does.
 pub(super) fn folder(app: &App, computer: Computer) -> Option<Folder> {
     let path = computer.home.path.join(".var/app").join(&app.package);
-    let is_folder = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
-    (is_folder && !is_elsewhere(app, computer)).then_some(Folder {
+    (is_folder(&path) && !is_elsewhere(app, computer)).then_some(Folder {
         path,
         is_cache: false,
         is_by_name: false,
@@ -102,7 +97,7 @@ pub(super) fn folder(app: &App, computer: Computer) -> Option<Folder> {
 
 /// Only Flatpak makes these folders, one for each app that was started.
 pub(super) fn left(computer: Computer) -> impl Iterator<Item = App> {
-    let ids = names_in(&computer.home.path.join(".var/app")).into_iter();
+    let ids = folders_in(&computer.home.path.join(".var/app")).into_iter();
     ids.filter(|id| is_plain(id)).map(|id| App {
         name: capital(&id),
         ..App::new(Tool::Flatpak, id)

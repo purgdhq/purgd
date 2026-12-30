@@ -9,12 +9,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{
-    App, Computer, Data, Entry, Installed, Leaving, Result, Tool, can_ask, entries_in, names_in,
+    App, Computer, Data, Entry, Installed, Leaving, Result, Tool, can_ask, entries_in,
     program_name, programs_in, run_as_root, scan,
 };
 use crate::catalog::Catalog;
 use crate::failure::Failure;
-use crate::platform::{OpenFiles, modified, on_disk};
+use crate::platform::{OpenFiles, entries, folders_in, is_missing, modified, on_disk};
 use crate::run::{Ended, Output, output};
 use crate::walker::NEVER;
 
@@ -42,12 +42,11 @@ pub(super) fn add_all(installed: &mut Installed, root: &Path) {
     let Some(folder) = folder(root) else {
         return;
     };
-    for name in names_in(&folder).into_iter().filter(|name| name != "bin") {
+    for name in folders_in(&folder).into_iter().filter(|name| name != "bin") {
         installed.own([name.to_lowercase()], &format!("snap:{name}"));
     }
     // `code` or `code.url-handler`.
-    let programs = fs::read_dir(folder.join("bin"));
-    for program in programs.into_iter().flatten().flatten() {
+    for program in entries(&folder.join("bin")) {
         let name = program.file_name().to_string_lossy().to_lowercase();
         let snap = name.split('.').next().unwrap_or_default();
         installed.own([snap.to_owned()], &format!("snap:{snap}"));
@@ -150,8 +149,7 @@ pub(super) fn leaving(
     }
     // Services can keep files here that only root can read.
     let system = root.join("var/snap").join(package);
-    let is_missing = |error: io::Error| error.kind() == ErrorKind::NotFound;
-    let is_system = !fs::symlink_metadata(&system).is_err_and(is_missing);
+    let is_system = !is_missing(&system);
     let files = is_system.then(|| has_files(&system, computer.catalog));
     let has_unseen = matches!(files, Some(Err(_)));
     if is_system {
@@ -167,7 +165,7 @@ pub(super) fn leaving(
     let bytes = sizes.map(|meta| on_disk(&meta)).sum();
     if let Some(folder) = folder(root) {
         in_use.extend(programs_in(&folder.join(package), open));
-        for revision in names_in(&folder.join(package)) {
+        for revision in folders_in(&folder.join(package)) {
             in_use.extend(programs_in(&folder.join(package).join(revision), open));
         }
     }
@@ -205,12 +203,7 @@ fn has_other_people(computer: Computer) -> bool {
         is_person.then_some(home)
     });
     // Those that a company has on its server aren't in the list.
-    let homes = fs::read_dir(computer.root.join("home"));
-    let mut homes = homes
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|home| home.path());
+    let mut homes = entries(&computer.root.join("home")).map(|home| home.path());
     let is_of_person = |home: &Path| fs::metadata(home).is_ok_and(|meta| meta.uid() >= 1000);
     listed.any(|home| !own(&home) && home.is_dir())
         || homes.any(|home| !own(&home) && home.is_dir() && is_of_person(&home))

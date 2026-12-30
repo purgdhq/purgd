@@ -11,7 +11,7 @@ use super::{program, programs_in};
 use crate::clean::open_quietly;
 use crate::failure::Failure;
 use crate::key_file::KeyFile;
-use crate::platform::{Home, OpenFiles, modified, on_disk};
+use crate::platform::{Home, OpenFiles, entries, is_folder, modified, on_disk};
 
 fn menu(home: &Home) -> Vec<PathBuf> {
     entries_in(&home.data().join("applications"))
@@ -41,8 +41,7 @@ fn target(entry: &Path) -> Option<PathBuf> {
 pub(super) fn add_all(installed: &mut Installed, computer: Computer) -> BTreeSet<PathBuf> {
     let mut images: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     for folder in computer.catalog.image_places() {
-        let files = fs::read_dir(folder).into_iter().flatten().flatten();
-        images.extend(files.map(|file| (file.path(), Vec::new())));
+        images.extend(entries(&folder).map(|file| (file.path(), Vec::new())));
     }
     for entry in menu(computer.home) {
         if let Some(image) = target(&entry) {
@@ -129,8 +128,8 @@ pub(crate) fn bytes(file: &Path) -> u64 {
 /// If the user made these next to it, it keeps everything in there.
 pub(super) fn folders(app: &App) -> impl Iterator<Item = Folder> {
     let paths = [".home", ".config"].map(|end| PathBuf::from(format!("{}{end}", app.package)));
-    let is_folder = |path: &PathBuf| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
-    paths.into_iter().filter(is_folder).map(|path| Folder {
+    let folders = paths.into_iter().filter(|path| is_folder(path));
+    folders.map(|path| Folder {
         path,
         is_cache: false,
         is_by_name: false,

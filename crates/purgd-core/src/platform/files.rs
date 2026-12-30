@@ -1,7 +1,8 @@
 //! Which file it is, and how much space it takes.
 
 use std::ffi::OsStr;
-use std::fs::{self, Metadata};
+use std::fs::{self, DirEntry, Metadata};
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
@@ -43,6 +44,31 @@ pub(crate) fn id_of(meta: &Metadata) -> FileId {
 /// In seconds since 1970, or 0 if nobody knows.
 pub(crate) fn modified(path: &Path) -> i64 {
     fs::symlink_metadata(path).map_or(0, |meta| meta.mtime())
+}
+
+/// What is in a folder. For where one that can't be read is as good as an empty one.
+pub(crate) fn entries(folder: &Path) -> impl Iterator<Item = DirEntry> + use<> {
+    fs::read_dir(folder).into_iter().flatten().flatten()
+}
+
+/// The names of the folders in it, without links.
+pub(crate) fn folders_in(folder: &Path) -> Vec<String> {
+    let is_folder = |entry: &DirEntry| entry.file_type().is_ok_and(|kind| kind.is_dir());
+    let folders = entries(folder).filter(is_folder);
+    let names = folders.filter_map(|entry| entry.file_name().into_string().ok());
+    let mut names: Vec<_> = names.collect();
+    names.sort_unstable();
+    names
+}
+
+/// Not a link to one.
+pub(crate) fn is_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// What can't be read counts as there.
+pub(crate) fn is_missing(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
 pub(crate) fn is_hidden(name: &OsStr) -> bool {

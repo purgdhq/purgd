@@ -13,7 +13,7 @@ use super::{Failure, Found, Item, Order, Report, Result};
 use crate::assess::{Finding, Source};
 use crate::catalog::{Clean, Verdict};
 use crate::clean::open_quietly;
-use crate::platform::{id_of, on_disk};
+use crate::platform::{entries, id_of, is_folder, on_disk};
 use crate::unknown::{self, HAS_TO_STAY, Lock};
 use crate::walker::{Totals, last_change};
 
@@ -64,13 +64,12 @@ impl Found<'_> {
         if is_offered(finding) {
             return finding.entry.in_parts && cannot_move(finding).is_none();
         }
-        let is_folder = || fs::symlink_metadata(&finding.path).is_ok_and(|meta| meta.is_dir());
         let is_in_home = finding.path.starts_with(&self.engine.home.path);
         let is_private = finding.verdict == Verdict::Protected
             && finding.source == Source::BuiltIn
             && is_in_home
             && !finding.is_main_folder();
-        !is_private && is_folder()
+        !is_private && is_folder(&finding.path)
     }
 
     /// Largest first, without what has a row of its own. Empty for what doesn't open.
@@ -92,7 +91,7 @@ impl Found<'_> {
     pub fn count_inside(&self, folder: &Path, report: &Report) -> (usize, usize) {
         let rows = with_rows(report);
         let (mut folders, mut files) = (0, 0);
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        for entry in entries(folder) {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };

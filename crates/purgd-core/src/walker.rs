@@ -19,7 +19,7 @@ use std::time::SystemTime;
 use std::{iter, mem, thread};
 
 use crate::catalog::{BUILT_IN, is_like};
-use crate::platform::{FileId, Home, Mount, id_of, is_hidden, on_disk, other_places};
+use crate::platform::{FileId, Home, Mount, entries, id_of, is_hidden, on_disk, other_places};
 use sensitive::Sensitive;
 pub use sensitive::user_homes;
 
@@ -299,7 +299,7 @@ impl Scan {
         }
         let path = self.path(folder);
         let mut files = Vec::new();
-        for entry in fs::read_dir(&path).into_iter().flatten().flatten() {
+        for entry in entries(&path) {
             let Ok(meta) = entry.metadata() else {
                 continue;
             };

@@ -14,7 +14,7 @@ use super::{Found, Group, Item, Part, Reason, Result};
 use crate::assess::{Finding, Source};
 use crate::catalog::Clean;
 use crate::clean::{CANNOT_READ, NEVER_WHOLE, OUTSIDE, Watch, check_unused};
-use crate::platform::{is_hidden, on_disk};
+use crate::platform::{is_folder, is_hidden, on_disk};
 use crate::unknown;
 use crate::walker::Scan;
 
@@ -179,7 +179,7 @@ impl Found<'_> {
 
     /// Folders at any depth, and files right inside.
     fn hidden_inside(&self, folder: &Path) -> Result<HiddenInside> {
-        if !fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
+        if !is_folder(folder) {
             return Ok(HiddenInside::default());
         }
         self.with_folder(folder, |found, at| {

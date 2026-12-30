@@ -11,7 +11,7 @@ use rustix::fs::makedev;
 
 use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Entry, capital};
-use crate::platform::{FileId, Home, Mount, OpenFiles, id_of, on_disk};
+use crate::platform::{FileId, Home, Mount, OpenFiles, entries, id_of, on_disk};
 use crate::walker::Scan;
 
 mod flatpak;
@@ -37,8 +37,8 @@ pub fn old_snaps(
     catalog: &Catalog,
     open: &OpenFiles,
 ) -> Vec<Finding<'static>> {
-    let files = fs::read_dir(places.root.join("var/lib/snapd/snaps"));
-    let old = files.into_iter().flatten().flatten().filter_map(|file| {
+    let files = entries(&places.root.join("var/lib/snapd/snaps"));
+    let old = files.filter_map(|file| {
         let name = file.file_name();
         let (name, revision) = name.to_str()?.strip_suffix(".snap")?.rsplit_once('_')?;
         let mounted = places.active_folder(name, revision)?;

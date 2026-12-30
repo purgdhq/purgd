@@ -11,7 +11,7 @@ use super::{Inside, Places, filled, finding};
 use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Verdict, capital};
 use crate::key_file::KeyFile;
-use crate::platform::{Home, id_of};
+use crate::platform::{Home, id_of, is_missing};
 use crate::walker::Scan;
 
 #[derive(Default)]
@@ -30,8 +30,7 @@ struct Part {
 /// One item for each installation, as one command removes all of them.
 pub fn unused_runtimes(places: &Places, scan: &Scan, catalog: &Catalog) -> Vec<Finding<'static>> {
     // Apps in other installations could need any runtime, and flatpak doesn't look at them.
-    let more = fs::symlink_metadata(places.root.join("etc/flatpak/installations.d"));
-    if more.err().map(|error| error.kind()) != Some(ErrorKind::NotFound) {
+    if !is_missing(&places.root.join("etc/flatpak/installations.d")) {
         return Vec::new();
     }
     let of = |home: &Home| Installation::read(&home.data().join("flatpak"));

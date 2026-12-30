@@ -7,9 +7,9 @@ use std::sync::atomic::AtomicBool;
 use std::{fs, io};
 
 use super::package::{self, MOST_TIME, Part, are_plain, entries, unclear};
-use super::{App, Installed, Leaving, Result, Tool, names_in, run_as_root};
+use super::{App, Installed, Leaving, Result, Tool, run_as_root};
 use crate::failure::Failure;
-use crate::platform::{OpenFiles, modified};
+use crate::platform::{OpenFiles, folders_in, modified};
 use crate::run::{Ended, Output, output};
 
 struct Package {
@@ -32,7 +32,7 @@ fn lines<'t>(text: &'t str, name: &str) -> impl Iterator<Item = &'t str> {
 
 fn all(root: &Path) -> Vec<Package> {
     let folder = root.join("var/lib/pacman/local");
-    let packages = names_in(&folder).into_iter().filter_map(|name| {
+    let packages = folders_in(&folder).into_iter().filter_map(|name| {
         let folder = folder.join(name);
         let text = fs::read_to_string(folder.join("desc")).ok()?;
         let first = |name| lines(&text, name).next();

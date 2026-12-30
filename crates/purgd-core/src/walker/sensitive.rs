@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::catalog::{Part, Pattern, SENSITIVE};
-use crate::platform::{FileId, Home, Mount, MountKind, id_of, mount_holding};
+use crate::platform::{FileId, Home, Mount, MountKind, entries, id_of, mount_holding};
 
 /// `/home` can have users that `/etc/passwd` doesn't list.
 pub fn user_homes(mounts: &[Mount]) -> Vec<Home> {
@@ -86,8 +86,8 @@ fn expand(pattern: &[Part], mounts: &[Mount]) -> Vec<PathBuf> {
 }
 
 fn children(folder: &Path, mounts: &[Mount]) -> Vec<PathBuf> {
-    let entries = resolve(folder, mounts).and_then(|folder| fs::read_dir(folder).ok());
-    let entries = entries.into_iter().flatten().flatten();
+    let folder = resolve(folder, mounts);
+    let entries = folder.iter().flat_map(|folder| entries(folder));
     entries.map(|entry| entry.path()).collect()
 }
 

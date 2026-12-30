@@ -24,7 +24,7 @@ use crate::clean::{Watch, check_unused};
 use crate::dpkg::Status;
 use crate::failure::{Failure, Reason, quote};
 use crate::key_file::KeyFile;
-use crate::platform::{Home, Mount, OpenFiles};
+use crate::platform::{Home, Mount, OpenFiles, entries};
 use crate::run::{Ended, as_root};
 use crate::walker::{Scan, Walk};
 
@@ -429,12 +429,8 @@ impl Installed {
         let home = &computer.home.path;
         let programs = [".local/bin", ".cargo/bin", "bin"].map(|folder| home.join(folder));
         let more = [computer.root.join("usr/local/bin")];
-        for path in programs
-            .iter()
-            .chain(&more)
-            .filter_map(|folder| fs::read_dir(folder).ok())
-        {
-            let programs = path.flatten().filter(|file| !files.contains(&file.path()));
+        for folder in programs.iter().chain(&more) {
+            let programs = entries(folder).filter(|file| !files.contains(&file.path()));
             others.extend(programs.map(|file| {
                 let name = file.file_name().to_string_lossy().to_lowercase();
                 ([name].into(), file.path().display().to_string())
@@ -508,8 +504,7 @@ impl Installed {
         let places = computer.catalog.app_places.iter();
         let places = places.filter(|place| !others.contains(place));
         let folders = places.flat_map(|place| {
-            let entries = fs::read_dir(place).into_iter().flatten().flatten();
-            let own = entries.filter(|entry| {
+            let own = entries(place).filter(|entry| {
                 entry.file_type().is_ok_and(|kind| kind.is_dir()) && is_own(&entry.file_name())
             });
             own.map(|entry| Folder {
@@ -577,20 +572,9 @@ fn program_name(program: &str) -> Option<String> {
 }
 
 fn entries_in(folder: &Path) -> Vec<PathBuf> {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let paths = entries.map(|entry| entry.path());
+    let paths = entries(folder).map(|entry| entry.path());
     let is_entry = |path: &PathBuf| path.extension().is_some_and(|end| end == "desktop");
     paths.filter(is_entry).collect()
-}
-
-fn names_in(folder: &Path) -> Vec<String> {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let folders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
-    let mut names: Vec<_> = folders
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
-    names.sort_unstable();
-    names
 }
 
 /// With how much it takes.

@@ -11,7 +11,7 @@ use serde::Deserialize;
 use super::filled;
 use crate::catalog::{BUILT_IN, Catalog, Entry, Pattern, capital};
 use crate::clean::open_quietly;
-use crate::platform::Home;
+use crate::platform::{Home, entries, folders_in};
 use crate::walker::Scan;
 
 /// What Python puts into an environment. Its `version` can be about the Python of the system, so
@@ -143,18 +143,9 @@ impl Placed {
     }
 }
 
-/// Without links.
-fn folders_in(folder: &Path) -> Vec<String> {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let folders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
-    let names = folders.filter_map(|entry| entry.file_name().into_string().ok());
-    names.collect()
-}
-
 /// Where the links right in this folder lead.
 fn links_in(folder: &Path) -> Vec<PathBuf> {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let targets = entries.filter_map(|entry| fs::read_link(entry.path()).ok());
+    let targets = entries(folder).filter_map(|entry| fs::read_link(entry.path()).ok());
     targets.map(|target| folder.join(target)).collect()
 }
 

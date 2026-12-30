@@ -51,7 +51,7 @@ In the order that data flows. The details are in each module.
 | 6. Never list private folders | `walker/sensitive.rs`, `assess` |
 | 7. Never run anything found on disk | Nothing found is ever run. `dpkg/run.rs` starts the system's own `dpkg-deb`, and nothing else does |
 | 8. Root only through polkit | Nothing asks for root yet: purgd only shows the command |
-| 9. Local only | No network code or dependency |
+| 9. Local first | No network code or dependency so far |
 | 10. Every change is logged | `trash` and `clean` write to `store`'s action log before and after |
 | 11. User rules never outrank the safety rules | `catalog` (home only, can't reach protected or private places) |
 

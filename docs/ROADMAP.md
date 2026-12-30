@@ -4,7 +4,8 @@ What comes next. Plans change, and [ideas are welcome](https://github.com/purgdh
 
 ## Next: 0.3.0
 
-- **Remove an app** and all it leaves behind: `purgd remove <app>` shows its cache, settings and data, and you choose what goes.
+- **Remove an app** and all it leaves behind, in one go, with `purgd remove <app>`.
+- **Updates:** purgd tells you when there is a new version, and `purgd update` installs it.
 - **Find copies** anywhere in your home folder. One always stays.
 - **Old versions of tools,** such as Node.js or Rust versions that a newer one replaced.
 - **More known places.**
@@ -21,6 +22,6 @@ What comes next. Plans change, and [ideas are welcome](https://github.com/purgdh
 ## What won't change
 
 - Scanning changes nothing, and cleaning can be undone.
-- No account, no telemetry, no network.
+- Local first: no account, no telemetry.
 - Free and open source, with no paid version.
 - Linux only.

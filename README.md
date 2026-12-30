@@ -96,7 +96,7 @@ older-than-days = 30
 - **Scanning changes nothing.**
 - **Cleaning only moves things to the Trash,** and only from your home folder.
 - **Every item is checked again right before it moves.** If it changed or a program is using it, it stays.
-- **It works offline.** No account, and nothing is sent anywhere.
+- **Local first.** Your files and what purgd finds stay on your computer. No account, no telemetry.
 
 Every safety rule has a test that tries to break it. [See how](docs/ARCHITECTURE.md#where-each-safety-rule-is-enforced).
 

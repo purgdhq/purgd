@@ -261,23 +261,8 @@ pub(crate) fn as_root(
     }
     let words = [&["--disable-internal-agent".as_ref(), path.as_ref()], words].concat();
     let ask = || in_terminal(&tools.join("pkexec"), &words, Some(program), on_start);
-    with_password(tools, ask)
-}
-
-/// `ask` runs a program for which the desktop asks for the password in a window of its own. If
-/// nothing could ask, it runs once more, with the question in the terminal.
-pub(crate) fn with_password(
-    tools: &Path,
-    ask: impl Fn() -> io::Result<Ended>,
-) -> io::Result<Ended> {
     let ended = ask()?;
-    // Flatpak says the same if it was refused.
-    let complaints = [
-        "No authentication agent found",
-        "Flatpak system operation Uninstall not allowed for user",
-    ];
-    let is_complaint = |text| ended.complaint.contains(text);
-    if ended.is_started || !complaints.into_iter().any(is_complaint) {
+    if ended.is_started || !ended.complaint.contains("No authentication agent found") {
         return Ok(ended);
     }
     match Agent::start(&tools.join("pkttyagent")) {

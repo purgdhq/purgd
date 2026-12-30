@@ -9,4 +9,4 @@ if [ -e "$root/no-window" ] && ! { [ -s "$root/agent" ] && kill -0 "$(cat "$root
     exit 127
 fi
 [ ! -e "$root/password" ] || . "$root/password"
-exec "$@"
+IS_ROOT=1 exec "$@"

@@ -542,6 +542,12 @@ fn without_a_window_the_question_is_in_the_terminal() {
             Some("The question for the password was cancelled."),
         ),
         (
+            "clock",
+            true,
+            "exit 126",
+            Some("The question for the password was cancelled."),
+        ),
+        (
             "slack",
             true,
             "exit 127",

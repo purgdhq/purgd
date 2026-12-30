@@ -10,7 +10,7 @@ Weakening one needs the maintainer's yes first.
 2. **Cleaning moves to the Trash**, by purgd itself. Only what is in the Trash can be deleted for good, and only after a question. `purgd remove` uses the app's own package tool, and its question says that this can't be undone. An AppImage goes to the Trash.
 3. **Only Safe items start ticked, and the apps named in `purgd remove`. `--yes` takes only those.**
    - Keep and Protected are never cleaned.
-   - Review needs a look at its card first. Only build output (`tick-in-list`) and single files in Downloads can be ticked in the list.
+   - Review needs a look at its card first. Only build output (`tick-in-list`), single files in Downloads and copies, of which one always stays, can be ticked in the list.
    - Unknown needs its own card open, its own tick and the yes.
    - Never whole: the home folder, main folders such as Documents and Downloads, the folders that apps keep data in, hidden folders in the home, and anything with something Protected inside.
    - Nothing that apps keep in hidden folders can be ticked, except an older version of a tool that no default, project or environment names, and in `purgd remove` what belongs to that app. Its settings and data never start ticked.

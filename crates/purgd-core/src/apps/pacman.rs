@@ -4,16 +4,13 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 use std::{fs, io};
 
-use super::package::{self, Part, are_plain, entries};
+use super::package::{self, MOST_TIME, Part, are_plain, entries, unclear};
 use super::{App, Installed, Leaving, Result, Tool, names_in, run_as_root};
 use crate::failure::Failure;
 use crate::platform::{OpenFiles, modified};
 use crate::run::{Ended, Output, output};
-
-const MOST_TIME: Duration = Duration::from_secs(60);
 
 struct Package {
     name: String,
@@ -84,11 +81,7 @@ fn what_goes(app: &App, root: &Path, stop: &AtomicBool) -> Result<Vec<String>> {
         let words = "-R --print --print-format %n --noconfirm --".split(' ');
         let words: Vec<_> = words.chain(names.iter().map(String::as_str)).collect();
         let words: Vec<_> = words.iter().map(AsRef::as_ref).collect();
-        let unclear = || {
-            let error = format!("pacman can't say what goes with {name}, so nothing was removed.");
-            let command = Tool::Pacman.command(package);
-            Failure::with_command(error, "See what it says.", command)
-        };
+        let unclear = || unclear(app, "See what it says.");
         let answer = match are_plain(&names) {
             true => output(&root.join("usr/bin/pacman"), &words, MOST_TIME, stop),
             false => return Err(unclear()),

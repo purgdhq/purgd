@@ -7,17 +7,15 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::package::{self, Part, are_plain, entries};
+use super::package::{self, MOST_TIME, Part, are_plain, entries};
 use super::{App, Installed, Leaving, Result, Tool, entries_in, run_as_root};
 use crate::failure::Failure;
 use crate::platform::OpenFiles;
 use crate::run::{Ended, Output, PrivateFolder, output};
 
-const MOST_TIME: Duration = Duration::from_secs(60);
 const ABOUT: &str = r"%{NAME}\t%{NEVRA}\t%{VERSION}\t%{LONGSIZE}\t%{INSTALLTIME}\n";
 const PATHS: &str = r"[%{=NEVRA}\t%{FILENAMES}\n]";
 

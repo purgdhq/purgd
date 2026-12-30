@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::{env, fs};
 
 use super::{App, Entry, Installed, Leaving, Result, Tool, program_name};
@@ -9,6 +10,8 @@ use crate::failure::Failure;
 use crate::platform::{OpenFiles, id_of};
 
 const MENU: &str = "/usr/share/applications/";
+/// For a tool to answer, with what is installed on a slow disk.
+pub(super) const MOST_TIME: Duration = Duration::from_secs(60);
 
 /// A package that would go.
 pub(super) struct Part {
@@ -160,6 +163,13 @@ pub(super) fn leaving(
         in_use,
         parts: Vec::new(),
     })
+}
+
+/// If its tool doesn't say what else would go.
+pub(super) fn unclear(app: &App, next: &str) -> Failure {
+    let (tool, name) = (app.tool.name(), &app.name);
+    let error = format!("{tool} can't say what goes with {name}, so nothing was removed.");
+    Failure::with_command(error, next, app.tool.command(&app.package))
 }
 
 /// Without the architecture, which apt adds if it isn't the usual one.

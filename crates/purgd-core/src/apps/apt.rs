@@ -4,18 +4,13 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 use std::{fs, io};
 
-use super::package::{self, Part, are_plain, entries, name_of};
+use super::package::{self, MOST_TIME, Part, are_plain, entries, name_of, unclear};
 use super::{App, Installed, Leaving, Result, Tool, run_as_root};
 use crate::dpkg::{Installed as Package, Status};
-use crate::failure::Failure;
 use crate::platform::{OpenFiles, modified};
 use crate::run::{Ended, Output, output};
-
-/// With what is installed on a slow disk.
-const MOST_TIME: Duration = Duration::from_secs(60);
 
 /// The paths that a package brought, one in each line.
 fn list(root: &Path, package: &str) -> (PathBuf, String) {
@@ -92,29 +87,25 @@ pub(super) fn left(dpkg: &Status) -> impl Iterator<Item = App> {
 
 /// What goes with it, as apt sees it. Only a simulation, which needs no rights.
 fn what_goes(app: &App, root: &Path, stop: &AtomicBool) -> Result<Vec<String>> {
-    let App { name, package, .. } = app;
+    let package = &app.package;
     let words = ["-s", "remove", "--", package].map(AsRef::as_ref);
-    let unclear = |next: &str| {
-        let error = format!("apt can't say what goes with {name}, so nothing was removed.");
-        let command = Tool::Apt.command(package);
-        Err(Failure::with_command(error, next, command))
-    };
     let text = match output(&root.join("usr/bin/apt-get"), &words, MOST_TIME, stop) {
         Output::Whole(text) => String::from_utf8_lossy(&text).into_owned(),
-        _ => return unclear("See what it says."),
+        _ => return Err(unclear(app, "See what it says.")),
     };
     let first = |line: &str, word: &str| {
         let name = line.strip_prefix(word)?.split(' ').next()?;
         Some(name.to_owned())
     };
     if text.lines().any(|line| line.starts_with("Inst ")) {
-        return unclear("It would install something else instead. See what it says.");
+        let next = "It would install something else instead. See what it says.";
+        return Err(unclear(app, next));
     }
     let goes = text.lines().filter_map(|line| first(line, "Remv "));
     let goes: Vec<_> = goes.collect();
     match goes.iter().any(|part| name_of(part) == package) && are_plain(&goes) {
         true => Ok(goes),
-        false => unclear("See what it says."),
+        false => Err(unclear(app, "See what it says.")),
     }
 }
 

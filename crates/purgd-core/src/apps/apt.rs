@@ -110,7 +110,7 @@ fn owned(installed: Package) -> (String, String) {
 }
 
 /// Without the architecture, which apt adds if it isn't the usual one.
-fn name_of(part: &str) -> &str {
+pub(super) fn name_of(part: &str) -> &str {
     part.split(':').next().unwrap_or_default()
 }
 
@@ -143,7 +143,7 @@ fn what_goes(app: &App, root: &Path, stop: &AtomicBool) -> Result<Vec<String>> {
     let words = ["-s", "remove", "--", package].map(AsRef::as_ref);
     let unclear = |next: &str| {
         let error = format!("apt can't say what goes with {name}, so nothing was removed.");
-        let command = format!("sudo apt remove {package}");
+        let command = Tool::Apt.command(package);
         Err(Failure::with_command(error, next, command))
     };
     let text = match output(&root.join("usr/bin/apt-get"), &words, MOST_TIME, stop) {
@@ -155,7 +155,7 @@ fn what_goes(app: &App, root: &Path, stop: &AtomicBool) -> Result<Vec<String>> {
         Some(name.to_owned())
     };
     if text.lines().any(|line| line.starts_with("Inst ")) {
-        return unclear("It would install something else instead. To see it, run");
+        return unclear("It would install something else instead. See what it says.");
     }
     let goes = text.lines().filter_map(|line| first(line, "Remv "));
     let goes: Vec<_> = goes.collect();
@@ -236,7 +236,7 @@ pub(super) fn leaving(
     }
     if !geteuid().is_root() && !root.join("usr/bin/pkexec").exists() {
         let error = format!("purgd can't ask for the password, so {name} stays.");
-        let command = format!("sudo apt remove {package}");
+        let command = Tool::Apt.command(package);
         return Err(Failure::with_command(error, "Remove it yourself.", command));
     }
     let others = parts.iter().filter(|part| name_of(part) != package);

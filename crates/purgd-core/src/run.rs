@@ -116,6 +116,11 @@ pub(crate) fn in_terminal(
     let mut complaints = File::from(memfd_create("complaints", MemfdFlags::CLOEXEC)?);
     let mut program = Command::new(program)
         .args(words)
+        // Without the folders for root, dpkg refuses to work. After `su` they can be missing.
+        .env(
+            "PATH",
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        )
         // With these, flatpak would work somewhere else than where purgd looked.
         .env_remove("FLATPAK_USER_DIR")
         .env_remove("FLATPAK_SYSTEM_DIR")

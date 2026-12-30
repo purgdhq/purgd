@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::{Engine, Failure, Found, Result};
-use crate::apps::{App, Computer, Folder, Installed, Leaving};
+use crate::apps::{App, Computer, Folder, Installed, Leaving, Tool};
 use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Entry};
 use crate::clean::PlanItem;
@@ -44,6 +44,11 @@ impl Engine {
             apps.dedup_by_key(|app| app.id());
             match apps.is_empty() {
                 false => Ok(apps),
+                true if installed.is_partly_there(name) => Err(Failure::with_command(
+                    format!("{name} is only partly installed or removed, so purgd leaves it."),
+                    "Let apt finish it.",
+                    Tool::Apt.command(name),
+                )),
                 true => Err(Failure::new(
                     format!(
                         "There is no app called {} that purgd can remove.",
@@ -113,7 +118,7 @@ impl Engine {
         action.app = Some(leaving.app.clone());
         // Without a log, nothing is removed.
         let row = store.log(None, &action)?;
-        action.result = match leaving.remove(self.computer(), on_start) {
+        action.result = match leaving.remove(self.computer(), &self.stop, on_start) {
             Ok(()) => Status::Done,
             Err(why) => Status::Failed(why),
         };

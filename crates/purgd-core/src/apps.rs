@@ -33,7 +33,6 @@ pub enum Tool {
     FlatpakUser,
 }
 
-/// In the log too, so that what it left can still be found later.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct App {
     /// As in the menu.
@@ -44,6 +43,7 @@ pub struct App {
     /// Empty if nobody says.
     pub version: String,
     /// In lower case. A folder with one of these can be its own.
+    #[serde(skip)]
     names: BTreeSet<String>,
     /// All that the user can call it, in lower case.
     #[serde(skip)]
@@ -51,6 +51,14 @@ pub struct App {
     /// Its entry in the menu, or the folder that Flatpak has it in.
     #[serde(skip)]
     pub(crate) place: PathBuf,
+}
+
+/// An app in the log, so that what it left can still be found later.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Logged {
+    #[serde(flatten)]
+    app: App,
+    names: BTreeSet<String>,
 }
 
 /// An app that is about to go, or is gone already.
@@ -107,6 +115,28 @@ impl Tool {
             Self::Apt => "apt",
             Self::Flatpak | Self::FlatpakUser => "Flatpak",
         }
+    }
+
+    /// What the user can run instead.
+    pub(crate) fn command(self, package: &str) -> String {
+        match self {
+            Self::Apt => format!("sudo apt remove {package}"),
+            Self::Flatpak => format!("flatpak uninstall --system {package}"),
+            Self::FlatpakUser => format!("flatpak uninstall --user {package}"),
+        }
+    }
+}
+
+impl From<App> for Logged {
+    fn from(app: App) -> Self {
+        let names = app.names.clone();
+        Self { app, names }
+    }
+}
+
+impl From<Logged> for App {
+    fn from(Logged { app, names }: Logged) -> Self {
+        Self { names, ..app }
     }
 }
 
@@ -172,16 +202,42 @@ impl Leaving {
     }
 
     /// Asks the system for the password if that is needed, and removes exactly what was shown.
-    /// `on_start` is called once it must not be stopped any more.
-    pub(crate) fn remove(&self, computer: Computer, on_start: &dyn Fn()) -> Result<()> {
-        let App { name, tool, .. } = &self.app;
+    /// The question can have been open for long, so everything is looked at again. `on_start` is
+    /// called once it must not be stopped any more.
+    pub(crate) fn remove(
+        &self,
+        computer: Computer,
+        stop: &AtomicBool,
+        on_start: &dyn Fn(),
+    ) -> Result<()> {
+        let App {
+            name,
+            tool,
+            package,
+            ..
+        } = &self.app;
         // Another one can have taken it along.
         if !self.app.is_there(computer) {
             return Ok(());
         }
+        let open = OpenFiles::current()?;
+        let installed = Installed::read(computer);
+        let now = installed.leaving(&self.app, computer, &open, &mut BTreeSet::new(), stop)?;
+        if let Some(why) = now.why_not_now() {
+            return Err(why.into());
+        }
+        // Also only those that another one took along may be missing.
+        let shown = self.parts.iter().filter(|part| match tool {
+            Tool::Apt => apt::is_there(apt::name_of(part), &installed.dpkg),
+            _ => true,
+        });
+        if shown.collect::<BTreeSet<_>>() != now.parts.iter().collect() {
+            let error = format!("What goes with {name} has changed since it was shown.");
+            return Err(Failure::new(error, "Run purgd remove again."));
+        }
         let ended = match tool {
-            Tool::Apt => apt::remove(&self.parts, computer.root, on_start),
-            _ => flatpak::remove(&self.parts, *tool, computer.root, on_start),
+            Tool::Apt => apt::remove(&now.parts, computer.root, on_start),
+            _ => flatpak::remove(&now.parts, *tool, computer.root, on_start),
         };
         let ended = ended.map_err(|error| Failure::new(format!("{error}."), ""))?;
         let is_there = self.app.is_there(computer);
@@ -204,7 +260,11 @@ impl Leaving {
             Ended { code: None, .. } => Err(Failure::new("It was stopped.", "")),
             Ended { complaint, .. } => {
                 let error = format!("{} couldn't remove {name}.", tool.name());
-                Err(Failure::new(error, complaint))
+                let next = match complaint.trim_end_matches('.') {
+                    "" => "See what it says.".to_owned(),
+                    complaint => format!("{complaint}. See all of it."),
+                };
+                Err(Failure::with_command(error, next, tool.command(package)))
             }
         }
     }
@@ -285,6 +345,13 @@ impl Installed {
             Tool::Apt => apt::leaving(app, self, computer.root, open, counted, stop),
             _ => flatpak::leaving(app, computer, open),
         }
+    }
+
+    /// The package with this name, if apt or dpkg stopped halfway. Then it is in no menu.
+    pub fn is_partly_there(&self, package: &str) -> bool {
+        let is_whole = self.dpkg.installed().any(|one| one.package.name == package);
+        let mut names = self.dpkg.states().map(|(name, _)| name);
+        !is_whole && names.any(|name| name == package) && apt::is_there(package, &self.dpkg)
     }
 
     /// Those that left something behind, as far as there is proof that they were here: the package

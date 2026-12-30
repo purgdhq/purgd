@@ -1928,6 +1928,15 @@ fn remove_with_yes_takes_only_the_named_apps() {
     let (removed, is_done) = demo.json("remove slack clock --yes");
     assert!(is_done && removed["moved"] == json!([]), "{removed}");
     assert_eq!(removed["removed"].as_array().unwrap().len(), 2);
+    let expected = json!({
+        "name": "Clock", "tool": "flatpak", "package": "org.example.Clock", "version": "",
+    });
+    assert!(
+        removed["removed"]
+            .to_string()
+            .contains(&expected.to_string()),
+        "{removed}"
+    );
     assert!(demo.path(".config/Slack/storage").exists());
 
     let with_plugin = |yes: &str| {
@@ -1939,6 +1948,10 @@ fn remove_with_yes_takes_only_the_named_apps() {
         demo.refuses(yes, &["Nothing was removed: plugin would go too."]);
         let root = demo.fixture.root();
         assert!(!root.join("removed").exists() && root.join("var/lib/flatpak/app").exists());
+        demo.refuses(
+            "remove slack",
+            &["!  slack-desktop from apt, these go too: plugin"],
+        );
         // The question names it.
         let shown = demo.show("remove slack", Some(90), &[CLEAN, LEAVE]);
         shown.has(&["these go too: plugin", "Slack, plugin  removed with apt"]);
@@ -1947,7 +1960,8 @@ fn remove_with_yes_takes_only_the_named_apps() {
 
     let demo = Demo::with_apps();
     fs::write(demo.fixture.root().join("dpkg-fails"), "").unwrap();
-    let why = "Slack left as is. apt couldn't remove Slack. the disk is full";
+    let why = "Slack left as is. apt couldn't remove Slack. the disk is full. \
+        See all of it: sudo apt remove slack-desktop";
     demo.refuses("remove slack --yes", &["Slack stayed.", why]);
 
     let demo = Demo::with_apps();

@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::Outcome;
 use crate::list::{End, List};
 use crate::rules::mistake;
-use crate::screen::{Line, Screen, bold, dim, green, plain};
+use crate::screen::{Line, Screen, bold, dim, green, plain, yellow};
 use crate::text::{count, names, size};
 
 #[derive(Args)]
@@ -68,7 +68,18 @@ pub fn remove(engine: &Engine, screen: &mut Screen, args: &RemoveArgs) -> Outcom
         if !can_ask {
             if !screen.options.json {
                 let head = vec![Vec::new(), head(&found, &report, is_clear), Vec::new()];
-                screen.print_all([head, list.lines(screen), vec![Vec::new()]].concat());
+                let others = found.apps.iter().map(|leaver| &leaver.app);
+                let others = others.filter(|app| !app.others.is_empty());
+                let others: Vec<_> = others
+                    .map(|app| vec![yellow("!  "), plain(app.about())])
+                    .collect();
+                let gap = vec![Vec::new()];
+                let gap_before = if others.is_empty() {
+                    Vec::new()
+                } else {
+                    gap.clone()
+                };
+                screen.print_all([head, list.lines(screen), gap_before, others, gap].concat());
             }
             let next = "Add --yes to remove apps and their Safe items without asking.";
             return Err(Failure::new("Nothing was removed.", next));

@@ -130,7 +130,8 @@ fn if_it_stays_so_does_all_of_it() {
         };
         assert_eq!((&*why.error, action.bytes), (reason, 0));
         if file == "dpkg-fails" {
-            assert_eq!(why.next, "the disk is full");
+            assert_eq!(why.next, "the disk is full. See all of it.");
+            assert_eq!(why.command, "sudo apt remove slack-desktop");
         }
         assert!(common::moved(&engine, &plan).is_empty(), "{file} {text}");
     }
@@ -366,4 +367,71 @@ fn unknown_names_and_no_way_to_ask_change_nothing() {
     let error = leaving(&engine(&fixture), &["slack"]).err().unwrap();
     assert!(error.error.contains("can't ask for the password"));
     assert_eq!(error.command, "sudo apt remove slack-desktop");
+}
+
+#[test]
+fn everything_is_looked_at_again_right_before_it_goes() {
+    type Change = fn(&Fixture) -> Option<Running>;
+    let changes: [(&str, Change); 3] = [
+        ("In use by ", |fixture| {
+            Some(Running::holding(&fixture.root().join("usr/bin/slack")))
+        }),
+        (
+            "What goes with Slack has changed since it was shown.",
+            |fixture| {
+                write(&fixture.root().join("apt-says"), "Remv plugin [1.0]\n");
+                None
+            },
+        ),
+        ("Slack can't be removed: it is on hold", |fixture| {
+            let status = fixture.root().join("var/lib/dpkg/status");
+            let text = fs::read_to_string(&status).unwrap();
+            fs::write(&status, text.replace("install ok", "hold ok")).unwrap();
+            None
+        }),
+    ];
+    for (reason, change) in changes {
+        let fixture = slack().with_package("plugin", "", &["/a"]);
+        let engine = engine(&fixture);
+        let plan = plan_all(&leaving(&engine, &["slack"]).unwrap());
+        let _running = change(&fixture);
+        let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+        let Status::Failed(why) = action.result else {
+            panic!("no: {reason}");
+        };
+        assert!(why.error.starts_with(reason), "{}", why.error);
+        assert!(!fixture.root().join("removed").exists());
+        assert!(common::moved(&engine, &plan).is_empty());
+    }
+}
+
+#[test]
+fn a_package_that_another_one_took_along_is_gone_too() {
+    let fixture = slack()
+        .with_package("base", "", &["/a"])
+        .with_entry("base", "Name=Base\nExec=a");
+    let says = fixture.root().join("apt-says");
+    let engine = engine(&fixture);
+    write(&says, "Remv slack-desktop [1.0]\n");
+    let found = leaving(&engine, &["base", "slack"]).unwrap();
+    let plan = plan_all(&found);
+    assert_eq!(plan.items.iter().filter(|item| item.is_app()).count(), 2);
+    for item in plan.ready().filter(|item| item.is_app()) {
+        assert_eq!(engine.remove(item, &|| {}).unwrap().result, Status::Done);
+    }
+    let removed = fs::read_to_string(fixture.root().join("removed")).unwrap();
+    assert_eq!(removed.lines().count(), 1, "{removed}");
+}
+
+#[test]
+fn what_dpkg_left_halfway_is_for_apt() {
+    let fixture = slack();
+    let status = fixture.root().join("var/lib/dpkg/status");
+    let text = fs::read_to_string(&status).unwrap();
+    fs::write(&status, text.replace("ok installed", "ok half-installed")).unwrap();
+    let error = engine(&fixture).apps(&["slack-desktop".to_owned()]);
+    assert_eq!(
+        error.err().unwrap().command,
+        "sudo apt remove slack-desktop"
+    );
 }

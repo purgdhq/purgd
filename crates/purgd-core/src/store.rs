@@ -14,7 +14,7 @@ use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{Connection, ErrorCode, Row, params};
 use serde::{Serialize, Serializer};
 
-use crate::apps::App;
+use crate::apps::{App, Logged};
 use crate::assess::Finding;
 use crate::engine::NoRow;
 use crate::failure::Failure;
@@ -327,7 +327,7 @@ impl Store {
                 action
                     .app
                     .as_ref()
-                    .and_then(|app| serde_json::to_string(app).ok()),
+                    .and_then(|app| serde_json::to_string(&Logged::from(app.clone())).ok()),
             ],
         );
         done.map_err(|error| StoreError::from(error).explained(&self.path))?;
@@ -365,7 +365,8 @@ impl Store {
                 result: Status::from_log([row.get(7)?, row.get(8)?, row.get(9)?]),
                 app: row
                     .get::<_, Option<String>>(10)?
-                    .and_then(|app| serde_json::from_str(&app).ok()),
+                    .and_then(|app| serde_json::from_str::<Logged>(&app).ok())
+                    .map(App::from),
                 unlogged: None,
             })
         })?;

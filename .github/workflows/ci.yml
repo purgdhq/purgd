@@ -62,6 +62,16 @@ jobs:
       - run: useradd -m tester && chown -R tester .
       - run: su tester -c 'curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal && ~/.cargo/bin/cargo test --workspace'
 
+  # Removes apps with the real apt, Flatpak and pkexec.
+  real-apps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build -p purgd
+      - run: sudo apt-get update && sudo apt-get install -y flatpak htop pkexec
+      - run: sudo --preserve-env=RUNNER_ENVIRONMENT python3 .github/real_apps.py target/debug/purgd
+
   deny:
     runs-on: ubuntu-latest
     steps:

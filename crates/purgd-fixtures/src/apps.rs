@@ -6,7 +6,15 @@ use std::time::{Duration, SystemTime};
 
 use super::Fixture;
 
-const TOOLS: [&str; 6] = ["apt-get", "dpkg", "flatpak", "pkexec", "pkttyagent", "snap"];
+const TOOLS: [&str; 7] = [
+    "apt-get",
+    "dpkg",
+    "flatpak",
+    "pacman",
+    "pkexec",
+    "pkttyagent",
+    "snap",
+];
 
 impl Fixture {
     /// Slack from apt, and Clock from Flatpak. The home is `me`.
@@ -60,6 +68,20 @@ impl Fixture {
         fixture
             .text("var/lib/dpkg/status", &text)
             .text(&format!("var/lib/dpkg/info/{name}.list"), &list)
+    }
+
+    /// The same from pacman.
+    pub fn with_pacman_package(self, name: &str, paths: &[&str]) -> Self {
+        let folder = format!("var/lib/pacman/local/{name}-1.0-1");
+        let about = format!("%NAME%\n{name}\n\n%VERSION%\n1.0-1\n\n%SIZE%\n310000\n\n");
+        let files: String = paths.iter().map(|path| format!("{path}\n")).collect();
+        let fixture = paths
+            .iter()
+            .fold(self, |fixture, path| fixture.text(path, "a file"));
+        fixture.text(&format!("{folder}/desc"), &about).text(
+            &format!("{folder}/files"),
+            &format!("%FILES%\nusr/\n{files}usr/share/applications/{name}.desktop\n\n"),
+        )
     }
 
     /// A snap in two revisions, in the menu as `title`, that did not save anything yet.

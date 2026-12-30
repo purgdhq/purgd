@@ -1,0 +1,21 @@
+#!/bin/sh
+# Stands in for pacman. Lines of `pacman-needs` have a package and one that needs it, and
+# `pacman-holds` lets it hold everything. `removed` gets the names.
+root=${0%/usr/bin/pacman}
+is_simulated=
+[ "$1 $2 $3 $4" != "-R --print --print-format %n" ] || { is_simulated=1; shift 3; }
+[ "$2 $3" = "--noconfirm --" ] || exit 2
+shift 3
+[ ! -e "$root/pacman-needs" ] || while read -r name by; do
+    case " $* " in *" $by "*) continue ;; *" $name "*) ;; *) continue ;; esac
+    echo ":: removing $name breaks dependency '$name' required by $by"
+    is_broken=1
+done < "$root/pacman-needs"
+[ -z "$is_broken" ] || exit 1
+if [ -e "$root/pacman-holds" ]; then
+    echo ":: HoldPkg was found in target list. Do you want to continue? [y/N] "
+    exit 1
+fi
+[ -z "$is_simulated" ] || { printf '%s\n' "$@"; exit; }
+echo "$@" >> "$root/removed"
+for name; do mv "$root/var/lib/pacman/local/$name-1.0-1" "$root/gone-$name"; done

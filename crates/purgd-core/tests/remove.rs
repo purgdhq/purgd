@@ -592,3 +592,102 @@ fn without_a_window_the_question_is_in_the_terminal() {
         }
     }
 }
+
+fn from_pacman() -> Fixture {
+    let fixture = Fixture::new().with_apps();
+    fixture
+        .with_pacman_package("base", &["etc/base"])
+        .with_pacman_package("mousepad", &["usr/bin/mousepad"])
+        .with_entry("mousepad", "Name=Mousepad\nExec=mousepad %U")
+        .with_pacman_package("mousepad-more", &["usr/lib/more"])
+        .text("me/.config/mousepad/a", "mine")
+}
+
+#[test]
+fn pacman_removes_an_app_with_all_that_needs_it_and_nothing_else() {
+    let fixture = from_pacman().text(
+        "pacman-needs",
+        "mousepad mousepad-more\nmousepad-more top\n",
+    );
+    let fixture = fixture.with_pacman_package("top", &["usr/bin/top"]);
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["mousepad"]).unwrap();
+    let expected = owned(&[
+        (Group::App, "usr/share/applications/mousepad.desktop"),
+        (Group::Review, "me/.config/mousepad"),
+    ]);
+    assert_eq!(rows(&found, &fixture), expected);
+    let about = found.apps[0].app.about();
+    assert_eq!(
+        about,
+        "mousepad from pacman, these go too: mousepad-more, top"
+    );
+
+    let plan = plan_all(&found);
+    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    assert_eq!((action.result, action.bytes), (Status::Done, 3 * 310_000));
+    let removed = fs::read_to_string(fixture.root().join("removed")).unwrap();
+    assert_eq!(removed, "mousepad mousepad-more top\n");
+    assert_eq!(common::moved(&engine, &plan).len(), 1);
+    assert!(engine.apps(&["base".to_owned()]).is_err());
+}
+
+#[test]
+fn pacman_keeps_what_the_system_needs() {
+    let release = "proc/sys/kernel/osrelease";
+    for (path, text, reason) in [
+        ("pacman-holds", "", "pacman holds a package that would go."),
+        (
+            "pacman-needs",
+            "mousepad base\n",
+            "base would go too, and it is part of your system.",
+        ),
+        (
+            "pacman-needs",
+            "mousepad --nodeps\n",
+            "pacman can't say what goes with",
+        ),
+        ("pacman-needs", "mousepad mousepad\n", ""),
+        (
+            "var/lib/pacman/local/mousepad-1.0-1/files",
+            "%FILES%\nusr/share/xsessions/a.desktop\nusr/share/applications/mousepad.desktop\n",
+            "it is your desktop.",
+        ),
+        (
+            "var/lib/pacman/local/mousepad-1.0-1/files",
+            "%FILES%\nusr/lib/modules/7.1/vmlinuz\nusr/share/applications/mousepad.desktop\n",
+            "it is the Linux that runs now.",
+        ),
+    ] {
+        let fixture = from_pacman().text(path, text).text(release, "7.1\n");
+        let engine = engine(&fixture);
+        let found = leaving(&engine, &["mousepad"]);
+        match reason {
+            "" => assert!(found.is_ok()),
+            _ => {
+                let error = found.err().unwrap().error;
+                assert!(error.contains(reason), "{error}");
+            }
+        }
+        assert!(!fixture.root().join("removed").exists());
+    }
+}
+
+#[test]
+fn pacman_stops_if_more_would_go_than_was_shown() {
+    let fixture = from_pacman();
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["mousepad"]).unwrap();
+    let plan = plan_all(&found);
+    fs::write(
+        fixture.root().join("pacman-needs"),
+        "mousepad mousepad-more\n",
+    )
+    .unwrap();
+    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    let Status::Failed(why) = action.result else {
+        panic!("{action:?}");
+    };
+    assert!(why.error.contains("has changed since it was shown"));
+    assert!(!fixture.root().join("removed").exists());
+}

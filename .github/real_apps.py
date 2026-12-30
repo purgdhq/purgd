@@ -1,5 +1,5 @@
-"""purgd remove with the real apt, Flatpak, Snap and pkexec. It adds a user and removes apps, so
-it only runs on a computer that GitHub throws away afterwards."""
+"""purgd remove with the real package tools and pkexec. It removes apps, so it only runs on a
+computer or in a container that GitHub throws away afterwards."""
 
 import fcntl
 import os
@@ -18,8 +18,10 @@ from pathlib import Path
 if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.getuid() != 0:
     sys.exit("This removes apps. It only runs as root on a runner of GitHub.")
 
-USER, PASSWORD = "tester", "right-password"
-HOME = Path("/home", USER)
+IS_UBUNTU = shutil.which("apt-get")
+# In a container there is only root, who needs no password.
+USER, HOME = ("tester", Path("/home/tester")) if IS_UBUNTU else ("root", Path("/root"))
+PASSWORD = "right-password"
 ENV = {"HOME": str(HOME), "USER": USER, "PATH": "/usr/bin:/bin", "TERM": "xterm", "LANG": "C.UTF-8"}
 PASSWORD_ASKED = r"Password: $"
 
@@ -116,7 +118,43 @@ def add_snap():
     return mine
 
 
+def test_packages(install, list_all, settings_of_tool, hold):
+    """An app that nothing needs, and one that a plugin needs. `hold` lets the tool keep the first."""
+    run(*install, "galculator", "zathura", "zathura-cb")
+
+    def installed():
+        return set(subprocess.run(list_all, capture_output=True, text=True).stdout.split())
+
+    settings = HOME / ".config/zathura"
+    settings.mkdir(parents=True)
+    before = installed()
+    usual = settings_of_tool.read_text() if settings_of_tool.exists() else ""
+    settings_of_tool.write_text(hold(usual))
+    code, text, _ = purgd("remove galculator --yes")
+    check("what the tool holds stays", code != 0 and "can't be removed" in text)
+    settings_of_tool.write_text(usual)
+    code, text, _ = purgd("remove zathura --yes")
+    check("--yes takes nothing else along", code != 0 and "zathura-cb" in text)
+    check("nothing went", installed() == before)
+    code, _, _ = purgd("remove galculator --yes")
+    check("only the app went", code == 0 and installed() == before - {"galculator"})
+    remove = ("c removes 1 item", "c"), (r"Remove Zathura[\s\S]*Cancel", "\x1b[D\r")
+    code, _, left = purgd("remove zathura", *remove)
+    gone = {"galculator", "zathura", "zathura-cb"}
+    check("exactly what was shown went", code == 0 and not left and installed() == before - gone)
+    check("its settings stayed", settings.is_dir())
+
+
 shutil.copy(sys.argv[1], "/usr/local/bin/purgd")
+if shutil.which("pacman"):
+    test_packages(
+        ["pacman", "-S", "--noconfirm"],
+        ["pacman", "-Qq"],
+        Path("/etc/pacman.conf"),
+        lambda text: text.replace("[options]", "[options]\nHoldPkg = galculator"),
+    )
+    sys.exit()
+
 run("useradd", "--create-home", "--groups", "sudo", USER)
 subprocess.run(["chpasswd"], input=f"{USER}:{PASSWORD}", text=True, check=True)
 settings = HOME / ".config/vifm"

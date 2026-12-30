@@ -137,7 +137,7 @@ pub(crate) fn read(root: &Path, file: &Path, stop: &AtomicBool) -> Read {
     let dpkg_deb = root.join("usr/bin/dpkg-deb");
     let archive = match run::output(&dpkg_deb, &words, Duration::from_secs(3), stop) {
         run::Output::Whole(archive) => archive,
-        run::Output::Unclear => return Read::Unclear,
+        run::Output::Failed(_) | run::Output::Unclear => return Read::Unclear,
         run::Output::TooSlow => return Read::TooSlow,
     };
     let text = control(&archive).and_then(|text| String::from_utf8(text.to_vec()).ok());

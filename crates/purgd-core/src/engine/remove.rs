@@ -55,7 +55,7 @@ impl Engine {
                         "There is no app called {} that purgd can remove.",
                         quote(name)
                     ),
-                    "Use its name in your menu. purgd removes apps from apt, Flatpak and Snap.",
+                    "Use its name in your menu. purgd removes apps from apt, Flatpak, pacman and Snap.",
                 )),
             }
         });

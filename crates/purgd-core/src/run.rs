@@ -39,7 +39,9 @@ const MOST_BYTES: u64 = 10_000_000;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Output {
     Whole(Vec<u8>),
-    /// It failed, or its output is too long.
+    /// What it printed before it failed.
+    Failed(Vec<u8>),
+    /// It didn't start, or its output is too long.
     Unclear,
     /// It was stopped, so it isn't worth trying the next file.
     TooSlow,
@@ -117,10 +119,14 @@ fn output_with(
     while bytes.is_some() && Instant::now() < end {
         match program.try_wait() {
             Ok(None) => thread::sleep(Duration::from_millis(1)),
-            Ok(Some(status)) if status.success() => {
-                return bytes.map_or(Output::Unclear, Output::Whole);
+            Ok(Some(status)) => {
+                let kind = match status.success() {
+                    true => Output::Whole,
+                    false => Output::Failed,
+                };
+                return bytes.map_or(Output::Unclear, kind);
             }
-            _ => return Output::Unclear,
+            Err(_) => return Output::Unclear,
         }
     }
     end_all(&mut program);

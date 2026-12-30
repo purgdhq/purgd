@@ -50,7 +50,7 @@ jobs:
           - image: fedora:latest
             setup: dnf install -y gcc git util-linux shadow-utils
           - image: archlinux:latest
-            setup: pacman -Syu --noconfirm gcc git
+            setup: pacman -Syu --noconfirm gcc git python
           - image: debian:stable
             setup: apt-get update && apt-get install -y gcc git curl ca-certificates
     runs-on: ubuntu-latest
@@ -61,6 +61,8 @@ jobs:
       # As a normal user: root can read the folders some tests make unreadable.
       - run: useradd -m tester && chown -R tester .
       - run: su tester -c 'curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal && ~/.cargo/bin/cargo test --workspace'
+      - if: matrix.image == 'archlinux:latest'
+        run: python3 .github/real_apps.py target/debug/purgd
 
   # Removes apps with the real apt, Flatpak and pkexec.
   real-apps:

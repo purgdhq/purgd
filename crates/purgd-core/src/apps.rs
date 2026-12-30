@@ -3,6 +3,8 @@
 
 mod apt;
 mod flatpak;
+mod package;
+mod pacman;
 mod snap;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +37,7 @@ pub enum Tool {
     Flatpak,
     /// Only for this user.
     FlatpakUser,
+    Pacman,
     Snap,
 }
 
@@ -133,6 +136,7 @@ impl Tool {
         match self {
             Self::Apt => "apt",
             Self::Flatpak | Self::FlatpakUser => "Flatpak",
+            Self::Pacman => "pacman",
             Self::Snap => "Snap",
         }
     }
@@ -143,6 +147,7 @@ impl Tool {
             Self::Apt => format!("sudo apt remove {package}"),
             Self::Flatpak => format!("flatpak uninstall --system {package}"),
             Self::FlatpakUser => format!("flatpak uninstall --user {package}"),
+            Self::Pacman => format!("sudo pacman -R {package}"),
             Self::Snap => format!("sudo snap remove {package}"),
         }
     }
@@ -168,6 +173,7 @@ impl App {
             Tool::Apt => "apt",
             Tool::Flatpak => "flatpak",
             Tool::FlatpakUser => "flatpak-user",
+            Tool::Pacman => "pacman",
             Tool::Snap => "snap",
         };
         format!("{tool}:{}", self.package)
@@ -182,6 +188,7 @@ impl App {
     fn is_there(&self, computer: Computer) -> bool {
         match self.tool {
             Tool::Apt => apt::is_there(&self.package, &Status::read(computer.root)),
+            Tool::Pacman => pacman::is_there(&self.package, computer.root),
             Tool::Snap => snap::is_there(&self.package, computer.root),
             _ => flatpak::is_there(self, computer),
         }
@@ -259,7 +266,8 @@ impl Leaving {
         }
         // Also only those that another one took along may be missing.
         let shown = self.parts.iter().filter(|part| match tool {
-            Tool::Apt => apt::is_there(apt::name_of(part), &installed.dpkg),
+            Tool::Apt => apt::is_there(package::name_of(part), &installed.dpkg),
+            Tool::Pacman => pacman::is_there(part, computer.root),
             _ => true,
         });
         if shown.collect::<BTreeSet<_>>() != now.parts.iter().collect() {
@@ -273,6 +281,7 @@ impl Leaving {
         let before = copies();
         let ended = match tool {
             Tool::Apt => apt::remove(&now.parts, computer.root, on_start),
+            Tool::Pacman => pacman::remove(&now.parts, computer.root, on_start),
             Tool::Snap => snap::remove(package, computer.root, on_start),
             _ => flatpak::remove(&now.parts, *tool, computer.root, on_start),
         };
@@ -323,6 +332,7 @@ impl Installed {
         };
         apt::add_all(&mut installed, computer.root);
         flatpak::add_all(&mut installed, computer);
+        pacman::add_all(&mut installed, computer.root);
         snap::add_all(&mut installed, computer.root);
         installed.add_others(computer);
         installed.apps.sort_by_cached_key(App::id);
@@ -386,8 +396,10 @@ impl Installed {
         counted: &mut BTreeSet<String>,
         stop: &AtomicBool,
     ) -> Result<Leaving> {
+        let place = (self, computer.root, open);
         match app.tool {
-            Tool::Apt => apt::leaving(app, self, computer.root, open, counted, stop),
+            Tool::Apt => apt::leaving(app, place, counted, stop),
+            Tool::Pacman => pacman::leaving(app, place, counted, stop),
             Tool::Snap => snap::leaving(app, self, computer, open),
             _ => flatpak::leaving(app, computer, open),
         }

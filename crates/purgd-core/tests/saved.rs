@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use common::{MB, days_ago, engine, home, write_rules};
 use purgd_core::clean::Step;
-use purgd_core::engine::{Engine, Found, Group, Picked, Report};
+use purgd_core::engine::{Engine, Found, Group, Report};
 use purgd_core::platform::{Home, parse_mounts};
 use purgd_core::store::Status;
 use purgd_fixtures::{Fixture, Running};
@@ -253,7 +253,7 @@ fn what_is_restored_is_in_the_list_again() {
     let (engine, home) = (engine(&fixture), home(&fixture));
     let clean = |found: &Found| {
         let choice = found.report().choose(&[], false);
-        let plan = found.plan(&choice.items.into_iter().collect(), &HashSet::new());
+        let plan = found.plan(&choice.items.into_iter().collect(), false);
         engine.clean(&plan, &mut |_| {}).unwrap();
     };
     clean(&engine.scan(&|_| {}).unwrap());
@@ -377,23 +377,19 @@ fn a_part_passes_the_same_checks_as_an_item() {
     let sum: u64 = parts.iter().map(|part| part.finding.freed).sum();
     let all = report.items[at].finding.freed;
     assert_eq!(sum, all - common::disk(&folder));
-    let picked = |part| Picked {
-        part,
-        was_seen: false,
-    };
-    let all: Vec<_> = parts.iter().map(picked).collect();
+    let all: Vec<_> = parts.iter().collect();
     let none = HashSet::new();
     // With the whole item they go already.
     assert_eq!(
         found
-            .plan_with_parts(&[at].into(), &none, &all, &|| {})
+            .plan_with_parts(&[at].into(), &all, true, &|| {})
             .items
             .len(),
         1
     );
 
     let _other = Running::holding(&folder.join("talk.mp4"));
-    let plan = found.plan_with_parts(&none, &none, &all, &|| {});
+    let plan = found.plan_with_parts(&none, &all, true, &|| {});
     // One is in use now, and one was replaced after the scan.
     fs::rename(folder.join("song.ogg"), fixture.root().join("old")).unwrap();
     fs::write(folder.join("song.ogg"), "new").unwrap();
@@ -443,36 +439,21 @@ fn an_item_with_something_that_stays_does_not_open() {
 
 /// Safety rule 3.
 #[test]
-fn a_tick_is_only_enough_for_build_output_and_copies() {
+fn what_needs_a_look_only_goes_with_a_tick() {
     let fixture = many_kinds();
     let (engine, home) = (engine(&fixture), home(&fixture));
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
+    let paths = ["dev/app/target", "dev/api/.venv", "Downloads/film"];
     let at = |path: &str| report.find(&format!("~/{path}"), &home).unwrap();
-    let [target, other, copy] = ["dev/app/target", "dev/api/.venv", "Downloads/film"].map(at);
-    let review = HashSet::from([target, other, copy]);
+    let review = HashSet::from(paths.map(at));
     for is_asked in [true, false] {
         let choice = report.choose(&[], is_asked);
         assert!(choice.ticked.is_disjoint(&review));
     }
-    let confirmed = report.confirmed_by_tick(&review, &HashSet::new());
-    assert_eq!(confirmed, [target, copy].into());
-    // One that is open on the screen, but only if it is ticked too.
-    let opened = HashSet::from([other]);
-    assert_eq!(
-        report.confirmed_by_tick(&review, &opened),
-        [target, other, copy].into()
-    );
-    let ticked = HashSet::from([target]);
-    assert_eq!(report.confirmed_by_tick(&ticked, &opened), ticked);
-    let plan = found.plan(&review, &confirmed);
+    let plan = found.plan(&review, true);
     let ready: HashSet<_> = plan.ready().map(|item| item.path.clone()).collect();
-    assert_eq!(
-        ready,
-        ["dev/app/target", "Downloads/film"]
-            .map(|path| home.join(path))
-            .into()
-    );
+    assert_eq!(ready, paths.map(|path| home.join(path)).into());
     // As with --yes, where nobody ticks.
-    assert_eq!(found.plan(&review, &HashSet::new()).ready().count(), 0);
+    assert_eq!(found.plan(&review, false).ready().count(), 0);
 }

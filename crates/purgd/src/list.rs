@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use purgd_core::clean::Plan;
-use purgd_core::engine::{Details, Engine, Failure, Found, Group, Order, Picked, Reason, Report};
+use purgd_core::engine::{Details, Engine, Failure, Found, Order, Reason, Report};
 
 use self::moving::Going;
 pub use self::moving::{as_json, reason};
@@ -44,6 +44,8 @@ pub struct List<'v> {
     view: View,
     /// What was ticked and can't go, until the next key.
     refused: Vec<(PathBuf, Reason)>,
+    /// Space was pressed where nothing can be ticked, until the next key.
+    has_no_tick: bool,
     /// What the user named and can't go.
     left: Vec<(PathBuf, Reason)>,
     /// If so, the second line of the head says that it can be scanned again.
@@ -96,6 +98,7 @@ impl<'v> List<'v> {
             at: 0,
             view: View::List,
             refused: Vec::new(),
+            has_no_tick: false,
             left: Vec::new(),
             is_plan: false,
         };
@@ -209,12 +212,12 @@ impl<'v> List<'v> {
             (View::List, _) => {
                 // It was about what was ticked before.
                 self.refused.clear();
+                self.has_no_tick = false;
                 return self.press_in_list(key);
             }
             (View::Card(Ok(_)), Key::Char(' ')) => {
                 let i = self.here();
-                if self.tree.goes_with(i).is_some() || self.tree.may_tick(i) {
-                    self.tree.turn(i);
+                if self.tree.space(i) {
                     self.view = View::List;
                 }
             }
@@ -248,14 +251,7 @@ impl<'v> List<'v> {
                 self.turn_open(open, false);
             }
             Key::Enter => return Some(Press::Explain),
-            Key::Char(' ') if self.tree.goes_with(i).is_some() || self.tree.may_tick(i) => {
-                self.tree.turn(i);
-            }
-            // Such as Downloads: only what is inside can be ticked.
-            Key::Char(' ') if !self.tree.can_tick(i) && self.tree.node(i).opens => {
-                return self.open_or_wait(i);
-            }
-            Key::Char(' ') => return Some(Press::Explain),
+            Key::Char(' ') => self.has_no_tick = !self.tree.space(i),
             Key::Char('s') => return Some(Press::Sort),
             _ => {}
         }
@@ -300,14 +296,9 @@ impl<'v> List<'v> {
             What::Copies(_) => Ok(Details::default()),
             What::Item(item) => {
                 let item = &self.tree.report.items[*item];
-                let details = comparing(engine, screen, item, |progress| {
+                comparing(engine, screen, item, |progress| {
                     found.explain(item, progress)
-                });
-                if details.is_ok() && item.group == Group::Review {
-                    // Only for the next time. Without it they look once more.
-                    let _ = found.review(item);
-                }
-                details
+                })
             }
         };
         if details.is_ok() {
@@ -323,7 +314,7 @@ impl<'v> List<'v> {
         engine: &Engine,
         screen: &mut Screen,
     ) -> Result<(), Failure> {
-        let going = self.checked(has_list, engine, screen)?;
+        let going = self.checked(has_list, true, engine, screen)?;
         self.view = match going.is_empty() {
             true => View::List,
             false => View::Question(going),
@@ -335,6 +326,7 @@ impl<'v> List<'v> {
     fn checked(
         &mut self,
         has_list: bool,
+        is_asked: bool,
         engine: &Engine,
         screen: &mut Screen,
     ) -> Result<Going, Failure> {
@@ -358,7 +350,7 @@ impl<'v> List<'v> {
             files.fetch_add(1, Ordering::Relaxed);
         };
         let plan = screen.during(&engine.stop, &picture, || {
-            Ok::<_, Failure>(list.plan(&on_file))
+            Ok::<_, Failure>(list.plan(is_asked, &on_file))
         })?;
         let (going, refused) = self.going(plan, screen);
         self.refused = refused;
@@ -367,28 +359,21 @@ impl<'v> List<'v> {
 
     /// Without a question. Returns whether everything moved.
     pub fn clean_now(&mut self, engine: &Engine, screen: &mut Screen) -> Outcome {
-        let going = self.checked(false, engine, screen)?;
+        let going = self.checked(false, false, engine, screen)?;
         end_if_stopped(engine)?;
         self.clean(&going, engine, screen)
     }
 
-    fn plan(&self, on_file: &dyn Fn()) -> Plan {
+    fn plan(&self, is_asked: bool, on_file: &dyn Fn()) -> Plan {
         let (mut whole, mut parts) = (HashSet::new(), Vec::new());
         for i in self.tree.ticked() {
-            let node = self.tree.node(i);
-            match &node.what {
-                What::Item(item) => {
-                    whole.insert(*item);
-                }
-                What::Part(part) => parts.push(Picked {
-                    part,
-                    was_seen: node.was_seen,
-                }),
+            match &self.tree.node(i).what {
+                What::Item(item) => drop(whole.insert(*item)),
+                What::Part(part) => parts.push(&**part),
                 What::Copies(_) => {}
             }
         }
-        let confirmed = self.tree.confirmed(whole.iter().copied());
         let found = self.tree.found;
-        found.plan_with_parts(&whole, &confirmed, &parts, on_file)
+        found.plan_with_parts(&whole, &parts, is_asked, on_file)
     }
 }

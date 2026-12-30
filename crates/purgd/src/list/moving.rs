@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use purgd_core::clean::{Plan, PlanItem, Step};
-use purgd_core::engine::{Failure, Leaving, Reason};
+use purgd_core::engine::{Failure, Group, Leaving, Reason};
 use purgd_core::store::Action;
 use serde_json::json;
 
@@ -52,9 +52,10 @@ impl List<'_> {
         let mut rows: Vec<_> = sizes.into_iter().collect();
         rows.sort_by(|(one, a), (other, b)| {
             let path = |i: &usize| &self.tree.finding(*i).path;
-            let is_app = |i: &usize| !self.tree.is_app(*i);
-            (is_app(one), b, path(one)).cmp(&(is_app(other), a, path(other)))
+            let rank = |i: &usize| (!self.is_unknown(*i), !self.tree.is_app(*i));
+            (rank(one), b, path(one)).cmp(&(rank(other), a, path(other)))
         });
+        let unknown = rows.iter().filter(|(i, _)| self.is_unknown(*i)).count();
         let places: HashMap<_, _> = rows
             .iter()
             .enumerate()
@@ -62,12 +63,16 @@ impl List<'_> {
             .collect();
         let order = nodes.iter().map(|i| places[&row_of(i)]).collect();
         let going = Going {
-            moves: Moves::new(self.names(rows, screen), order),
+            moves: Moves::new(self.names(rows, screen), order, unknown),
             plan,
             nodes,
             button: 0,
         };
         (going, refused)
+    }
+
+    fn is_unknown(&self, i: usize) -> bool {
+        self.tree.group(i) == Group::Unknown
     }
 
     /// Two with the same name would not say which, so these are called by their paths.
@@ -84,7 +89,7 @@ impl List<'_> {
         let widest = names.iter().map(|name| width_of(name)).max().unwrap_or(0);
         let rows = rows.into_iter().zip(&names).map(|((i, bytes), name)| {
             let name = match number[&**name] {
-                1 => name.clone(),
+                1 if !self.is_unknown(i) => name.clone(),
                 _ => screen.tidy(&self.tree.finding(i).path),
             };
             let note = match self.app_of(i) {

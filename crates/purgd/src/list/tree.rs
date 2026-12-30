@@ -267,33 +267,9 @@ impl<'v> Tree<'v> {
         }
     }
 
-    /// Whether it can be ticked at all.
+    /// Whether it has a tick of its own.
     pub(super) fn can_tick(&self, i: usize) -> bool {
         self.cannot_move(i).is_none() && self.finding(i).clean == Some(Clean::Trash)
-    }
-
-    /// Safety rule 3: whether a tick is enough now, or the user has to see its card before.
-    pub(super) fn may_tick(&self, i: usize) -> bool {
-        let is_enough = match &self.nodes[i].what {
-            What::Item(item) => {
-                let group = self.report.items[*item].group;
-                matches!(group, Group::Safe | Group::App) || self.confirmed([*item]).contains(item)
-            }
-            What::Part(part) => !part.needs_look || self.nodes[i].was_seen,
-            What::Copies(_) => false,
-        };
-        self.can_tick(i) && is_enough
-    }
-
-    /// Those of the `ticked` items that a tick is enough for.
-    pub(super) fn confirmed(&self, ticked: impl IntoIterator<Item = usize>) -> HashSet<usize> {
-        let seen = self.nodes.iter().filter(|node| node.was_seen);
-        let seen = seen.filter_map(|node| match node.what {
-            What::Item(item) => Some(item),
-            What::Part(_) | What::Copies(_) => None,
-        });
-        let ticked = ticked.into_iter().collect();
-        self.report.confirmed_by_tick(&ticked, &seen.collect())
     }
 
     /// Everything with a tick of its own.
@@ -338,8 +314,33 @@ impl<'v> Tree<'v> {
         }
     }
 
-    /// Ticks or unticks it. Only for what [`may_tick`](Self::may_tick), or what goes already.
-    pub(super) fn turn(&mut self, i: usize) {
+    /// What Space is about here: this, or all that it stands for and that can go now.
+    pub(super) fn to_tick(&self, i: usize) -> Vec<usize> {
+        if self.can_tick(i) {
+            return vec![i];
+        }
+        let is_free = |part: &&usize| {
+            let in_use = &self.finding(**part).in_use;
+            self.can_tick(**part) && in_use.is_empty()
+        };
+        self.members(i).iter().filter(is_free).copied().collect()
+    }
+
+    /// Ticks or unticks it, with all under it. Returns whether that can be done.
+    pub(super) fn space(&mut self, i: usize) -> bool {
+        let all = self.to_tick(i);
+        if self.goes_with(i).is_some() || all == [i] {
+            self.turn(i);
+            return true;
+        }
+        let is_on = !all.iter().all(|i| self.nodes[*i].is_on);
+        self.untick_inside(i);
+        all.iter().for_each(|i| self.nodes[*i].is_on = is_on);
+        !all.is_empty()
+    }
+
+    /// Only for what has a tick of its own, or goes already.
+    fn turn(&mut self, i: usize) {
         if let Some(outer) = self.goes_with(i) {
             self.nodes[outer].is_on = false;
             // Everything else needs a tick of its own, so the others inside get none.

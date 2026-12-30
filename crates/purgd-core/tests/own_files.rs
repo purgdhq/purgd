@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use common::{MB, engine, home, moved, write_rules};
 use purgd_core::clean::{Plan, Step};
-use purgd_core::engine::{Engine, Found, Group, Part, Picked};
+use purgd_core::engine::{Engine, Found, Group, Part};
 use purgd_fixtures::Fixture;
 
 fn full() -> Fixture {
@@ -37,11 +37,10 @@ fn names(parts: &[Part]) -> Vec<(&str, Option<&str>)> {
     parts.map(|part| (&*part.name, part.cannot_move)).collect()
 }
 
-/// As if every one of them was seen and ticked, also those that can't be.
+/// As if every one of them was ticked, also those that can't be.
 fn plan_all(found: &Found, parts: &[Part]) -> Plan {
-    let was_seen = true;
-    let parts: Vec<_> = parts.iter().map(|part| Picked { part, was_seen }).collect();
-    found.plan_with_parts(&HashSet::new(), &HashSet::new(), &parts, &|| {})
+    let parts: Vec<_> = parts.iter().collect();
+    found.plan_with_parts(&HashSet::new(), &parts, true, &|| {})
 }
 
 /// Safety rule 3.
@@ -55,32 +54,11 @@ fn it_never_goes_whole_and_nothing_is_ticked_at_the_start() {
     let choice = report.choose(&[], true);
     assert!(choice.items.contains(&at) && !choice.ticked.contains(&at));
     assert!(!report.choose(&[], false).items.contains(&at));
-    // Even if it is named, ticked and confirmed.
+    // Even if it is named and ticked.
     assert!(!report.choose(&[at], true).ticked.contains(&at));
-    let plan = found.plan(&[at].into(), &[at].into());
+    let plan = found.plan(&[at].into(), true);
     assert_eq!(plan.ready().count(), 0, "{plan:#?}");
     assert!(moved(&engine, &plan).is_empty());
-}
-
-/// Safety rule 3. The name explains a file, but not what is in a folder.
-#[test]
-fn a_tick_is_enough_for_a_file_but_not_for_a_folder() {
-    let fixture = full();
-    let engine = engine(&fixture);
-    let found = engine.scan(&|_| {}).unwrap();
-    let (_, parts) = downloads(&found, &engine);
-    let picked = parts.iter().map(|part| Picked {
-        part,
-        was_seen: false,
-    });
-    let picked: Vec<_> = picked.collect();
-    let plan = found.plan_with_parts(&HashSet::new(), &HashSet::new(), &picked, &|| {});
-    let folder = home(&fixture).join("Downloads");
-    assert_eq!(
-        moved(&engine, &plan),
-        ["talk.pdf", "note"].map(|name| folder.join(name))
-    );
-    assert!(folder.join("photos/1.jpg").exists());
 }
 
 #[test]
@@ -195,12 +173,7 @@ fn of_two_equal_files_one_stays() {
     let (_, parts) = downloads(&found, &engine);
     let copies = report.in_group(Group::Review);
     assert_eq!((copies.len(), parts.len()), (1, 1));
-    let confirmed = [copies[0]].into();
-    let picked = Picked {
-        part: &parts[0],
-        was_seen: false,
-    };
-    let plan = found.plan_with_parts(&[copies[0]].into(), &confirmed, &[picked], &|| {});
+    let plan = found.plan_with_parts(&[copies[0]].into(), &[&parts[0]], true, &|| {});
     let ready: Vec<_> = plan.ready().map(|item| &*item.path).collect();
     assert_eq!(ready, [&*parts[0].finding.path], "{plan:#?}");
     let is_refused = |step: &Step| matches!(step, Step::Refused(_));

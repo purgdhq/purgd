@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use common::{DAY, engine, home, now, write_rules};
 use purgd_core::clean::{Plan, Step};
-use purgd_core::engine::{Engine, Found, Group, Picked, Reason};
+use purgd_core::engine::{Engine, Found, Group, Reason};
 use purgd_core::platform::Home;
 use purgd_core::store::Status;
 use purgd_fixtures::{Fixture, Running};
@@ -312,7 +312,7 @@ fn it_is_only_called_the_same_after_every_byte() {
     assert!(error.error.starts_with("It isn't the same as "), "{error}");
     let items = HashSet::from([at]);
     let actions = engine
-        .clean(&found.plan(&items, &items), &mut |_| {})
+        .clean(&found.plan(&items, true), &mut |_| {})
         .unwrap();
     assert!(matches!(&actions[0].result, Status::Failed(why) if *why == error));
     assert!(copy.exists() && other.exists());
@@ -396,9 +396,9 @@ fn the_other_one_is_checked_again_right_before_the_move() {
             .position(|item| item.finding.path == copy)
             .unwrap();
         let items = HashSet::from([at]);
-        let plan = found.plan(&items, &HashSet::new());
+        let plan = found.plan(&items, false);
         assert_eq!(plan.items[0].step, Step::Refused(Reason::NeedsLook));
-        let plan = found.plan(&items, &items);
+        let plan = found.plan(&items, true);
         assert_eq!(plan.items[0].step, Step::Ready);
         change(&other);
         let actions = engine.clean(&plan, &mut |_| {}).unwrap();
@@ -436,7 +436,7 @@ fn an_open_one_a_new_rule_or_a_stop_leaves_both() {
         .position(|item| item.finding.path == copy)
         .unwrap();
     let items = HashSet::from([at]);
-    let plan = found.plan(&items, &items);
+    let plan = found.plan(&items, true);
     let clean = || engine.clean(&plan, &mut |_| {}).unwrap();
 
     let program = Running::holding(&other);
@@ -614,24 +614,10 @@ fn plan(found: &Found, home: &Path, ticked: &[&str]) -> (Plan, Vec<PathBuf>) {
     for path in ticked.iter().map(|path| home.join(path)) {
         match at(&path) {
             Some(item) => drop(items.insert(item)),
-            None => picked.push(Picked {
-                part: parts.iter().find(|part| part.finding.path == path).unwrap(),
-                was_seen: true,
-            }),
+            None => picked.push(parts.iter().find(|part| part.finding.path == path).unwrap()),
         }
     }
-    // As in a list, where no card was opened.
-    let is_copy = |item: &usize| report.items[*item].finding.may_be_duplicate_of.is_some();
-    let mut confirmed = report.confirmed_by_tick(&items, &HashSet::new());
-    assert!(
-        items
-            .iter()
-            .filter(|item| is_copy(item))
-            .all(|item| confirmed.contains(item))
-    );
-    // Folders need their own card.
-    confirmed.extend(&items);
-    let plan = found.plan_with_parts(&items, &confirmed, &picked, &|| {});
+    let plan = found.plan_with_parts(&items, &picked, true, &|| {});
     let mut ready: Vec<_> = plan.ready().map(|item| item.path.clone()).collect();
     ready.sort();
     (plan, ready)
@@ -708,7 +694,7 @@ fn two_downloads_never_go_together() {
             .unwrap()
     };
     let both = HashSet::from([at(&first), at(&copy)]);
-    let plan = found.plan(&both, &both);
+    let plan = found.plan(&both, true);
     let step = |path: &Path| {
         &plan
             .items
@@ -725,7 +711,7 @@ fn two_downloads_never_go_together() {
     assert!(!first.exists() && copy.exists());
 
     // Two plans from one scan.
-    let plan = found.plan(&HashSet::from([at(&copy)]), &both);
+    let plan = found.plan(&HashSet::from([at(&copy)]), true);
     let actions = engine.clean(&plan, &mut |_| {}).unwrap_or_default();
     assert!(actions.iter().all(|action| action.result != Status::Done));
     assert!(copy.exists());

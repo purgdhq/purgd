@@ -18,7 +18,7 @@ use crate::clean::CANNOT_READ;
 use crate::downloads::InUse;
 use crate::hidden::Hidden;
 use crate::platform::id_of;
-use crate::store::{SavedScan, Store};
+use crate::store::SavedScan;
 use crate::unknown::{self, HAS_TO_STAY, Lock, ONLY_INSIDE, UNREAD};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -43,13 +43,8 @@ pub struct Item<'f> {
     /// What the user types: its name, with the path if that alone could mean another one.
     pub id: String,
     pub group: Group,
-    /// The user looked at it, and it is still the same.
-    pub reviewed: bool,
     /// Why every clean would refuse it, whatever the user does, in a few words.
     pub cannot_move: Option<&'static str>,
-    /// Its name says enough, so it needs no look before a tick.
-    #[serde(skip)]
-    pub(super) is_explained_by_name: bool,
     /// Only for what purgd doesn't know: nothing in it can go either.
     #[serde(skip)]
     pub is_locked: bool,
@@ -153,7 +148,7 @@ impl Item<'_> {
 }
 
 impl Found<'_> {
-    fn item<'f>(&self, finding: &'f Finding, store: Option<&Store>) -> Item<'f> {
+    fn item<'f>(&self, finding: &'f Finding) -> Item<'f> {
         let (entry, path) = (&finding.entry, &finding.path);
         let same_name = |other: &&Entry| other.name == entry.name;
         // Alone, the name of these could mean another place next time.
@@ -179,7 +174,6 @@ impl Found<'_> {
             Verdict::Safe | Verdict::SafeIf => Group::Safe,
         };
         let can_be_locked = matches!(group, Group::Immovable | Group::Unknown);
-        let is_reviewed = |store: &Store| store.is_reviewed(finding).unwrap_or(false);
         let can_open = matches!(finding.about, Some(About::Folder(_)));
         Item {
             id: match slug(&entry.name) {
@@ -190,11 +184,6 @@ impl Found<'_> {
             },
             group,
             cannot_move: cannot_move.filter(|_| can_be_locked),
-            // Of these, a tick only counts once they were seen in this list.
-            reviewed: !is_unknown && store.is_some_and(is_reviewed),
-            is_explained_by_name: is_unknown
-                && matches!(finding.about, Some(About::File(_)))
-                && self.engine.catalog.is_explained_by_name(path),
             is_small: !is_large(finding.freed, self.bytes),
             is_locked: lock.is_some_and(|lock| lock.is_for_all || !can_open),
             finding,
@@ -246,9 +235,8 @@ impl Found<'_> {
     }
 
     pub fn report(&self) -> Report<'_> {
-        let store = self.engine.store().ok();
         let findings = self.assessment.findings.iter();
-        let items = findings.map(|finding| self.item(finding, store.as_ref()));
+        let items = findings.map(|finding| self.item(finding));
         let items: Vec<_> = items.collect();
         let sum = |group| {
             let places = items.iter().enumerate();

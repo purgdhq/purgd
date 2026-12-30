@@ -40,7 +40,7 @@ impl<'w> Work<'w> {
         let order = (0..items.len()).collect();
         Self {
             is_delete,
-            moves: Moves::new(rows(&items, screen), order),
+            moves: Moves::new(rows(&items, screen), order, 0),
             items,
             question: Question::new(all_bytes.is_some()),
             all_bytes,

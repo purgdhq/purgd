@@ -1,6 +1,5 @@
 mod common;
 
-use std::collections::HashSet;
 use std::fs;
 use std::time::SystemTime;
 
@@ -106,11 +105,8 @@ fn a_clean_contains_what_is_safe_or_what_was_named() {
     let report = found.report();
     let at = |text: &str| report.find(text, &engine.home.path).unwrap();
     let [npm, pip, app, other] = ["npm", "pip", "~/dev/app/target", "~/dev/other/target"].map(at);
-    found.review(&report.items[app]).unwrap();
-
-    let report = found.report();
     assert_eq!(report.in_group(Group::Review), [app, other]);
-    // What needs a look is always offered, looked at or not, but never ticked.
+    // What needs a look is always offered, but never ticked.
     let choice = report.choose(&[], true);
     assert_eq!(
         (choice.is_all, &*choice.items),
@@ -217,7 +213,7 @@ fn only_what_purgd_moved_is_ours() {
     }
     let found = engine.scan(&|_| {}).unwrap();
     let choice = found.report().choose(&[], false);
-    let plan = found.plan(&choice.items.into_iter().collect(), &HashSet::new());
+    let plan = found.plan(&choice.items.into_iter().collect(), false);
     engine.clean(&plan, &mut |_| {}).unwrap();
 
     let all = engine.trash().unwrap();
@@ -297,10 +293,7 @@ fn items_are_in_the_order_of_their_paths() {
     };
     let alone = found.bytes(&ready(&[npm])) + found.bytes(&ready(&[inner]));
     assert_eq!(found.bytes(&ready(&[npm, inner])), alone + file);
-    let plan = found.plan(
-        &[at("~/dev/17/target")].into(),
-        &[at("~/dev/17/target")].into(),
-    );
+    let plan = found.plan(&[at("~/dev/17/target")].into(), true);
     assert_eq!(plan.items.len(), 1);
     assert_eq!(
         (&plan.items[0].path, &plan.items[0].step),

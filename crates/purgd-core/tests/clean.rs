@@ -80,20 +80,24 @@ impl Setup {
         }
     }
 
-    /// Confirms those that come after a `!`.
+    /// With a `!`, the user was asked.
     fn plan(&self, paths: &str) -> Plan {
         let homes = std::slice::from_ref(&self.home);
         let scan = walk(&[self.fixture.root()], homes, &[]);
         let assessment = judge(&scan, &self.catalog);
-        let (mut selection, mut confirmed) = (HashSet::new(), HashSet::new());
+        let mut selection = HashSet::new();
         for path in paths.split(' ') {
             let full = self.path(path.trim_start_matches('!'));
             let i = assessment.findings.iter().position(|f| f.path == full);
             selection.insert(i.unwrap_or_else(|| panic!("no finding: {path}")));
-            confirmed.extend(i.filter(|_| path.starts_with('!')));
         }
         let open = OpenFiles::default();
-        plan(&assessment, self.checks(&open), &selection, &confirmed)
+        plan(
+            &assessment,
+            self.checks(&open),
+            &selection,
+            paths.contains('!'),
+        )
     }
 
     fn apply(&self, plan: &Plan) -> Vec<Result<Action, Failure>> {
@@ -181,7 +185,7 @@ fn what_a_tool_cleans_is_left_to_the_user() {
     let open = OpenFiles::default();
     let found = assess(&Rows::default(), &scan, &setup.catalog, &open);
     let all = HashSet::from([0]);
-    let plan = plan(&found, setup.checks(&open), &all, &all);
+    let plan = plan(&found, setup.checks(&open), &all, true);
     assert_eq!(plan.items[0].step, Step::Run("sudo apt-get clean".into()));
     assert!(setup.apply(&plan).is_empty());
 }
@@ -204,7 +208,7 @@ fn an_inner_finding_is_not_taken_along() {
         _ => false,
     };
     assert!(names_inner(&steps("me/.npm/_npx")[0]));
-    // Selected, but not confirmed.
+    // Nobody was asked about the inner one.
     assert!(names_inner(&steps("me/.npm/_npx me/.npm/_npx/mine")[1]));
 
     let both = setup.plan("me/.npm/_npx !me/.npm/_npx/mine");
@@ -340,7 +344,7 @@ fn equal_ones_move_in_the_order_of_their_paths() {
         );
 
         let all = (0..folders.len()).collect();
-        let plan = plan(&found, setup.checks(&open), &all, &HashSet::new());
+        let plan = plan(&found, setup.checks(&open), &all, false);
         let paths: Vec<_> = plan.items.into_iter().map(|item| item.path).collect();
         assert_eq!(
             paths,
@@ -458,7 +462,7 @@ fn a_plan_refuses_what_is_in_use_in_its_place() {
     let all = all
         .filter(|i| found.findings[*i].entry.name == "x")
         .collect();
-    let plan = plan(&found, setup.checks(&open), &all, &HashSet::new());
+    let plan = plan(&found, setup.checks(&open), &all, false);
     let is_used =
         |step: &Step| matches!(step, Step::Refused(Reason::InUse(by)) if by[..] == ["vlc"]);
     let steps = plan.items.iter().map(|item| {

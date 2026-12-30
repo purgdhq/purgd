@@ -82,8 +82,6 @@ pub fn apply(
                 let folder = item.path.parent().map(fs::symlink_metadata);
                 touched.extend(folder.and_then(Result::ok).map(|meta| id_of(&meta)));
                 touched.extend(item.last_change.map(|_| item.id));
-                // One that stays behind only matters if the same comes back unchanged.
-                drop(store.remove_reviewed(&item.path));
             }
         }
         on_item(&action);

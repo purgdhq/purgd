@@ -71,9 +71,6 @@ pub struct Entry {
     /// Whether the app does well without any one of the things right inside. Then each can go alone.
     #[serde(skip_serializing)]
     pub in_parts: bool,
-    /// Build output that can be made again. A tick in the list is enough, although it is Review.
-    #[serde(skip_serializing)]
-    pub tick_in_list: bool,
     #[serde(skip_serializing)]
     pub families: Option<Vec<Family>>,
     /// The name in `user-dirs.dirs` that says where it really is.
@@ -356,12 +353,6 @@ impl Catalog {
             let is_protected = found.entry.verdict() == Verdict::Protected;
             is_protected && !found.is_user_rule && !found.entry.is_main_folder()
         })
-    }
-
-    /// Whether a file is right in Downloads, where its name says what it is. See safety rule 3.
-    pub(crate) fn is_explained_by_name(&self, file: &Path) -> bool {
-        let mut downloads = self.known().filter(|(entry, _)| entry.is_downloads());
-        downloads.any(|(_, folder)| file.parent() == Some(&*folder))
     }
 
     /// Where people keep AppImages.

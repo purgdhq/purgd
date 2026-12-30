@@ -116,12 +116,11 @@ impl Catalog {
             || !rule.known.is_empty()
             || rule.variable.is_some()
             || rule.families.is_some()
-            || rule.in_parts
-            || rule.tick_in_list;
+            || rule.in_parts;
         if rule.clean == Clean::Tool || rule.tool_command.is_some() || is_built_in {
             return Err(
-                "a rule can't have clean, tool-command, user-dir, known, variable, families, \
-                 in-parts or tick-in-list"
+                "a rule can't have clean, tool-command, user-dir, known, variable, families \
+                 or in-parts"
                     .into(),
             );
         }

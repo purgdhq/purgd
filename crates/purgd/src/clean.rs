@@ -158,7 +158,7 @@ fn take_impossible(
         return Vec::new();
     }
     let named: HashSet<_> = choice.items.iter().copied().collect();
-    let plan = found.plan(&named, &HashSet::new());
+    let plan = found.plan(&named, can_ask);
     let reason = |item: usize| {
         if can_ask && report.items[item].group == Group::Unknown {
             // It opens, and what is in it can go.
@@ -169,7 +169,6 @@ fn take_impossible(
             return Some(Failure::new("It no longer exists.", "").into());
         };
         match reason(&planned.step)? {
-            Reason::NeedsLook if can_ask => None,
             Reason::NeedsLook => {
                 let short = quote(&report.short(item, &screen.home));
                 let text = format!("Needs a look first: purgd explain {short}");

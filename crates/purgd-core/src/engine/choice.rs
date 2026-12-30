@@ -84,22 +84,6 @@ impl Report<'_> {
         items
     }
 
-    /// Of those that the user ticked in a list, the ones that this is enough for: they were
-    /// `opened` now or before, or need no look before a tick. These can then be `confirmed` in a
-    /// plan. Never call this for what nobody ticked.
-    pub fn confirmed_by_tick(
-        &self,
-        ticked: &HashSet<usize>,
-        opened: &HashSet<usize>,
-    ) -> HashSet<usize> {
-        let is_enough = |i: &&usize| {
-            let item = &self.items[**i];
-            let needs_no_look = item.is_explained_by_name || item.finding.entry.tick_in_list;
-            opened.contains(i) || item.reviewed || needs_no_look
-        };
-        ticked.iter().filter(is_enough).copied().collect()
-    }
-
     /// The items that the user named. Without any, all that a list shows, or only the Safe ones if
     /// nobody `is_asked`.
     pub fn choose(&self, named: &[usize], is_asked: bool) -> Choice {

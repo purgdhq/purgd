@@ -68,10 +68,10 @@ impl Plan {
         &mut self,
         finding: &Finding,
         checks: Checks,
-        is_confirmed: bool,
+        is_asked: bool,
         inner: Option<&Path>,
     ) {
-        let step = match next_step(finding, checks, is_confirmed) {
+        let step = match next_step(finding, checks, is_asked) {
             Step::Ready => inner.map_or(Step::Ready, |inner| Step::Refused(would_move_too(inner))),
             step => step,
         };
@@ -152,18 +152,17 @@ pub enum Step {
 /// Of `Finding::place`.
 type Place<'f> = (Reverse<u64>, &'f Path);
 
-/// `confirmed` are those that the user opened and agreed to, which Review needs.
+/// Safety rule 3: only if the user `is_asked`, what needs a look or is Unknown can go.
 pub fn plan(
     assessment: &Assessment,
     checks: Checks,
     selection: &HashSet<usize>,
-    confirmed: &HashSet<usize>,
+    is_asked: bool,
 ) -> Plan {
     let findings = &assessment.findings;
-    let steps = selection.iter().map(|i| {
-        let is_confirmed = confirmed.contains(i);
-        (*i, next_step(&findings[*i], checks, is_confirmed))
-    });
+    let steps = selection
+        .iter()
+        .map(|i| (*i, next_step(&findings[*i], checks, is_asked)));
     let mut steps: HashMap<_, _> = steps.collect();
     let is_used = |i: &usize| matches!(steps[i], Step::Refused(Reason::InUse(_)));
     let may_move = selection.iter().filter(|i| !is_used(i));
@@ -287,7 +286,7 @@ pub(crate) const OUTSIDE: &str = "It's outside your home folder, and purgd can't
 pub(crate) const CANNOT_READ: &str =
     "purgd can't read all of it, so it can't tell whether it is in use.";
 
-fn next_step(finding: &Finding, checks: Checks, is_confirmed: bool) -> Step {
+fn next_step(finding: &Finding, checks: Checks, is_asked: bool) -> Step {
     let Checks {
         catalog,
         open,
@@ -317,7 +316,7 @@ fn next_step(finding: &Finding, checks: Checks, is_confirmed: bool) -> Step {
     } else if let Err(reason) = check_unused(&finding.path, open, watch) {
         return Step::Refused(reason);
     } else if finding.verdict == Verdict::Review
-        && !is_confirmed
+        && !is_asked
         // The user named the app.
         && finding.source != Source::AppFile
     {

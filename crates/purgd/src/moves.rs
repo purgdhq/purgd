@@ -9,8 +9,10 @@ use purgd_core::engine::Reason;
 use purgd_core::store::Status;
 
 use crate::screen::rows::{AGE, Columns, GAP, START, Shown, room_for_names};
-use crate::screen::{FEW, Line, Screen, Span, bar, bold, dim, green, plain, red, width_of_line};
-use crate::text::{count, size, split, width_of, wrap};
+use crate::screen::{
+    FEW, Line, Screen, Span, bar, bold, dim, green, plain, red, width_of_line, yellow,
+};
+use crate::text::{size, split, width_of, wrap};
 
 pub struct Row {
     pub bytes: u64,
@@ -20,8 +22,9 @@ pub struct Row {
 }
 
 pub struct Moves {
-    /// The largest first.
     rows: Vec<Row>,
+    /// How many of the first rows purgd doesn't know.
+    unknown: usize,
     /// For each thing that moves, in this order, the row that it is in.
     order: Vec<usize>,
     states: Mutex<Vec<State>>,
@@ -38,12 +41,14 @@ enum State {
 }
 
 impl Moves {
-    pub fn new(rows: Vec<Row>, order: Vec<usize>) -> Self {
+    /// In each part, the largest rows come first.
+    pub fn new(rows: Vec<Row>, order: Vec<usize>, unknown: usize) -> Self {
         let mut left = vec![0; rows.len()];
         order.iter().for_each(|row| left[*row] += 1);
         let states = left.into_iter().map(State::Waiting).collect();
         Self {
             rows,
+            unknown,
             order,
             states: Mutex::new(states),
             first: AtomicUsize::new(0),
@@ -91,11 +96,8 @@ impl Moves {
 
     /// All that moves, as far as the user scrolled. The window has so many `others` lines.
     pub fn asked(&self, others: usize, screen: &Screen) -> Vec<Line> {
-        let rows: Vec<_> = self
-            .rows
-            .iter()
-            .map(|row| lines(row, plain(""), screen))
-            .collect();
+        let rows = self.rows.iter().map(|row| lines(row, plain(""), screen));
+        let rows = self.with_heading(rows.collect(), screen);
         let (shown, lines) = fit(
             &rows,
             self.first.load(Ordering::Relaxed),
@@ -117,9 +119,25 @@ impl Moves {
                 State::Done => lines(row, green(" ✓ "), screen),
                 State::Failed(_) => lines(row, red(" ✕ "), screen),
             });
-        let rows: Vec<_> = rows.collect();
+        let rows = self.with_heading(rows.collect(), screen);
         let (shown, lines) = fit(&rows, 0, screen.room(others));
         shown.with_arrows(lines, self.edge(screen))
+    }
+
+    /// Safety rule 3: what purgd doesn't know is apart from the rest and says so.
+    fn with_heading(&self, mut rows: Vec<Vec<Line>>, screen: &Screen) -> Vec<Vec<Line>> {
+        let text = match self.unknown {
+            0 => return rows,
+            1 => "purgd doesn't know this one, so check it:",
+            _ => "purgd doesn't know these, so check them:",
+        };
+        let line = vec![yellow("!  "), plain(text)];
+        let heading = screen.fold(line, screen.width.saturating_sub(1));
+        rows[0].splice(..0, heading);
+        if self.unknown < rows.len() {
+            rows[self.unknown - 1].push(Vec::new());
+        }
+        rows
     }
 
     /// Where a list with these names has its arrows, or further right if a name goes on there.
@@ -157,8 +175,8 @@ impl Moves {
             // Nobody can scroll there any more, so words say that there is more.
             let (shown, some) = fit(&done, 0, room.saturating_sub(1));
             lines = some;
-            let hidden = count(done.len() - shown.rows.len(), "smaller one");
-            lines.push(below_names(format!("and {hidden}")));
+            let hidden = done.len() - shown.rows.len();
+            lines.push(below_names(format!("and {hidden} more")));
         }
         [failed, lines].concat()
     }
@@ -255,7 +273,7 @@ mod tests {
             name: (*name).to_owned(),
             note: String::new(),
         });
-        Moves::new(rows.collect(), order.to_vec())
+        Moves::new(rows.collect(), order.to_vec(), 0)
     }
 
     fn screen(columns: usize) -> Screen {
@@ -309,7 +327,7 @@ mod tests {
         // Nobody can scroll in what stays on the screen.
         (0..5).for_each(|i| moves.set(i, &Status::Done));
         let rows = texts(moves.ended(Vec::new(), 18, &screen));
-        assert_eq!(rows.last().unwrap().trim_start(), "and 2 smaller ones");
+        assert_eq!(rows.last().unwrap().trim_start(), "and 2 more");
     }
 
     #[test]

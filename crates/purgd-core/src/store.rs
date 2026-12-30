@@ -17,14 +17,13 @@ use rusqlite::{Connection, Row, params};
 use serde::{Serialize, Serializer};
 
 use crate::apps::{App, Logged};
-use crate::assess::Finding;
 use crate::failure::Failure;
 use crate::walker::{DAY, clock, now};
 pub use error::StoreError;
 pub(crate) use saved::SavedScan;
 
 /// Add new steps at the end and never change one that was released.
-const MIGRATIONS: [&str; 10] = [
+const MIGRATIONS: [&str; 11] = [
     include_str!("store/1.sql"),
     include_str!("store/2.sql"),
     include_str!("store/3.sql"),
@@ -35,12 +34,13 @@ const MIGRATIONS: [&str; 10] = [
     include_str!("store/8.sql"),
     include_str!("store/9.sql"),
     include_str!("store/10.sql"),
+    include_str!("store/11.sql"),
 ];
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
 
-/// The database: the log of what was done, what the user looked at, how they sort, the totals of
-/// scans, where the items of the newest scans are, and the newest version of purgd.
+/// The database: the log of what was done, the totals of scans, where the items of the newest
+/// scans are, and the newest version of purgd.
 pub struct Store {
     db: Connection,
     path: PathBuf,
@@ -277,29 +277,6 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Remembers that the user looked at this, until it changes or is cleaned.
-    pub(crate) fn add_reviewed(&self, finding: &Finding) -> Result<()> {
-        let query = "INSERT OR REPLACE INTO reviewed (path, device, inode, bytes, newest)
-            VALUES (?, ?, ?, ?, ?)";
-        self.db.execute(query, reviewed(finding))?;
-        Ok(())
-    }
-
-    pub fn is_reviewed(&self, finding: &Finding) -> Result<bool> {
-        let query = "SELECT count(*) FROM reviewed
-            WHERE (path, device, inode, bytes, newest) = (?, ?, ?, ?, ?)";
-        let found = self
-            .db
-            .query_row(query, reviewed(finding), |row| row.get(0));
-        Ok(found?)
-    }
-
-    pub(crate) fn remove_reviewed(&self, path: &Path) -> Result<()> {
-        let query = "DELETE FROM reviewed WHERE path = ?";
-        self.db.execute(query, [bytes(path)])?;
-        Ok(())
-    }
-
     /// The newest version that was found, or an empty text.
     pub(crate) fn newest(&self) -> Result<String> {
         let query = "SELECT newest FROM releases";
@@ -374,13 +351,6 @@ fn migrate(db: &mut Connection) -> Result<()> {
 /// SQLite has no unsigned numbers, so they are stored with the same bits.
 fn number(row: &Row, column: usize) -> rusqlite::Result<u64> {
     Ok(row.get::<_, i64>(column)? as u64)
-}
-
-/// What has to be the same for it to count as looked at: path, device, inode, bytes and newest.
-fn reviewed<'f>(finding: &'f Finding) -> (&'f [u8], i64, i64, i64, i64) {
-    let (device, inode) = finding.id;
-    let (path, freed) = (bytes(&finding.path), finding.freed as i64);
-    (path, device as i64, inode as i64, freed, finding.newest)
 }
 
 fn is_full(error: &io::Error) -> bool {

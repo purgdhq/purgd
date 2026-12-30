@@ -17,7 +17,9 @@ impl List<'_> {
                 let keys = match self.tree.tick(i, &going) {
                     _ if details.is_err() => "Esc goes back, q leaves",
                     Tick::All => "Space unticks it, Esc goes back, q leaves",
-                    _ if self.tree.can_tick(i) => "Space ticks it, Esc goes back, q leaves",
+                    _ if !self.tree.to_tick(i).is_empty() => {
+                        "Space ticks it, Esc goes back, q leaves"
+                    }
                     _ => "Esc goes back, q leaves",
                 };
                 let parts = match details {
@@ -75,6 +77,12 @@ impl List<'_> {
         let titles = columns.titles(self.title, self.last_title(), self.sorted_by());
         lines.extend([Vec::new(), titles]);
         let mut about = self.about(self.here(), &going, screen);
+        if self.has_no_tick {
+            about = vec![
+                yellow("!  "),
+                plain("This can't be ticked. Enter says why."),
+            ];
+        }
         if let Some(sign) = sign {
             about.splice(..1, [sign, plain("  ")]);
         }

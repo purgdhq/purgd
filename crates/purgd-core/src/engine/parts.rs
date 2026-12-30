@@ -22,17 +22,8 @@ pub struct Part {
     pub name: String,
     /// Why it can't go, in a few words. Then no plan takes it.
     pub cannot_move: Option<&'static str>,
-    /// The user has to see what is in it before a tick counts.
-    pub needs_look: bool,
     pub opens: bool,
     pub finding: Finding<'static>,
-}
-
-/// A part that the user ticked by hand.
-pub struct Picked<'p> {
-    pub part: &'p Part,
-    /// Its card was open in this list.
-    pub was_seen: bool,
 }
 
 /// What a scan found in a folder, by the names right inside.
@@ -211,14 +202,11 @@ impl Found<'_> {
             app: whole.app.clone(),
             ..new
         };
-        let is_explained =
-            meta.is_file() && self.engine.catalog.is_explained_by_name(&finding.path);
         let is_private = folder.is_some_and(|folder| folder.sensitive)
             || known.here.is_some_and(|here| !self.can_open(here));
         Part {
             name,
             cannot_move: lock.as_ref().map(|lock| lock.short),
-            needs_look: finding.verdict == Verdict::Review && !is_explained,
             opens: is_own && folder.is_some() && !is_private,
             finding: Finding {
                 reason: lock.map(|lock| lock.why),

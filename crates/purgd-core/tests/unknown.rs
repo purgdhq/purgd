@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use common::{days_ago, engine, home, moved, write_rules};
 use purgd_core::clean::Plan;
-use purgd_core::engine::{Engine, Found, Group, Item, Order, Part, Picked, Report};
+use purgd_core::engine::{Engine, Found, Group, Item, Order, Part, Report};
 use purgd_core::platform::{Home, parse_mounts};
 use purgd_fixtures::Fixture;
 
@@ -67,11 +67,6 @@ fn part<'p>(parts: &'p [Part], name: &str) -> &'p Part {
     parts.find(|part| part.name == name).expect(name)
 }
 
-fn picked(part: &Part) -> Picked<'_> {
-    let was_seen = true;
-    Picked { part, was_seen }
-}
-
 /// A plan for what this path is, whether it is a row or in one, with every tick that there is.
 fn plan_for(found: &Found, path: &Path) -> Plan {
     let report = found.report();
@@ -79,7 +74,7 @@ fn plan_for(found: &Found, path: &Path) -> Plan {
     let around = around.rfind(|(_, item)| path.starts_with(&item.finding.path));
     let (at, item) = around.expect("a row");
     if item.finding.path == path {
-        return found.plan(&[at].into(), &[at].into());
+        return found.plan(&[at].into(), true);
     }
     let mut parts = found.parts(item).unwrap();
     loop {
@@ -88,12 +83,7 @@ fn plan_for(found: &Found, path: &Path) -> Plan {
             .find(|part| path.starts_with(&part.finding.path));
         let inner = inner.expect("a part");
         if inner.finding.path == path {
-            return found.plan_with_parts(
-                &HashSet::new(),
-                &HashSet::new(),
-                &[picked(&inner)],
-                &|| {},
-            );
+            return found.plan_with_parts(&HashSet::new(), &[&inner], true, &|| {});
         }
         parts = found.parts_in(&inner).unwrap();
     }
@@ -331,23 +321,18 @@ fn no_rule_reaches_into_a_main_folder() {
 
 /// Safety rule 3.
 #[test]
-fn nothing_ticks_it_but_the_user_who_saw_it() {
+fn nothing_takes_it_but_a_tick() {
     let fixture = mixed();
     let (engine, home) = (engine(&fixture), home(&fixture));
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
     let games = report.find("~/Spiele", &home).unwrap();
-    // Not even if it was looked at some other day.
-    found.review(&report.items[games]).unwrap();
-    let report = found.report();
     let unknown: HashSet<_> = report.in_group(Group::Unknown).into_iter().collect();
     assert!(unknown.contains(&games));
     for named in [&[][..], &[games]] {
         for is_asked in [true, false] {
             let choice = report.choose(named, is_asked);
             assert!(choice.ticked.is_disjoint(&unknown));
-            let plan = found.plan(&choice.items.into_iter().collect(), &choice.ticked);
-            assert!(plan.ready().all(|item| !item.path.ends_with("Spiele")));
         }
     }
     assert!(
@@ -357,26 +342,14 @@ fn nothing_ticks_it_but_the_user_who_saw_it() {
             .iter()
             .all(|i| !unknown.contains(i))
     );
-    assert!(
-        report
-            .confirmed_by_tick(&unknown, &HashSet::new())
-            .is_empty()
-    );
-    assert_eq!(
-        report.confirmed_by_tick(&unknown, &[games].into()),
-        [games].into()
-    );
-    // The same for what is inside.
+    // Even if a list without a question had a tick on it, or on what is inside.
+    assert_eq!(found.plan(&unknown, false).ready().count(), 0);
     let parts = found.parts(&report.items[games]).unwrap();
-    let was_seen = false;
-    let parts: Vec<_> = parts.iter().map(|part| Picked { part, was_seen }).collect();
-    let none = HashSet::new();
+    let parts: Vec<_> = parts.iter().collect();
+    let plan = |is_asked| found.plan_with_parts(&HashSet::new(), &parts, is_asked, &|| {});
     assert_eq!(
-        found
-            .plan_with_parts(&none, &none, &parts, &|| {})
-            .ready()
-            .count(),
-        0
+        (plan(false).ready().count(), plan(true).ready().count()),
+        (0, 2)
     );
 }
 
@@ -462,9 +435,9 @@ fn a_folder_goes_after_what_was_ticked_in_it() {
     let report = found.report();
     let [dev, target] = ["~/dev", "~/dev/app/target"].map(|text| report.find(text, &home).unwrap());
     // Alone, the build output that isn't ticked would move along.
-    assert_eq!(found.plan(&[dev].into(), &[dev].into()).ready().count(), 0);
+    assert_eq!(found.plan(&[dev].into(), true).ready().count(), 0);
     let both = [dev, target].into();
-    let plan = found.plan(&both, &both);
+    let plan = found.plan(&both, true);
     let expected = [home.join("dev/app/target"), home.join("dev")];
     assert_eq!(moved(&engine, &plan), expected);
 }
@@ -479,7 +452,7 @@ fn a_part_of_what_goes_is_not_in_the_plan_again() {
     let games = report.find("~/Spiele", &home).unwrap();
     let parts = found.parts(&report.items[games]).unwrap();
     let inner = found.parts_in(part(&parts, "one")).unwrap();
-    let all = [picked(&inner[0]), picked(&parts[0]), picked(&parts[1])];
+    let all = [&inner[0], &parts[0], &parts[1]];
     let paths = |plan: &Plan| {
         plan.items
             .iter()
@@ -487,13 +460,13 @@ fn a_part_of_what_goes_is_not_in_the_plan_again() {
             .collect::<Vec<_>>()
     };
     let none = HashSet::new();
-    let plan = found.plan_with_parts(&none, &none, &all, &|| {});
+    let plan = found.plan_with_parts(&none, &all, true, &|| {});
     assert_eq!(
         paths(&plan),
         [home.join("Spiele/one"), home.join("Spiele/two")]
     );
     let whole = [games].into();
-    let plan = found.plan_with_parts(&whole, &whole, &all, &|| {});
+    let plan = found.plan_with_parts(&whole, &all, true, &|| {});
     assert_eq!(paths(&plan), [home.join("Spiele")]);
 }
 
@@ -598,7 +571,6 @@ fn other_names_and_moved_folders_are_the_same() {
     assert_eq!(stays, [("app", app)]);
 }
 
-/// Then no file in the home may be ticked by its name alone.
 #[test]
 fn a_main_folder_that_is_the_home_is_none() {
     let fixture = files(
@@ -615,11 +587,8 @@ fn a_main_folder_that_is_the_home_is_none() {
         let report = found.report();
         let rows: HashSet<_> = report.rows(Order::Largest).into_iter().collect();
         assert_eq!(rows.len(), 2, "{value}");
-        assert!(report.confirmed_by_tick(&rows, &HashSet::new()).is_empty());
+        assert_eq!(found.plan(&rows, false).ready().count(), 0);
         assert_eq!(plan_for(&found, &home.join(".x")).ready().count(), 0);
-        let one = report.find("~/dev", &home).unwrap();
-        let parts = found.parts(&report.items[one]).unwrap();
-        assert!(parts.iter().all(|part| part.needs_look));
     }
 }
 
@@ -646,7 +615,7 @@ fn in_one_folder_it_starts_there() {
     assert!(names(".ssh").iter().all(|(path, _)| path == ".ssh"));
 }
 
-/// Safety rule 3. In a list of only Downloads its files are rows, and one that purgd knows is one
+/// In a list of only Downloads its files are rows, and one that purgd knows is one
 /// of them once.
 #[test]
 fn a_list_of_downloads_is_like_downloads_opened() {
@@ -678,11 +647,6 @@ fn a_list_of_downloads_is_like_downloads_opened() {
     assert_eq!(
         sum + report.no_row.as_ref().unwrap().small.bytes,
         report.scanned_bytes
-    );
-    let ticked = rows.iter().copied().collect();
-    assert_eq!(
-        report.confirmed_by_tick(&ticked, &HashSet::new()),
-        [rows[0], rows[1]].into()
     );
 }
 

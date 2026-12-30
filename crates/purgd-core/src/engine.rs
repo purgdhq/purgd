@@ -23,7 +23,7 @@ pub use self::choice::{Choice, Order};
 pub use self::find::find;
 pub use self::history::{History, Run};
 pub use self::no_row::{NoRow, Stay};
-pub use self::parts::{Part, Picked};
+pub use self::parts::Part;
 pub use self::remove::Leaver;
 pub use self::report::{Group, Item, Report, Rule, Sum};
 pub use self::scan::Progress;
@@ -185,14 +185,10 @@ impl Found<'_> {
         copies::compare(&item.finding.path, other, catalog, stop, progress).map(|_| ())
     }
 
-    /// Remembers that the user looked at an item and wants it in the next plan.
-    pub fn review(&self, item: &Item) -> Result<()> {
-        Ok(self.engine.store()?.add_reviewed(item.finding)?)
-    }
-
     /// What cleaning these would do. Leaves out what a program uses right now.
-    pub fn plan(&self, items: &HashSet<usize>, confirmed: &HashSet<usize>) -> Plan {
-        self.plan_with_parts(items, confirmed, &[], &|| {})
+    /// Only if the user `is_asked` it can take more than what is Safe and the apps they named.
+    pub fn plan(&self, items: &HashSet<usize>, is_asked: bool) -> Plan {
+        self.plan_with_parts(items, &[], is_asked, &|| {})
     }
 
     /// The same, and `parts` that the user ticked by hand. What goes whole takes all its parts
@@ -201,16 +197,16 @@ impl Found<'_> {
     pub fn plan_with_parts(
         &self,
         items: &HashSet<usize>,
-        confirmed: &HashSet<usize>,
-        parts: &[Picked],
+        parts: &[&Part],
+        is_asked: bool,
         on_file: &dyn Fn(),
     ) -> Plan {
         let checks = self.checks(on_file);
-        let mut plan = clean::plan(&self.assessment, checks, items, confirmed);
-        let mut parts: Vec<_> = parts.iter().collect();
+        let mut plan = clean::plan(&self.assessment, checks, items, is_asked);
+        let mut parts = parts.to_vec();
         // Outer ones before those inside them.
-        parts.sort_by_key(|picked| &picked.part.finding.path);
-        for Picked { part, was_seen } in parts {
+        parts.sort_by_key(|part| &part.finding.path);
+        for part in parts {
             let going: HashSet<&Path> = plan.ready().map(|item| &*item.path).collect();
             if part
                 .finding
@@ -226,8 +222,7 @@ impl Found<'_> {
             });
             let inner = inside.find(|finding| !going.contains(&*finding.path));
             let inner = inner.map(|finding| finding.path.clone());
-            let is_confirmed = *was_seen || !part.needs_look;
-            plan.add(&part.finding, checks, is_confirmed, inner.as_deref());
+            plan.add(&part.finding, checks, is_asked, inner.as_deref());
         }
         plan.put_apps_first();
         plan

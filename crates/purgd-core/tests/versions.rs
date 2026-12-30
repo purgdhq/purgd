@@ -280,7 +280,7 @@ fn a_saved_scan_and_one_alone_say_the_same() {
 }
 
 #[test]
-fn it_only_moves_after_a_look_and_while_nothing_needs_it() {
+fn it_only_moves_with_a_tick_and_while_nothing_needs_it() {
     let fixture = installed(NODE, &["v18.1.0", "v20.1.0", "v22.1.0"]);
     let (engine, home) = (engine(&fixture), home(&fixture));
     let found = scan(&engine);
@@ -296,10 +296,9 @@ fn it_only_moves_after_a_look_and_while_nothing_needs_it() {
     let kept = kept.unwrap();
     // Counted once.
     assert!(report.items[kept].finding.freed < 3_000_000);
-    assert!(report.confirmed_by_tick(&items, &HashSet::new()).is_empty());
-    assert_eq!(found.plan(&items, &HashSet::new()).ready().count(), 0);
+    assert_eq!(found.plan(&items, false).ready().count(), 0);
 
-    let plan = found.plan(&items, &items);
+    let plan = found.plan(&items, true);
     assert_eq!(plan.ready().count(), 2);
     write(&home.join(".nvm/alias/default"), "18");
     let node = home.join(".nvm/versions/node");
@@ -308,6 +307,6 @@ fn it_only_moves_after_a_look_and_while_nothing_needs_it() {
     let mut left: Vec<PathBuf> = left.map(|entry| entry.unwrap().path()).collect();
     left.sort();
     assert_eq!(left, [node.join("v18.1.0"), node.join("v22.1.0")]);
-    let whole = found.plan(&[kept].into(), &[kept].into());
+    let whole = found.plan(&[kept].into(), true);
     assert_eq!(whole.ready().count(), 0);
 }

@@ -17,7 +17,7 @@ pub struct Failure {
 /// Why an item can't be cleaned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
-    /// The user has to open and confirm it first.
+    /// The user has to tick it.
     NeedsLook,
     /// By these programs.
     InUse(Vec<String>),

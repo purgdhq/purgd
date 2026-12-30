@@ -688,7 +688,7 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     let shown = demo.show(words, Some(100), &keys);
     shown.has(&["It isn't the same as ", "Nothing was moved."]);
     assert!(!shown.text.contains("Space ticks it"), "{}", shown.text);
-    // It was opened before, but is compared once more before it moves.
+    // It is compared once more before it moves.
     demo.show(words, Some(100), &[SPACE, CLEAN, YES])
         .has(&["It isn't the same as ", "Nothing was moved."]);
     assert!(demo.path("Downloads/film.mp4").exists());
@@ -713,7 +713,7 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
 
 /// Safety rule 3.
 #[test]
-fn copies_are_one_row_and_get_their_ticks_inside() {
+fn copies_are_one_row_and_a_tick_on_it_leaves_one_of_each() {
     let demo = Demo::new();
     for (name, bytes) in [
         ("holiday.mp4", 3_000_000),
@@ -737,9 +737,9 @@ fn copies_are_one_row_and_get_their_ticks_inside() {
         );
         assert!(demo.path(&format!("Desktop/{name}")).exists());
     }
-    // Only these, so the row is open. It has no tick: Space closes nothing and ticks nothing.
+    // Only these, so the row is open.
     let words = "clean ~/Desktop/holiday.mp4 ~/Desktop/thesis.zip ~/Desktop/note";
-    let shown = demo.show(words, Some(100), &[SPACE, YES, Key::Escape, LEAVE]);
+    let shown = demo.show(words, Some(100), &[YES, Key::Escape, LEAVE]);
     shown.has(&[
         "Each looks the same as another file of yours",
         "Only those that you tick go",
@@ -756,6 +756,17 @@ fn copies_are_one_row_and_get_their_ticks_inside() {
     let is_there = |path: &str| demo.path(path).exists();
     assert!(!is_there("Desktop/holiday.mp4") && is_there("Videos/holiday.mp4"));
     assert!(is_there("Desktop/thesis.zip") && is_there("Desktop/note"));
+
+    // On the row, one tick is for all of them, and the other one of each stays.
+    let words = "clean ~/Desktop/thesis.zip ~/Desktop/note";
+    let shown = demo.show(words, Some(100), &[SPACE, SPACE, CLEAN, LEAVE]);
+    shown.has(&["c cleans 2 items, 2 MB", "Nothing was moved."]);
+    assert!(!shown.text.contains("Move 2 items"), "{}", shown.text);
+    demo.show(words, Some(100), &[SPACE, CLEAN, YES])
+        .has(&["Moved 2 MB, 2 items to the Trash"]);
+    for name in ["thesis.zip", "note"] {
+        assert!(!is_there(&format!("Desktop/{name}")) && is_there(&format!("Videos/{name}")));
+    }
 }
 
 #[test]
@@ -1116,30 +1127,19 @@ fn nothing_ticked_says_so_and_asks_nothing() {
 
 /// Safety rule 3, in the list.
 #[test]
-fn what_needs_a_look_has_to_be_opened_before_its_tick() {
+fn what_needs_a_look_only_goes_with_a_tick() {
     let demo = Demo::new();
     demo.add("dev/api/pyproject.toml", 0);
     demo.add("dev/api/.venv/pyvenv.cfg", 0);
     demo.add("dev/api/.venv/a", 2_000_000);
-    let words = "clean ~/dev/api/.venv";
-    // The first tick only opens it.
-    let shown = demo.show(words, Some(100), &[SPACE, Key::Escape, CLEAN, LEAVE]);
-    shown.has(&["[!]    2 MB", "Why not safe", "Nothing was moved."]);
-    assert!(!shown.text.contains("Move 1 item"), "{}", shown.text);
-    // It was opened, so now a tick is enough.
-    demo.show(words, Some(100), &[SPACE, CLEAN, LEAVE])
-        .has(&["Move 1 item, 2 MB to"]);
-    // In a pipe nobody saw it.
-    let demo = Demo::new();
-    let is_reviewed = |demo: &Demo| {
-        let scan = demo.json("scan").0;
-        let mut items = scan["items"].as_array().unwrap().clone().into_iter();
-        items.any(|item| item["reviewed"] == true)
-    };
-    demo.plain("explain old-app");
-    assert!(!is_reviewed(&demo));
-    demo.seen("explain old-app");
-    assert!(is_reviewed(&demo));
+    // Nothing ticks it but the user, and then without its card.
+    demo.refuses("clean ~/dev/api/.venv --yes", &["Needs a look first"]);
+    demo.plain("clean --yes");
+    assert!(demo.path("dev/api/.venv/a").exists());
+    let shown = demo.show("clean ~/dev/api/.venv", Some(100), &[SPACE, CLEAN, YES]);
+    shown.has(&["[!]    2 MB", "[✓]    2 MB", "Move 1 item, 2 MB to"]);
+    assert!(!shown.text.contains("Why not safe"), "{}", shown.text);
+    assert!(!demo.path("dev/api/.venv").exists());
 }
 
 /// Safety rule 4.
@@ -1528,11 +1528,12 @@ fn what_cannot_be_moved_has_no_box() {
     scan.has(&["Safe 3 MB", "[✓]    2 MB   pip cache"]);
     assert!(!scan.text.contains("npm cache") && !scan.text.contains("Yarn cache"));
     // Its card says why, and nothing ticks it.
-    let keys = [SPACE, SPACE, Key::Escape, CLEAN, LEAVE];
+    let keys = [SPACE, YES, SPACE, Key::Escape, CLEAN, LEAVE];
     let npm = demo.show("scan ~/.npm", Some(100), &keys);
     npm.has(&[
         " ›        3 MB   _cacache ",
         "~/.npm/_cacache, something in it has to stay\n",
+        "!  This can't be ticked. Enter says why.\n",
         "Why not",
     ]);
     assert!(!npm.text.contains("Space ticks it") && !npm.text.contains("Move "));
@@ -1565,19 +1566,31 @@ fn downloads_opens_and_only_ticked_files_go() {
     // No key ticks it, also not from its card.
     for keys in [
         vec![SPACE, SPACE, SPACE],
-        vec![YES, SPACE, Key::Escape],
+        vec![YES, SPACE, Key::Escape, SPACE],
         vec![Key::Right, SPACE, Key::Left, SPACE],
     ] {
         // It is the only item, so that nothing else is ticked.
         let keys = [keys, vec![CLEAN, LEAVE]].concat();
         let shown = demo.show("clean downloads", Some(100), &keys);
-        shown.has(&["       2 MB ▶ Downloads ", "Nothing was moved."]);
+        shown.has(&[
+            "       2 MB ▶ Downloads ",
+            "!  This can't be ticked. Enter says why.\n",
+            "Nothing was moved.",
+        ]);
         assert!(
             !shown.text.contains("[-]") && !shown.text.contains("Move "),
             "{}",
             shown.text
         );
     }
+    demo.add("Videos/film", 50_000_000);
+    let shown = demo.show("scan", Some(100), &[SORT, SPACE, YES, LEAVE]);
+    shown.has(&[
+        " ›       50 MB ▶ Videos",
+        "!  This can't be ticked. Enter says why.\n",
+        "It is one of your main folders, so it always stays.",
+    ]);
+    assert!(!shown.text.contains("c cleans 5"), "{}", shown.text);
     // Nothing takes it without a tick.
     assert_eq!(demo.json("scan").0["review"]["items"], 1);
     for words in ["clean --yes", "clean ~/Downloads --yes"] {
@@ -1588,14 +1601,14 @@ fn downloads_opens_and_only_ticked_files_go() {
 
     // One file, by its name alone. The row of the folder never claims more than that.
     demo.add("Downloads/letter", 1_400_000);
-    let keys = [SPACE, Key::Down, SPACE, CLEAN, YES];
+    let keys = [Key::Right, Key::Down, SPACE, CLEAN, YES];
     demo.show("clean downloads", Some(100), &keys).has(&[
-        "[ ]    2 MB   │ a.iso ",
+        "[!]    2 MB   │ a.iso ",
         "[-]    3 MB ▼ Downloads ",
         "[✓]    2 MB   │ a.iso ",
-        "          2 MB   Downloads/a.iso\n",
+        "!  purgd doesn't know this one, so check it:\n          2 MB   ~/Downloads/a.iso\n",
         "Move 1 item, 2 MB to",
-        "✓     2 MB   Downloads/a.iso\n",
+        "✓     2 MB   ~/Downloads/a.iso\n",
         "✓  Moved 2 MB, 1 item to the Trash",
         "┃ To free the space, empty the Trash with purgd trash\n",
     ]);
@@ -1603,7 +1616,7 @@ fn downloads_opens_and_only_ticked_files_go() {
     demo.plain("trash")
         .has(&["~/Downloads/a.iso", "a.iso from Downloads"]);
     // With every file ticked, the folder itself still stays.
-    let keys = [SPACE, Key::Down, SPACE, CLEAN, YES];
+    let keys = [Key::Right, Key::Down, SPACE, CLEAN, YES];
     demo.show("clean downloads", Some(100), &keys)
         .has(&["Move 1 item", "1 item to the Trash"]);
     assert_eq!(fs::read_dir(demo.path("Downloads")).unwrap().count(), 0);
@@ -1649,39 +1662,8 @@ fn deleting_without_names_spares_what_others_put_in_the_trash() {
 
 /// Safety rule 3, for what purgd doesn't know.
 #[test]
-fn an_unknown_folder_only_goes_after_its_own_card_and_tick() {
+fn an_unknown_folder_only_goes_with_a_tick_and_leads_the_question() {
     let demo = games();
-    // A card from another time is no card in a list.
-    assert!(demo.seen("explain ~/Games").is_done);
-    let (down, right) = (Key::Down, Key::Right);
-    let is_whole = |demo: &Demo| {
-        let parts = ["World/data/a", "World/.git/a", "Maze/a"];
-        parts
-            .iter()
-            .all(|part| demo.path(&format!("Games/{part}")).exists())
-    };
-    for keys in [
-        // Space opens the card and doesn't tick, neither the folder nor what is in it.
-        vec![SPACE, Key::Escape, CLEAN, LEAVE],
-        vec![right, down, SPACE, Key::Escape, CLEAN, LEAVE],
-        // The card of the one around it isn't enough.
-        vec![
-            YES,
-            Key::Escape,
-            right,
-            down,
-            SPACE,
-            Key::Escape,
-            CLEAN,
-            LEAVE,
-        ],
-        // Ticked and unticked again.
-        vec![SPACE, SPACE, SPACE, CLEAN, LEAVE],
-    ] {
-        let shown = demo.show("scan", Some(100), &[&[SORT], &keys[..]].concat());
-        shown.has(&["Move 4 items, 7 MB to", "●  Unknown", "Space ticks it"]);
-        assert!(!shown.text.contains("MB   Games/"), "{}", shown.text);
-    }
     for words in [
         "clean --yes",
         "clean ~/Games --yes",
@@ -1689,9 +1671,22 @@ fn an_unknown_folder_only_goes_after_its_own_card_and_tick() {
         "clean ~/Games --yes --json",
     ] {
         demo.plain(words);
-        assert!(is_whole(&demo), "{words}");
+        for part in ["World/data/a", "World/.git/a", "Maze/a"] {
+            assert!(demo.path(&format!("Games/{part}")).exists(), "{words}");
+        }
     }
-    let shown = demo.show("clean ~/Games", Some(100), &[SPACE, SPACE, CLEAN, YES]);
+    demo.add(".cache/pip/a", 2_000_000);
+    // Neither a look nor a tick that was taken back.
+    for keys in [&[YES, Key::Escape][..], &[SPACE, SPACE]] {
+        let keys = [&[SORT], keys, &[CLEAN, LEAVE]].concat();
+        let shown = demo.show("scan", Some(100), &keys);
+        shown.has(&["[!]   38 MB ▶ Games", "Move 1 item, 2 MB to"]);
+    }
+    let shown = demo.show("scan", Some(100), &[SORT, SPACE, CLEAN, LEAVE]);
+    shown.has(&["!  purgd doesn't know this one, so check it:\n         38 MB   ~/Games\n\n          2 MB   pip cache\n"]);
+    assert!(!shown.text.contains("▼"), "{}", shown.text);
+    let keys = [YES, Key::Escape, SPACE, CLEAN, YES];
+    let shown = demo.show("clean ~/Games", Some(100), &keys);
     shown.has(&[
         "What it is     A folder that purgd doesn't know.\n",
         "Hidden inside  .git\n",
@@ -1703,13 +1698,12 @@ fn an_unknown_folder_only_goes_after_its_own_card_and_tick() {
     assert!(demo.path("Games/Maze/a").exists() && !demo.path("Games/World").exists());
 }
 
-/// Its card was open for the whole, and not for each thing inside.
 #[test]
 fn a_tick_on_a_folder_is_only_about_the_folder() {
     let demo = games();
     let (down, right) = (Key::Down, Key::Right);
     // What is inside goes along. Without one of them, no other keeps a tick.
-    let keys = [SORT, SPACE, SPACE, right, down, SPACE, CLEAN, LEAVE];
+    let keys = [SORT, SPACE, right, down, SPACE, CLEAN, LEAVE];
     let shown = demo.show("scan", Some(100), &keys);
     shown.has(&[
         "[✓]   38 MB ▶ Games ",
@@ -1717,10 +1711,10 @@ fn a_tick_on_a_folder_is_only_about_the_folder() {
         "c cleans 5 items, 45 MB",
         "Move 4 items, 7 MB to",
     ]);
-    let after = &shown.text[shown.text.rfind("[ ]   30 MB   ▶ World ").unwrap()..];
+    let after = &shown.text[shown.text.rfind("[!]   30 MB   ▶ World ").unwrap()..];
     assert!(!after.contains("[✓]    8 MB"), "{after}");
     // Ticked alone and then as a whole, it counts once.
-    let keys = [SORT, right, down, SPACE, SPACE, Key::Up, SPACE, SPACE];
+    let keys = [SORT, right, down, SPACE, Key::Up, SPACE];
     let keys = [&keys[..], &[CLEAN, YES]].concat();
     demo.show("scan", Some(100), &keys).has(&[
         "[-]   38 MB ▼ Games ",
@@ -1742,7 +1736,7 @@ fn s_sorts_and_ticks_stay_and_a_new_list_starts_with_what_is_safe() {
         let row = text.lines().find(|line| line.starts_with(" › "));
         row.unwrap()[5..].trim_end().to_owned()
     };
-    let keys = [SORT, SPACE, SPACE, Key::Down, SORT, SORT, SORT, LEAVE];
+    let keys = [SORT, SPACE, Key::Down, SORT, SORT, SORT, LEAVE];
     let shown = demo.show("scan", Some(100), &keys);
     assert!(first(&shown, safest).contains("[✓]    3 MB   npm cache"));
     // Back at the largest, which is still ticked.
@@ -1848,15 +1842,15 @@ fn only_one_folder_is_open_next_to_those_that_it_is_in() {
         rows_of(&demo.show("scan", Some(100), &keys))
     };
     let open = rows(&nested);
-    assert_eq!(open[0], "[ ]   38 MB ▼ Games", "{open:#?}");
-    assert_eq!(open[1], "[ ]   30 MB   ▼ World", "{open:#?}");
-    assert_eq!(open[2], "[ ]   30 MB   │ ▶ data", "{open:#?}");
+    assert_eq!(open[0], "[!]   38 MB ▼ Games", "{open:#?}");
+    assert_eq!(open[1], "[!]   30 MB   ▼ World", "{open:#?}");
+    assert_eq!(open[2], "[!]   30 MB   │ ▶ data", "{open:#?}");
     // Another one in Games closes World.
     let open = rows(&[&nested[..], &[down, down, down, right]].concat());
-    assert_eq!(open[1], "[ ]   30 MB   ▶ World", "{open:#?}");
-    assert_eq!(open[2], "[ ]    8 MB   ▼ Maze", "{open:#?}");
+    assert_eq!(open[1], "[!]   30 MB   ▶ World", "{open:#?}");
+    assert_eq!(open[2], "[!]    8 MB   ▼ Maze", "{open:#?}");
     // One next to Games closes that too, and a tick in it stays. The user is on the one that opened.
-    let tick = [right, down, SPACE, Key::Escape, SPACE, down, down, right];
+    let tick = [right, down, SPACE, down, down, right];
     let open = rows(&tick);
     assert_eq!(open[0], "[-]   38 MB ▶ Games", "{open:#?}");
     assert_eq!(open[1], "       9 MB ▼ Documents", "{open:#?}");
@@ -1914,8 +1908,7 @@ fn data_of_an_app_is_locked_at_any_depth() {
     let demo = Demo::new();
     demo.add(".config/some-app/deep/a", 40_000_000);
     let (down, right) = (Key::Down, Key::Right);
-    // Space opens it, and what is in it, and then it only shows the card.
-    let keys = [right, down, SPACE, SPACE, YES, SPACE, Key::Escape];
+    let keys = [right, down, SPACE, right, SPACE, YES, SPACE, Key::Escape];
     let keys = [&keys[..], &[Key::Up, YES, SPACE, Key::Escape, CLEAN, LEAVE]].concat();
     let shown = demo.show("scan ~/.config", Some(100), &keys);
     shown.has(&[
@@ -1937,7 +1930,7 @@ fn names_with_codes_never_reach_the_terminal() {
     let demo = Demo::new();
     let name = "Bad\u{1b}[2J\u{202e}\nname";
     demo.add(&format!("Games/{name}/a"), 30_000_000);
-    let keys = [SORT, Key::Right, Key::Down, SPACE, SPACE, CLEAN, YES];
+    let keys = [SORT, Key::Right, Key::Down, YES, SPACE, CLEAN, YES];
     let shown = demo.show("scan", Some(100), &keys);
     shown.has(&[
         "    Bad?[2J??name",
@@ -1975,7 +1968,7 @@ fn a_check_that_is_stopped_asks_nothing() {
         files.set(files.get() + 1);
         demo.engine.stop.store(true, Ordering::Relaxed);
     };
-    let plan = found.plan_with_parts(&all, &all, &[], &on_file);
+    let plan = found.plan_with_parts(&all, &[], true, &on_file);
     assert_eq!((plan.ready().count(), files.get()), (0, 1));
 }
 
@@ -2001,8 +1994,7 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     demo.refuses("remove --yes", &["needs the name of an app"]);
     assert!(!demo.fixture.root().join("removed").exists());
 
-    // The cache too, after its card was open.
-    let cache = [Key::Down, Key::Down, Key::Enter, SPACE, CLEAN, YES];
+    let cache = [Key::Down, Key::Down, SPACE, CLEAN, YES];
     let shown = demo.show("remove slack", Some(90), &cache);
     shown.has(&[
         "?  Remove Slack, 3 MB?\n   The app can't be restored from the Trash.",
@@ -2016,6 +2008,25 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     demo.plain("history").has(&["Removed for good", "Slack"]);
     demo.plain("remove")
         .has(&["Found 1 app that is gone", "Slack settings and data"]);
+}
+
+/// Safety rule 3: what an app left is ticked at once, but not what has to stay.
+#[test]
+fn a_tick_on_an_app_is_for_all_that_can_go() {
+    let kept = "[[entry]]\npath = '~/.config/Slack/mine'\nprotect = true\n";
+    for (rules, ticked) in [("", 2), (kept, 1)] {
+        let demo = Demo::with_apps();
+        demo.plain("remove slack --yes");
+        demo.add(".config/Slack/mine/a", 1);
+        fs::create_dir_all(demo.path(".config/purgd")).unwrap();
+        fs::write(demo.path(".config/purgd/rules.toml"), rules).unwrap();
+        let demo = Demo::of(demo.fixture);
+        let shown = demo.show("remove", Some(90), &[SPACE, SPACE, SPACE, CLEAN, YES]);
+        shown.has(&[&format!("c cleans {ticked} item"), "▶ Slack", "Trash?"]);
+        assert!(!shown.text.contains("▼"), "{}", shown.text);
+        assert!(!demo.path(".cache/slack").exists());
+        assert_eq!(demo.path(".config/Slack").exists(), ticked == 1);
+    }
 }
 
 #[test]

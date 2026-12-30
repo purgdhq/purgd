@@ -47,10 +47,6 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: Option<&str>) -> Outc
     ));
     let origin = came_from(engine, &found, is_scanned, dim);
     screen.print_all([vec![Vec::new(), origin], card].concat());
-    if group == Group::Review && screen.can_ask {
-        // Somebody saw it, so they can tick it. Without a database they look once more.
-        let _ = found.review(item);
-    }
     let short = quote(&report.short(at, &screen.home));
     offer(item, &details, &short, screen);
     Ok(true)

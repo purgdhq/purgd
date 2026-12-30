@@ -1097,7 +1097,7 @@ fn a_long_clean_keeps_the_largest_in_view_and_counts_all() {
         let (all_done, all_failed) = if is_asked { (17, 3) } else { (24, 0) };
         assert_eq!(failed, all_failed, "{text}");
         assert_eq!(text.contains("4 more stayed"), is_asked, "{text}");
-        let hidden = format!("and {} smaller one", all_done - done);
+        let hidden = format!("and {} more", all_done - done);
         assert!(done == all_done || text.contains(&hidden), "{text}");
     };
     thread::scope(|scope| {
@@ -1182,10 +1182,7 @@ fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
             list.last().unwrap().ends_with("items to the Trash"),
             "{text}"
         );
-        assert!(
-            list.iter().any(|line| line.ends_with(" smaller ones")),
-            "{text}"
-        );
+        assert!(list.iter().any(|line| line.ends_with(" more")), "{text}");
     };
     thread::scope(|scope| {
         for (columns, rows) in [(60, 26), (45, 24), (80, 12)] {
@@ -1542,7 +1539,7 @@ fn a_long_delete_list_shows_all_before_the_yes() {
     assert!(last.starts_with("✓  Deleted ") && last.ends_with(", 24 items"));
     let text = left.join("\n");
     let done = left.iter().filter(|line| line.starts_with("    ✓ "));
-    let hidden = format!("and {} smaller ones", 24 - done.count());
+    let hidden = format!("and {} more", 24 - done.count());
     assert!(left.len() < 24 && text.contains(&hidden), "{text}");
     assert!(
         !text.contains("Keep them") && !text.contains("undone"),
@@ -1561,6 +1558,37 @@ fn a_long_delete_list_shows_all_before_the_yes() {
         names.starts_with("   npm cache, pip cache, ") && names.ends_with(" and 14 more"),
         "{left:#?}"
     );
+}
+
+/// Safety rule 3.
+#[test]
+fn what_purgd_does_not_know_is_in_view_in_a_small_window() {
+    let demo = Demo::with_rules(&rules_for_filled(""));
+    demo.fill(|_| 1_000_000);
+    let name = "A folder with a name that is far too long for one line of it";
+    demo.add(&format!("Work of last year/{name}/a"), 30_000_000);
+    let mut session = Session::purgd(&demo, "clean ~", 60, 15);
+    session.wait_for("to the Trash?");
+    session.press(ESCAPE);
+    session.wait_for("Space ticks");
+    session.press("s");
+    session.wait_for("Size ↓");
+    session.press("\x1b[C");
+    session.wait_for("▼ Work");
+    session.press("\x1b[B ");
+    session.wait_for("c cleans 25 items");
+    session.press("c");
+    session.wait_for("Move 25 items");
+    let text = session.terminal.text();
+    let (_, first) = text
+        .split_once("purgd doesn't know this one, so check it:")
+        .unwrap();
+    let path: String = first.lines().take(4).map(|line| line.trim()).collect();
+    let path = path.replace(' ', "");
+    let expected = format!("30MB~/Workoflastyear/{}", name.replace(' ', ""));
+    assert!(path.starts_with(&expected), "{path} in {text}");
+    session.press("q");
+    session.end();
 }
 
 #[test]

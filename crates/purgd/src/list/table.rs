@@ -153,6 +153,7 @@ impl List<'_> {
             Tick::None if self.tree.needs_look_inside(i) => yellow("[!]"),
             Tick::None if !self.tree.can_tick(i) => plain(""),
             Tick::None if group == Group::Review => yellow("[!]"),
+            Tick::None if group == Group::Unknown => dim("[!]"),
             Tick::None if group == Group::Safe => dim("[ ]"),
             Tick::None => plain("[ ]"),
         }

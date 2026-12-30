@@ -1,25 +1,27 @@
 //! The only thing that purgd writes during a scan.
 
-use std::collections::BTreeSet;
+mod error;
+mod saved;
+
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::fs::{DirBuilder, OpenOptions};
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::TransactionBehavior::Immediate;
-use rusqlite::{Connection, ErrorCode, Row, params};
+use rusqlite::{Connection, Row, params};
 use serde::{Serialize, Serializer};
 
 use crate::apps::{App, Logged};
 use crate::assess::Finding;
-use crate::engine::NoRow;
 use crate::failure::Failure;
-use crate::hidden::Hidden;
 use crate::walker::{DAY, clock, now};
+pub use error::StoreError;
+pub(crate) use saved::SavedScan;
 
 /// Add new steps at the end and never change one that was released.
 const MIGRATIONS: [&str; 10] = [
@@ -163,28 +165,6 @@ impl Action {
     }
 }
 
-/// Where a scan found something. It never says what, as that is judged again.
-#[derive(Default)]
-pub(crate) struct SavedScan {
-    /// What was scanned. Empty for everything.
-    pub folder: PathBuf,
-    pub time: i64,
-    /// Of [`Catalog::fingerprint`](crate::catalog::Catalog::fingerprint).
-    pub knowledge: u64,
-    pub items: BTreeSet<PathBuf>,
-    pub hidden: Hidden,
-    pub no_row: NoRow,
-}
-
-#[derive(Debug)]
-pub enum StoreError {
-    Create { path: PathBuf, source: io::Error },
-    Full,
-    Newer,
-    Damaged { path: PathBuf },
-    Database(rusqlite::Error),
-}
-
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         create_private(path).map_err(|source| match is_full(&source) {
@@ -225,88 +205,6 @@ impl Store {
             "INSERT INTO scans VALUES (?, ?, ?, ?, ?)",
             params![now(), used, safe, review, kept],
         )?;
-        Ok(())
-    }
-
-    /// Replaces the scan of the same place. One of everything replaces all, but one folder stands
-    /// next to it.
-    pub(crate) fn save_scan(&self, scan: &SavedScan) -> Result<()> {
-        let tx = self.db.unchecked_transaction()?;
-        for table in ["saved_scans", "places"] {
-            let query = format!("DELETE FROM {table} WHERE ? = x'' OR folder != x''");
-            tx.execute(&query, [bytes(&scan.folder)])?;
-        }
-        let hidden = serde_json::to_string(&scan.hidden).unwrap_or_default();
-        let no_row = serde_json::to_string(&scan.no_row).unwrap_or_default();
-        tx.execute(
-            "INSERT INTO saved_scans (folder, time, knowledge, hidden, no_row)
-                VALUES (?, ?, ?, ?, ?)",
-            params![
-                bytes(&scan.folder),
-                scan.time,
-                scan.knowledge as i64,
-                hidden,
-                no_row,
-            ],
-        )?;
-        let mut add = tx.prepare("INSERT OR REPLACE INTO places VALUES (?, ?)")?;
-        for path in &scan.items {
-            add.execute([bytes(&scan.folder), bytes(path)])?;
-        }
-        drop(add);
-        Ok(tx.commit()?)
-    }
-
-    /// The newest scan that covers this folder, or everything if it is empty. Only one that was made
-    /// with the same knowledge.
-    pub(crate) fn saved_scan(
-        &self,
-        folder: &Path,
-        now: i64,
-        knowledge: u64,
-    ) -> Result<Option<SavedScan>> {
-        let query = "SELECT folder, time, hidden, knowledge, no_row FROM saved_scans
-            ORDER BY time DESC";
-        let mut query = self.db.prepare(query)?;
-        let rows = query.query_map([], |row| {
-            let (hidden, no_row): (String, String) = (row.get(2)?, row.get(4)?);
-            Ok(SavedScan {
-                folder: OsString::from_vec(row.get(0)?).into(),
-                time: row.get(1)?,
-                knowledge: number(row, 3)?,
-                hidden: serde_json::from_str(&hidden).unwrap_or_default(),
-                no_row: serde_json::from_str(&no_row).unwrap_or_default(),
-                items: BTreeSet::new(),
-            })
-        })?;
-        let scans = rows.collect::<Result<Vec<_>, _>>()?.into_iter();
-        // A time that is still to come says nothing.
-        let mut scans = scans.filter(|scan| (0..DAY).contains(&(now - scan.time)));
-        let Some(mut scan) = scans.find(|scan| scan.covers(folder) && scan.knowledge == knowledge)
-        else {
-            return Ok(None);
-        };
-        let query = "SELECT path FROM places WHERE folder = ?";
-        let mut query = self.db.prepare(query)?;
-        let rows = query.query_map([bytes(&scan.folder)], |row| {
-            Ok(PathBuf::from(OsString::from_vec(row.get(0)?)))
-        })?;
-        scan.items = rows.collect::<Result<_, _>>()?;
-        Ok(Some(scan))
-    }
-
-    /// Something is back at this path, which the saved scans didn't see.
-    pub(crate) fn add_place(&self, path: &Path) -> Result<()> {
-        let mut query = self.db.prepare("SELECT folder FROM saved_scans")?;
-        let folders = query.query_map([], |row| Ok(OsString::from_vec(row.get(0)?)))?;
-        for folder in folders.collect::<Result<Vec<_>, _>>()? {
-            if path.starts_with(&folder) {
-                self.db.execute(
-                    "INSERT OR REPLACE INTO places VALUES (?, ?)",
-                    [folder.as_bytes(), bytes(path)],
-                )?;
-            }
-        }
         Ok(())
     }
 
@@ -433,13 +331,6 @@ impl Store {
     }
 }
 
-impl SavedScan {
-    fn covers(&self, folder: &Path) -> bool {
-        // Every path starts with an empty one.
-        folder.starts_with(&self.folder)
-    }
-}
-
 fn bytes(path: &Path) -> &[u8] {
     path.as_os_str().as_bytes()
 }
@@ -492,106 +383,12 @@ fn reviewed<'f>(finding: &'f Finding) -> (&'f [u8], i64, i64, i64, i64) {
     (path, device as i64, inode as i64, freed, finding.newest)
 }
 
-impl StoreError {
-    fn explained(self, path: &Path) -> Self {
-        if let Self::Database(error) = &self
-            && let Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) =
-                error.sqlite_error_code()
-        {
-            let path = path.to_owned();
-            return Self::Damaged { path };
-        }
-        // SQLite doesn't always say that the disk is full, such as when it can't create a file or
-        // the user has a quota.
-        let is_unclear = matches!(&self, Self::Database(error) if matches!(
-            error.sqlite_error_code(),
-            Some(ErrorCode::CannotOpen | ErrorCode::SystemIoFailure)
-        ));
-        match is_unclear && !has_room(&path.with_extension("test")) {
-            true => Self::Full,
-            false => self,
-        }
-    }
-}
-
 fn is_full(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         ErrorKind::StorageFull | ErrorKind::QuotaExceeded
     )
 }
-
-/// Tries it with more than what SQLite writes at once.
-fn has_room(path: &Path) -> bool {
-    let _ = fs::remove_file(path);
-    let file = File::create_new(path);
-    let written = file.and_then(|mut file| {
-        file.write_all(&[1; 1 << 16])?;
-        file.sync_all()
-    });
-    let _ = fs::remove_file(path);
-    !written.is_err_and(|error| is_full(&error))
-}
-
-impl From<rusqlite::Error> for StoreError {
-    fn from(error: rusqlite::Error) -> Self {
-        match error.sqlite_error_code() {
-            Some(ErrorCode::DiskFull) => Self::Full,
-            _ => Self::Database(error),
-        }
-    }
-}
-
-impl From<&StoreError> for Failure {
-    fn from(error: &StoreError) -> Self {
-        let (error, next) = match error {
-            StoreError::Full => (
-                "The disk is full, so purgd's history can't be saved.",
-                "Free some space first.",
-            ),
-            StoreError::Newer => (
-                "purgd's history is from a newer version.",
-                "Update purgd to use it.",
-            ),
-            StoreError::Create { path, source } => {
-                let error = format!("Can't create {}: {source}.", path.display());
-                return Self::new(error, "Check that you may write there.");
-            }
-            StoreError::Damaged { path } => {
-                let next = format!(
-                    "Move {} elsewhere to start a new one. You lose the list of what was cleaned and what you looked at, but nothing in the Trash.",
-                    path.display()
-                );
-                return Self::new("purgd's history is damaged.", next);
-            }
-            StoreError::Database(error) => match error.sqlite_error_code() {
-                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => (
-                    "purgd's history is in use by another purgd.",
-                    "Try again when it is done.",
-                ),
-                _ => {
-                    let error = format!("Can't use purgd's history: {error}.");
-                    return Self::new(error, "Check its permissions.");
-                }
-            },
-        };
-        Self::new(error, next)
-    }
-}
-
-impl From<StoreError> for Failure {
-    fn from(error: StoreError) -> Self {
-        Self::from(&error)
-    }
-}
-
-impl fmt::Display for StoreError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Failure::from(self).fmt(f)
-    }
-}
-
-impl std::error::Error for StoreError {}
 
 #[cfg(test)]
 mod tests {

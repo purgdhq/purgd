@@ -2205,7 +2205,7 @@ comes-back = false
 condition = "Only you know whether you need both, and a program can need this one"
 
 [copies.all]
-name = "Duplicates"
+name = "<file>, <number> copies"
 verdict = "review"
 what = "A file that you seem to have more than once. Every byte is compared before one moves"
 if-removed = "Only the copies that you tick go, and one always stays"

@@ -222,25 +222,27 @@ impl Found<'_> {
     pub fn all_of(&self, best: &Finding, others: &[&Finding]) -> Finding<'static> {
         let name = best.path.file_name().unwrap_or_default();
         let name = format!("{}, {} copies", name.to_string_lossy(), others.len() + 1);
-        let bytes = others.iter().map(|copy| copy.freed).sum();
-        self.for_copies(Some(name), bytes, best.newest)
-    }
-
-    /// One for all of them.
-    pub fn duplicates(&self, report: &Report) -> Finding<'static> {
-        self.for_copies(None, report.duplicates.bytes, 0)
-    }
-
-    fn for_copies(&self, name: Option<String>, bytes: u64, newest: i64) -> Finding<'static> {
         let mut entry = BUILT_IN.copies.all.clone();
-        entry.name = name.unwrap_or(entry.name);
+        entry.name = name;
         if let Some(why) = entry.condition.as_mut().filter(|_| self.has_copied_folders) {
             *why += ". Whole folders that are there twice are left out";
         }
+        let bytes = others.iter().map(|copy| copy.freed).sum();
         let (entry, id) = (Cow::Owned(entry), Default::default());
         Finding {
             clean: None,
-            ..Finding::new(Source::Copy, entry, PathBuf::new(), id, bytes, newest)
+            ..Finding::new(Source::Copy, entry, PathBuf::new(), id, bytes, best.newest)
+        }
+    }
+
+    /// For a row that stands for others and never goes itself.
+    pub fn row(name: String, bytes: u64) -> Finding<'static> {
+        let mut entry = Entry::default();
+        entry.name = name;
+        let (entry, id) = (Cow::Owned(entry), Default::default());
+        Finding {
+            clean: None,
+            ..Finding::new(Source::Unknown, entry, PathBuf::new(), id, bytes, 0)
         }
     }
 

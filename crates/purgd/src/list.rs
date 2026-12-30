@@ -31,8 +31,6 @@ pub struct List<'v> {
     head: Vec<Line>,
     /// How much is in the Trash, if this comes from a scan.
     trash: Option<Line>,
-    /// Above the question.
-    note: Option<Line>,
     /// The names are paths in a folder, so what they are is in the line below the list.
     is_folder: bool,
     /// What the names are.
@@ -112,7 +110,6 @@ impl<'v> List<'v> {
             tree,
             head: Vec::new(),
             trash: None,
-            note: None,
             is_folder,
             title,
             rest: None,
@@ -150,10 +147,14 @@ impl<'v> List<'v> {
         Self { has_boxes, ..self }
     }
 
-    /// The last row says how to choose among the duplicates.
-    pub fn with_duplicates(mut self) -> Self {
-        self.tree.add_duplicates();
+    /// Also what is in use, and where the duplicates are.
+    pub fn with_groups(mut self) -> Self {
+        self.tree.add_groups();
         self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tree.rows().is_empty()
     }
 
     pub fn hinting_duplicates(self) -> Self {
@@ -164,8 +165,8 @@ impl<'v> List<'v> {
         }
     }
 
-    pub fn with(self, note: Option<Line>, left: Vec<(PathBuf, Reason)>) -> Self {
-        Self { note, left, ..self }
+    pub fn with_left(self, left: Vec<(PathBuf, Reason)>) -> Self {
+        Self { left, ..self }
     }
 
     pub fn titled(self, title: &'static str) -> Self {
@@ -329,6 +330,9 @@ impl<'v> List<'v> {
             Key::Enter | Key::Right | Key::Char(' ') if self.tree.is_duplicates(i) => {
                 self.notice = Some("Choose them with purgd clean duplicates");
             }
+            Key::Enter if self.tree.is_all_in_use(i) => {
+                self.notice = Some("Programs have them open, so they stay for now.");
+            }
             Key::Escape => return Some(Press::Leave),
             Key::Char('c') if self.is_ticked() => return Some(Press::Check),
             Key::Up => self.at = self.at.saturating_sub(1),
@@ -390,7 +394,7 @@ impl<'v> List<'v> {
         let (i, found) = (self.here(), self.tree.found);
         let details = match &self.tree.node(i).what {
             What::Part(part) => found.explain_part(part),
-            What::Same(_) | What::Duplicates(_) => Ok(Details::default()),
+            What::Same(_) | What::InUse(_) | What::Duplicates(_) => Ok(Details::default()),
             What::Item(_) | What::Best(_) => {
                 let item = found.item(self.tree.finding(i));
                 comparing(engine, screen, &item, |progress| {
@@ -495,7 +499,7 @@ impl<'v> List<'v> {
                 What::Item(item) => drop(whole.insert(*item)),
                 What::Part(part) => parts.push(&part.finding),
                 What::Best(best) => parts.push(best),
-                What::Same(_) | What::Duplicates(_) => {}
+                What::Same(_) | What::InUse(_) | What::Duplicates(_) => {}
             }
         }
         let found = self.tree.found;

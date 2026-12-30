@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use purgd_core::assess::Finding;
 use purgd_core::catalog::{Clean, Verdict};
 use purgd_core::engine::{Details, Engine, Failure, Group, Item, Report, Sum, quote};
 use serde_json::{Value, json};
@@ -81,6 +82,15 @@ fn offer(item: &Item, details: &Details, short: &str, screen: &mut Screen) {
     }
 }
 
+/// The names of the programs, or how many they are.
+pub fn used_by(finding: &Finding) -> String {
+    let programs: Vec<_> = finding.in_use.iter().cloned().collect();
+    match programs.len() {
+        many if many > FEW => count(many, "program"),
+        _ => programs.join(", "),
+    }
+}
+
 /// What a clean leaves out, and why.
 fn stays(engine: &Engine, screen: &mut Screen) -> Outcome {
     let found = last_scan(engine, screen, None, false)?;
@@ -105,12 +115,12 @@ fn stays(engine: &Engine, screen: &mut Screen) -> Outcome {
     head.extend(origin.into_iter().filter(|span| !span.1.trim().is_empty()));
     let used = in_use.iter().flat_map(|i| {
         let finding = report.items[*i].finding;
-        let programs: Vec<_> = finding.in_use.iter().cloned().collect();
-        let programs = match programs.len() {
-            many if many > FEW => count(many, "program"),
-            _ => programs.join(", "),
-        };
-        stays_row(size(finding.freed), &finding.entry.name, programs, screen)
+        stays_row(
+            size(finding.freed),
+            &finding.entry.name,
+            used_by(finding),
+            screen,
+        )
     });
     let used = section("In use", "Close the program, then clean again.", used);
     let stays = no_row.stays.into_iter().flat_map(|stay| {

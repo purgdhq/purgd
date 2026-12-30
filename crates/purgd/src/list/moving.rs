@@ -251,12 +251,7 @@ impl List<'_> {
             Answer::None => (Style::Button, "Cancel"),
         });
         let buttons: Vec<_> = buttons.collect();
-        let width = screen.width.saturating_sub(1);
         let mut lines = Vec::new();
-        if let Some(note) = &self.note {
-            lines.extend(screen.fold(note.clone(), width));
-            lines.push(Vec::new());
-        }
         lines.extend(self.notes(screen));
         let keys = "Enter confirms, Esc edits the list";
         lines.extend(screen.question(&question, &more, &buttons, going.button, keys));

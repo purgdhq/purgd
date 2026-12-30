@@ -8,6 +8,8 @@ use purgd_core::catalog::Clean;
 use purgd_core::engine::{Found, Group, Order, Part, Report};
 use purgd_core::walker::now;
 
+use crate::text::count;
+
 /// What `Tree::nodes` holds. Nothing that is ticked is inside something else that is ticked.
 pub(super) struct Node<'v> {
     pub(super) what: What<'v>,
@@ -32,6 +34,8 @@ pub(super) enum What<'v> {
     Same(Box<Finding<'static>>),
     /// The copy in the best place, the first of them.
     Best(&'v Finding<'static>),
+    /// All that programs use, with the items inside. None of it can be ticked.
+    InUse(Box<Finding<'static>>),
     /// All duplicates, which have a list of their own.
     Duplicates(Box<Finding<'static>>),
 }
@@ -131,14 +135,30 @@ impl<'v> Tree<'v> {
         tree
     }
 
-    /// The last row, which only says where they are.
-    pub(super) fn add_duplicates(&mut self) {
-        if self.report.duplicates.items > 0 {
-            let all = What::Duplicates(Box::new(self.found.duplicates(self.report)));
-            self.top.push(self.nodes.len());
-            self.nodes.push(Node::new(all, None, false));
-            self.lay_out();
+    /// The last rows: what is in use, and where the duplicates are.
+    pub(super) fn add_groups(&mut self) {
+        let (found, report) = (self.found, self.report);
+        let in_use = report.in_use();
+        if !in_use.is_empty() {
+            let name = format!("In use, {}", count(in_use.len(), "item"));
+            let freed = in_use.iter().map(|i| (*i, report.items[*i].finding.freed));
+            let bytes = found.bytes(&freed.collect::<Vec<_>>());
+            let i = self.nodes.len();
+            self.top.push(i);
+            let all = What::InUse(Box::new(Found::row(name, bytes)));
+            self.nodes.push(Node::new(all, None, true));
+            let items = in_use.into_iter().map(What::Item);
+            let items = items.map(|what| Node::new(what, Some((i, 0)), false));
+            self.nodes.extend(items);
+            self.nodes[i].parts = Some((i + 1..self.nodes.len()).collect());
         }
+        if report.duplicates.items > 0 {
+            let all = Found::row("Duplicates".to_owned(), report.duplicates.bytes);
+            self.top.push(self.nodes.len());
+            let all = What::Duplicates(Box::new(all));
+            self.nodes.push(Node::new(all, None, false));
+        }
+        self.lay_out();
     }
 
     pub(super) fn node(&self, i: usize) -> &Node<'v> {
@@ -170,7 +190,7 @@ impl<'v> Tree<'v> {
         let mut top = self.top.clone();
         top.sort_by_key(|i| {
             let place = order.place(self.group(*i), self.finding(*i), now);
-            (self.is_duplicates(*i), place)
+            (self.is_duplicates(*i), self.is_all_in_use(*i), place)
         });
         self.top = top;
         self.lay_out();
@@ -181,7 +201,8 @@ impl<'v> Tree<'v> {
         match self.nodes[i].what {
             What::Item(item) => self.report.items[item].group,
             What::Part(_) => self.group(self.nodes[i].outer.unwrap_or_default()),
-            What::Same(_) | What::Best(_) | What::Duplicates(_) => Group::Review,
+            What::Same(_) | What::Best(_) => Group::Review,
+            What::InUse(_) | What::Duplicates(_) => Group::Kept,
         }
     }
 
@@ -189,7 +210,7 @@ impl<'v> Tree<'v> {
         match &self.nodes[i].what {
             What::Item(item) => self.report.items[*item].finding,
             What::Part(part) => &part.finding,
-            What::Same(all) | What::Duplicates(all) => all,
+            What::Same(all) | What::InUse(all) | What::Duplicates(all) => all,
             What::Best(best) => best,
         }
     }
@@ -198,14 +219,14 @@ impl<'v> Tree<'v> {
         match &self.nodes[i].what {
             What::Item(item) => self.report.items[*item].cannot_move,
             What::Part(part) => part.cannot_move,
-            What::Same(_) | What::Best(_) | What::Duplicates(_) => None,
+            _ => None,
         }
     }
 
     /// Whether purgd knows it and offers it, so that ticks on the whole are about all that is
     /// inside. Of everything else the user has to tick each thing themselves.
     pub(super) fn is_offered(&self, i: usize) -> bool {
-        self.group(i).can_go() && !self.is_same(i) && !self.is_duplicates(i)
+        self.group(i).can_go() && !self.is_same(i)
     }
 
     /// A file with its copies.
@@ -215,6 +236,16 @@ impl<'v> Tree<'v> {
 
     pub(super) fn is_duplicates(&self, i: usize) -> bool {
         matches!(self.nodes[i].what, What::Duplicates(_))
+    }
+
+    pub(super) fn is_all_in_use(&self, i: usize) -> bool {
+        matches!(self.nodes[i].what, What::InUse(_))
+    }
+
+    /// The row of all that is in use, or one in it.
+    pub(super) fn is_in_use(&self, i: usize) -> bool {
+        let outer = self.nodes[i].outer;
+        self.is_all_in_use(i) || outer.is_some_and(|outer| self.is_all_in_use(outer))
     }
 
     /// The only copy that isn't ticked, so it stays. The plan holds that too.
@@ -238,10 +269,10 @@ impl<'v> Tree<'v> {
         self.group(i) == Group::App && self.can_tick(i) && !is_file
     }
 
-    /// What this row stands for: all of an app, or all copies of a file.
+    /// What this row stands for: all of an app, all copies of a file, or all in use.
     pub(super) fn members(&self, i: usize) -> &[usize] {
         let parts = self.nodes[i].parts.as_deref();
-        let is_whole = self.group(i) == Group::App || self.is_same(i);
+        let is_whole = self.group(i) == Group::App || self.is_same(i) || self.is_all_in_use(i);
         parts.filter(|_| is_whole).unwrap_or_default()
     }
 
@@ -311,7 +342,7 @@ impl<'v> Tree<'v> {
 
     /// Whether it has a tick of its own.
     pub(super) fn can_tick(&self, i: usize) -> bool {
-        self.can_go(i) && !self.is_last_copy(i)
+        self.can_go(i) && !self.is_last_copy(i) && !self.is_in_use(i)
     }
 
     fn can_go(&self, i: usize) -> bool {

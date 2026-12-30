@@ -7,9 +7,9 @@ use crate::Outcome;
 use crate::duplicates;
 use crate::list::{End, List};
 use crate::screen::{
-    FEW, Line, Screen, bold, dim, green, look_first, next, plain, width_of_line, yellow,
+    Line, Screen, bold, dim, green, look_first, next, plain, width_of_line, yellow,
 };
-use crate::text::{count, names, size, width_of};
+use crate::text::{count, size};
 use get::took;
 pub use get::{One, end_if_stopped, find_one, in_progress, last_scan, progress, scan_now};
 
@@ -53,15 +53,15 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
         list = list
             .below(head.clone())
             .with_trash(trash.clone())
-            .with_duplicates()
+            .with_groups()
             .with_rest();
         if let Some(trash) = trash {
             head.splice(1..2, beside_scan(head[1].clone(), &trash, screen));
         }
-        let can_pick = screen.can_ask && !(items.is_empty() && report.duplicates.items == 0);
+        let can_pick = screen.can_ask && !list.is_empty();
         if !can_pick {
             screen.print_all(head);
-            print_all(&list, &found, &report, screen);
+            print_all(&list, &report, screen);
             advise(&found, &report, screen);
             return Ok(true);
         }
@@ -83,14 +83,11 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
 }
 
 /// Every item, for scripts and where nobody can press keys.
-fn print_all(list: &List, found: &Found, report: &Report, screen: &mut Screen) {
+fn print_all(list: &List, report: &Report, screen: &mut Screen) {
     let mut lines = Vec::new();
-    if !report.choose(&[], true).items.is_empty() || report.duplicates.items > 0 {
+    if !list.is_empty() {
         lines.push(Vec::new());
         lines.extend(list.lines(screen));
-    }
-    if let Some(note) = in_use_note(found, report, screen) {
-        lines.extend([Vec::new(), note]);
     }
     if report.not_compared > 0 {
         let files = count(report.not_compared, "file");
@@ -103,31 +100,6 @@ fn print_all(list: &List, found: &Found, report: &Report, screen: &mut Screen) {
         lines.extend([Vec::new(), vec![dim(text)]]);
     }
     screen.print_all(lines);
-}
-
-/// Names what would be in the list if no program used it, or says how much it is.
-pub fn in_use_note(found: &Found, report: &Report, screen: &Screen) -> Option<Line> {
-    let items = report.in_use();
-    let named = items.iter().map(|item| report.items[*item].finding);
-    let mut all: Vec<_> = named.clone().map(|f| f.entry.name.clone()).collect();
-    let (stay, they_are) = match all.len() {
-        0 => return None,
-        1 => ("stays", "it is"),
-        _ => ("stay", "they are"),
-    };
-    let who = names(&all, all.len(), " and ");
-    let text = format!("   {who} {stay}, because {they_are} in use.");
-    // Two with the same name would not say which.
-    all.sort_unstable();
-    all.dedup();
-    let is_clear = items.len() <= FEW && all.len() == items.len();
-    if is_clear && (screen.is_piped() || width_of(&text) < screen.width) {
-        return Some(vec![dim(text)]);
-    }
-    let freed: Vec<_> = items.iter().copied().zip(named.map(|f| f.freed)).collect();
-    let (number, bytes) = (count(items.len(), "item"), size(found.bytes(&freed)));
-    let text = format!("   {number}, {bytes}, {stay} because {they_are} in use.");
-    Some(vec![dim(text + "  See which: purgd explain")])
 }
 
 /// Cleans what was found in this scan.

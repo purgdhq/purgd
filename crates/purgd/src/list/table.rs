@@ -8,6 +8,7 @@ use purgd_core::engine::{Group, Order, Report};
 use super::List;
 use super::tree::{Tick, What};
 use crate::duplicates::COMMAND;
+use crate::explain::used_by;
 use crate::remove::about;
 use crate::scan::SMALL;
 use crate::screen::rows::{AGE, Columns, GAP, Place, Sorted, room_for_names};
@@ -63,8 +64,9 @@ impl List<'_> {
             Ok(path) if self.is_folder && !path.as_os_str().is_empty() => {
                 path.display().to_string()
             }
-            _ if self.is_folder && !self.tree.is_duplicates(i) => {
-                let name = finding.path.file_name().unwrap_or_default();
+            _ if self.is_folder
+                && let Some(name) = finding.path.file_name() =>
+            {
                 name.to_string_lossy().into_owned()
             }
             _ if finding.may_be_duplicate_of.is_some() => screen.in_home(&finding.path),
@@ -95,30 +97,49 @@ impl List<'_> {
         }
     }
 
-    /// Also for the copies in a closed row, so that nothing moves to the side.
+    /// Also for what is in a closed row, so that nothing moves to the side.
     pub(super) fn columns(&self, screen: &Screen) -> Columns {
         let (top, tree) = (self.tree.top(), &self.tree);
-        let copies = top.iter().filter(|i| tree.is_same(**i));
-        let copies = copies.flat_map(|i| tree.members(*i));
+        let groups = top
+            .iter()
+            .filter(|i| tree.is_same(**i) || tree.is_all_in_use(**i));
+        let inside = groups.flat_map(|i| tree.members(*i));
         let width = |i: &usize| width_of(&self.name(*i, screen)) + 2 * tree.node(*i).depth;
-        let widest = top.iter().chain(copies).map(width).max();
-        Columns::new(widest.unwrap_or(0), self.last_width(), screen)
+        let widest = top.iter().chain(inside).map(width).max();
+        Columns::new(widest.unwrap_or(0), self.last_width(screen), screen)
     }
 
-    fn last_width(&self) -> usize {
-        let mut top = self.tree.top().iter();
-        match top.any(|i| self.tree.is_duplicates(*i)) {
+    fn last_width(&self, screen: &Screen) -> usize {
+        let top = self.tree.top().iter();
+        let widths = top.map(|i| match self.tree.is_duplicates(*i) {
             true => COMMAND.len(),
+            false if self.tree.is_all_in_use(*i) => {
+                let items = self.tree.members(*i).iter();
+                let programs = items.map(|i| width_of(&used_by(self.tree.finding(*i))));
+                let widest = programs.max().unwrap_or(0);
+                // The card has all names, and the others in this column are more important.
+                let most = if screen.is_piped() {
+                    widest
+                } else {
+                    COMMAND.len()
+                };
+                widest.min(most)
+            }
             false => AGE,
-        }
+        });
+        widths.max().unwrap_or(0).max(AGE)
     }
 
     /// In the last column.
-    fn last(&self, i: usize, columns: &Columns) -> String {
+    fn last(&self, i: usize, is_open: bool, columns: &Columns) -> String {
         if self.tree.is_duplicates(i) {
             // A part of it is no command. The line below the list has it too.
             let command = columns.has_room(COMMAND).then_some(COMMAND);
             command.unwrap_or_default().to_owned()
+        } else if self.tree.is_all_in_use(i) {
+            if is_open { "Used by" } else { "" }.to_owned()
+        } else if self.tree.is_in_use(i) {
+            used_by(self.tree.finding(i))
         } else if self.tree.is_last_copy(i) {
             "kept".to_owned()
         } else if self.tree.is_same(i) {
@@ -146,7 +167,7 @@ impl List<'_> {
             self.tree.finding(i),
             self.mark(i, self.tree.tick(i, going), screen),
         );
-        let (name, last) = (self.name(i, screen), self.last(i, columns));
+        let (name, last) = (self.name(i, screen), self.last(i, node.is_open, columns));
         let mut row = columns.row(is_here, mark, finding.freed, place, &name, last);
         if self.tree.is_last_copy(i) {
             let spans = row[1..].iter_mut();
@@ -157,7 +178,7 @@ impl List<'_> {
 
     /// Green only ever means safe. What can't be ticked itself has no box.
     fn mark(&self, i: usize, tick: Tick, screen: &Screen) -> Span {
-        if !self.has_boxes {
+        if !self.has_boxes || self.tree.is_in_use(i) {
             return plain("");
         }
         let group = self.tree.group(i);
@@ -216,7 +237,9 @@ impl List<'_> {
         {
             return screen.about_row("", &about(app), "");
         }
-        if self.tree.is_duplicates(i) {
+        if self.tree.is_in_use(i) {
+            return screen.about_row("", "Quit the program, then press r to scan again", "");
+        } else if self.tree.is_duplicates(i) {
             return screen.about_row("", "Choose them with purgd clean duplicates", "");
         } else if self.tree.is_same(i) {
             return screen.about_row("", "They look the same, and one always stays", "");
@@ -268,21 +291,22 @@ impl List<'_> {
     /// Without keys: every item, each with its path.
     pub fn lines(&self, screen: &Screen) -> Vec<Line> {
         let going = self.tree.going_inside();
-        let widest = self.tree.top().iter();
-        let widest = widest.map(|i| width_of(&self.title_of(*i, screen))).max();
-        let columns = Columns::new(widest.unwrap_or(0), self.last_width(), screen);
         let all = self.tree.top().iter();
         let all = all.flat_map(|i| [std::slice::from_ref(i), self.tree.members(*i)].concat());
-        let rows = all.flat_map(|i| {
+        let all: Vec<_> = all.collect();
+        let width = |i: &usize| width_of(&self.title_of(*i, screen)) + 2 * self.tree.node(*i).depth;
+        let widest = all.iter().map(width).max();
+        let columns = Columns::new(widest.unwrap_or(0), self.last_width(screen), screen);
+        let rows = all.into_iter().flat_map(|i| {
             let place = Place {
                 depth: self.tree.node(i).depth,
                 ..Place::default()
             };
             let finding = self.tree.finding(i);
             let mark = self.mark(i, self.tree.tick(i, &going), screen);
-            let (name, last) = (self.title_of(i, screen), self.last(i, &columns));
+            let (name, last) = (self.title_of(i, screen), self.last(i, true, &columns));
             let row = columns.row(false, mark, finding.freed, place, &name, last);
-            match self.tree.is_duplicates(i) {
+            match finding.path.as_os_str().is_empty() {
                 true => vec![row],
                 false => screen.row_with_path(row, &screen.tidy(&finding.path)),
             }

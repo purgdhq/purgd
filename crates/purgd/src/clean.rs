@@ -7,7 +7,7 @@ use purgd_core::engine::{Choice, Engine, Failure, Found, Group, Reason, Report, 
 use crate::Outcome;
 use crate::duplicates;
 use crate::list::{End, List, as_json, reason};
-use crate::scan::{One, all_tidy, command, find_one, in_use_note, last_scan, scan_now};
+use crate::scan::{One, all_tidy, command, find_one, last_scan, scan_now};
 use crate::screen::{FEW, Line, Screen, Span, bold, dim, look_first, plain, yellow};
 use crate::text::{count, since, size};
 
@@ -53,13 +53,12 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         if choice.items.is_empty() || !can_ask && choice.ticked.is_empty() {
             return nothing(found, &report, &choice, &left, screen);
         }
-        let note = in_use_note(found, &report, screen).filter(|_| choice.is_all);
         let (items, ticked) = (&choice.items, &choice.ticked);
         let left = left.into_iter();
         let left = left.map(|(item, why)| (report.items[item].finding.path.clone(), why));
         let mut list = List::new(found, &report, items, ticked, subject.is_folder)
             .below(head(engine, &subject))
-            .with(note.clone(), left.collect());
+            .with_left(left.collect());
         if choice.is_all {
             list = list.hinting_duplicates();
         }
@@ -68,9 +67,8 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         }
         if !can_ask {
             if !screen.options.json {
-                let note = note.into_iter().flat_map(|note| [Vec::new(), note]);
                 let lines = head(engine, &subject).into_iter().chain([Vec::new()]);
-                let lines = lines.chain(list.lines(screen)).chain(note);
+                let lines = lines.chain(list.lines(screen));
                 screen.print_all(lines.collect());
             }
             let next = "Add --yes to clean Safe items without asking.";
@@ -235,9 +233,7 @@ fn nothing(
     }
     if choice.is_all {
         if !screen.options.quiet {
-            let note = in_use_note(found, report, screen);
-            let lines = [Some(all_tidy(found, report)), note];
-            screen.print_all(lines.into_iter().flatten().collect());
+            screen.print(all_tidy(found, report));
             if report.duplicates.items > 0 {
                 duplicates::advise("You have", report.duplicates.bytes, screen);
             }

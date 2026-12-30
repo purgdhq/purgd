@@ -365,9 +365,8 @@ fn what_is_in_use_stays() {
     demo.plain("explain pip").has(&["purgd clean pip\n"]);
     let _other = Running::holding(&demo.path(".cache/pip/a"));
     demo.refuses("clean pip --yes", &["sleep is using it"]);
-    let note = "   pip cache stays, because it is in use.\n";
-    demo.plain("scan").has(&["Safe 5 MB", note]);
-    demo.show("clean", Some(100), &[LEAVE]).has(&[note]);
+    let clean = demo.show("clean", Some(100), &[Key::Escape, LEAVE]);
+    assert!(!clean.text.contains("in use") && !clean.text.contains("pip"));
     demo.plain("explain")
         .has(&["In use  Close the program", "2 MB   pip cache   sleep\n"]);
     demo.plain("explain pip").has(&["!  In use by sleep"]);
@@ -1136,24 +1135,70 @@ fn history_never_says_not_moved_when_it_is_not_known() {
 }
 
 #[test]
-fn what_is_in_use_is_named_if_there_is_room() {
-    let demo = Demo::new();
+fn a_scan_has_a_row_for_what_is_in_use() {
+    let demo = with_duplicates();
     let hold = |path: &str| Running::holding(&demo.path(path));
-    let _others = [".cache/pip/a", ".npm/_cacache/a", ".cache/yarn/a"].map(hold);
-    let named = "   npm cache, pip cache and Yarn cache stay, because they are in use.\n";
-    let counted = " because they are in use.  See which: purgd explain";
-    demo.plain("scan").has(&[named]);
-    demo.show("clean", Some(100), &[LEAVE]).has(&[named]);
-    let narrow = demo.show("clean", Some(60), &[LEAVE]);
-    let words: Vec<_> = narrow.text.split_whitespace().collect();
-    let words = words.join(" ");
-    assert!(
-        words.contains("3 items, 6 MB, stay because they are in use."),
-        "{words}"
-    );
-    let _another = hold("dev/old-app/target/a");
-    demo.plain("scan")
-        .has(&["   4 items, 10 MB, stay", counted]);
+    let paths = [".cache/pip/a", ".npm/_cacache/a", "dev/old-app/target/a"];
+    let _programs = [paths.map(hold), paths.map(hold)];
+    let scan = demo.plain("scan");
+    scan.has(&[
+        "Safe 2 MB",
+        "          9 MB   In use, 3 items               Used by\n",
+        "          4 MB   │ Rust build output           sleep ",
+        "~/.npm/_cacache\n",
+    ]);
+    let at = |text: &str| scan.text.find(text).unwrap();
+    assert!(at("Unknown") < at("In use") && at("In use") < at("Duplicates "));
+    // The rows are all that was scanned.
+    let report = demo.engine.scan(&|_| {}).unwrap();
+    let report = report.report();
+    let rows = [
+        report.rows(purgd_core::engine::Order::Safest),
+        report.in_use(),
+        report.copies(),
+    ]
+    .concat();
+    let rows: u64 = rows.iter().map(|i| report.items[*i].finding.freed).sum();
+    let rest = report.no_row_bytes().unwrap();
+    assert_eq!(rows + rest, report.scanned_bytes);
+
+    let quit = "   Quit the program, then press r to scan again\n";
+    for columns in [50, 80, 100] {
+        let to_it = [Key::Up, Key::Down].map(|key| [key; 20]).concat();
+        let to_it = [&to_it[..], &[Key::Up]].concat();
+        let keys = [
+            SPACE,
+            YES,
+            Key::Right,
+            Key::Down,
+            SPACE,
+            YES,
+            SPACE,
+            Key::Escape,
+        ];
+        let shown = demo.show(
+            "scan",
+            Some(columns),
+            &[&to_it[..], &keys, &[LEAVE]].concat(),
+        );
+        shown.has(&[
+            " ›        9 MB ▶ In use, 3 items ",
+            "!  This can't be ticked. Enter says why.\n",
+            "!  Programs have them open, so they stay for now.\n",
+            "          9 MB ▼ In use, 3 items ",
+            " ›        4 MB   │ Rust build output ",
+            quit,
+            "In use by sleep",
+        ]);
+        let last = &shown.text[shown.text.rfind("Size").unwrap()..];
+        let ticks = last.matches("[✓]").count();
+        assert_eq!(ticks, 2, "{last}");
+        assert_eq!(last.contains("Used by"), columns > 62, "{last}");
+    }
+    // Nothing of it goes, and it is not lost where it was named.
+    demo.plain("clean --yes");
+    assert!(paths.iter().all(|path| demo.path(path).exists()));
+    demo.refuses("clean pip --yes", &["sleep is using it"]);
 }
 
 #[test]

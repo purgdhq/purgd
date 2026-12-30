@@ -6,13 +6,14 @@ mod table;
 mod tree;
 
 use std::collections::HashSet;
+use std::mem;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use purgd_core::clean::Plan;
-use purgd_core::engine::{Details, Engine, Failure, Found, Order, Reason, Report};
+use purgd_core::engine::{Details, Engine, Failure, Found, Group, Order, Reason, Report};
 
-use self::moving::Going;
+use self::moving::{Answer, Going};
 pub use self::moving::{as_json, reason};
 use self::table::Rest;
 use self::tree::{Tree, What};
@@ -50,6 +51,8 @@ pub struct List<'v> {
     left: Vec<(PathBuf, Reason)>,
     /// If so, the second line of the head says that it can be scanned again.
     is_plan: bool,
+    /// What needs a look is ticked too, only for the question that this starts with.
+    is_for_all: bool,
 }
 
 enum View {
@@ -75,6 +78,8 @@ enum Press {
     Open,
     Check,
     Move,
+    /// The same without what needs a look.
+    MoveSafe,
 }
 
 impl<'v> List<'v> {
@@ -101,6 +106,7 @@ impl<'v> List<'v> {
             has_no_tick: false,
             left: Vec::new(),
             is_plan: false,
+            is_for_all: false,
         };
         list.sort(Order::Safest);
         list
@@ -131,6 +137,34 @@ impl<'v> List<'v> {
     pub fn for_plan(self) -> Self {
         let is_plan = true;
         Self { is_plan, ..self }
+    }
+
+    /// The question that this starts with also offers what needs a look.
+    pub fn for_all(mut self) -> Self {
+        self.tree.tick_what_needs_a_look(true);
+        self.is_for_all = true;
+        self
+    }
+
+    /// From now on, only the user ticks what needs a look.
+    fn end_for_all(&mut self) {
+        if mem::take(&mut self.is_for_all) {
+            self.tree.tick_what_needs_a_look(false);
+        }
+    }
+
+    /// What was refused, and is still ticked.
+    fn refused(&self) -> Vec<(PathBuf, Reason)> {
+        let ticked: HashSet<_> = self
+            .tree
+            .ticked()
+            .map(|i| &self.tree.finding(i).path)
+            .collect();
+        let refused = self
+            .refused
+            .iter()
+            .filter(|(path, _)| ticked.contains(path));
+        refused.cloned().collect()
     }
 
     fn here(&self) -> usize {
@@ -200,6 +234,16 @@ impl<'v> List<'v> {
                     };
                     return Ok(End::Cleaned(self.clean(going, engine, screen)?));
                 }
+                Some(Press::MoveSafe) => {
+                    self.end_for_all();
+                    let going = self.checked(false, true, engine, screen)?;
+                    if screen.is_stopped {
+                        return Ok(End::Left);
+                    } else if !going.is_empty() {
+                        return Ok(End::Cleaned(self.clean(&going, engine, screen)?));
+                    }
+                    self.view = View::List;
+                }
             }
         }
         Ok(End::Left)
@@ -224,10 +268,18 @@ impl<'v> List<'v> {
             (View::Card(_), Key::Escape | Key::Enter | Key::Left) => self.view = View::List,
             (View::Card(_), _) => {}
             (View::Question(going), Key::Up | Key::Down) => going.moves.scroll(key == Key::Down),
-            (View::Question(_), Key::Escape) => self.view = View::List,
+            (View::Question(_), Key::Escape) => {
+                self.end_for_all();
+                self.refused = self.refused();
+                self.view = View::List;
+            }
             (View::Question(going), _) => {
-                let is_yes = turn(&mut going.button, key)?;
-                return Some(if is_yes { Press::Move } else { Press::Leave });
+                let answers = going.answers();
+                return match answers[turn(&mut going.button, answers.len(), key)?] {
+                    Answer::Safe => Some(Press::MoveSafe),
+                    Answer::All => Some(Press::Move),
+                    Answer::None => Some(Press::Leave),
+                };
             }
         }
         None
@@ -315,11 +367,38 @@ impl<'v> List<'v> {
         screen: &mut Screen,
     ) -> Result<(), Failure> {
         let going = self.checked(has_list, true, engine, screen)?;
+        if self.is_for_all {
+            let locked = self.locked();
+            self.refused.extend(locked);
+        }
+        if !going.has_choice {
+            self.end_for_all();
+        }
         self.view = match going.is_empty() {
-            true => View::List,
+            true => {
+                self.refused = self.refused();
+                View::List
+            }
             false => View::Question(going),
         };
         Ok(())
+    }
+
+    /// What belongs to the apps and can't be ticked, without what is inside of that.
+    fn locked(&self) -> Vec<(PathBuf, Reason)> {
+        let items = self.tree.report.items.iter();
+        let items = items.filter(|item| item.finding.app.is_some() && item.group != Group::App);
+        let locked: Vec<_> = items
+            .filter_map(|item| Some((&item.finding.path, self.tree.found.why_not(item)?)))
+            .collect();
+        let is_inside = |path: &PathBuf| {
+            let mut around = path.ancestors().skip(1);
+            around.any(|folder| locked.iter().any(|(other, _)| *other == folder))
+        };
+        let outer = locked.iter().filter(|(path, _)| !is_inside(path));
+        outer
+            .map(|(path, why)| ((*path).clone(), Failure::new(why.clone(), "").into()))
+            .collect()
     }
 
     /// Plans what is ticked, and keeps what of it can't go.

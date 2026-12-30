@@ -366,6 +366,15 @@ impl<'v> Tree<'v> {
         }
     }
 
+    /// All that belongs to apps and isn't Safe.
+    pub(super) fn tick_what_needs_a_look(&mut self, is_on: bool) {
+        for i in 0..self.nodes.len() {
+            if self.group(i) == Group::Review && self.can_tick(i) {
+                self.nodes[i].is_on = is_on;
+            }
+        }
+    }
+
     fn untick_inside(&mut self, i: usize) {
         let mut next: Vec<_> = self.nodes[i].parts.iter().flatten().copied().collect();
         while let Some(i) = next.pop() {

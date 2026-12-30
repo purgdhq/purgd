@@ -24,11 +24,30 @@ pub(super) struct Going {
     nodes: Vec<usize>,
     pub(super) moves: Moves,
     pub(super) button: usize,
+    /// Whether the user can leave out what needs a look.
+    pub(super) has_choice: bool,
+}
+
+/// What a button of the question stands for.
+#[derive(Clone, Copy)]
+pub(super) enum Answer {
+    /// Without what needs a look.
+    Safe,
+    All,
+    None,
 }
 
 impl Going {
     pub(super) fn is_empty(&self) -> bool {
         self.nodes.is_empty()
+    }
+
+    /// In the order of the buttons.
+    pub(super) fn answers(&self) -> &'static [Answer] {
+        match self.has_choice {
+            true => &[Answer::Safe, Answer::All, Answer::None],
+            false => &[Answer::All, Answer::None],
+        }
     }
 }
 
@@ -69,6 +88,8 @@ impl List<'_> {
         let order = nodes.iter().map(|i| places[&row_of(i)]).collect();
         let going = Going {
             moves: Moves::new(self.names(rows, screen), order, unknown),
+            has_choice: self.is_for_all
+                && nodes.iter().any(|i| self.tree.group(*i) == Group::Review),
             plan,
             nodes,
             button: 0,
@@ -189,7 +210,7 @@ impl List<'_> {
     fn below_question(&self, going: &Going, screen: &Screen) -> Vec<Line> {
         let bytes = size(self.bytes(going, |_| true));
         let apps = self.apps_in(going);
-        let (question, more, yes) = match &apps[..] {
+        let (mut question, more, yes) = match &apps[..] {
             [] => {
                 let what = format!("{}, {bytes}", count(going.moves.len(), "item"));
                 let question = [plain("Move "), bold(what), plain(" to the Trash?")];
@@ -210,7 +231,24 @@ impl List<'_> {
                 ([plain("Remove "), bold(what), plain("?")], more, "Remove")
             }
         };
-        let buttons = [(Style::Danger, yes), (Style::Button, "Cancel")];
+        let (whose, keep) = match self.tree.found.apps.len() {
+            1 => ("its", "Keep its data"),
+            _ => ("their", "Keep their data"),
+        };
+        if going.has_choice {
+            question = [
+                plain("Remove "),
+                bold(format!("everything, {bytes}")),
+                plain(format!(", or keep {whose} data?")),
+            ];
+        }
+        let buttons = going.answers().iter().map(|answer| match answer {
+            Answer::Safe => (Style::Danger, keep),
+            Answer::All if going.has_choice => (Style::Danger, "Remove everything"),
+            Answer::All => (Style::Danger, yes),
+            Answer::None => (Style::Button, "Cancel"),
+        });
+        let buttons: Vec<_> = buttons.collect();
         let width = screen.width.saturating_sub(1);
         let mut lines = Vec::new();
         if let Some(note) = &self.note {

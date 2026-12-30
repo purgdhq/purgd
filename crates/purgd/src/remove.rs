@@ -79,7 +79,11 @@ pub fn remove(engine: &Engine, screen: &mut Screen, args: &RemoveArgs) -> Outcom
             let next = "Add --yes to remove apps and their Safe items without asking.";
             return Err(Failure::new("Nothing was removed.", next));
         }
-        match list.open(false, engine, screen)? {
+        // A tool that deletes the data anyway leaves no choice.
+        if is_clear && found.apps.iter().all(|leaver| leaver.app.data.is_none()) {
+            list = list.for_all();
+        }
+        match list.open(is_clear, engine, screen)? {
             End::ScanAgain => {}
             End::Cleaned(is_whole) => return Ok(is_whole),
             End::Left => {

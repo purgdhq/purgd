@@ -34,7 +34,7 @@ impl Question {
             Key::Escape | Key::Char('n') => Some(Answer::No),
             Key::Char('q') => Some(Answer::Leave),
             _ => {
-                let is_yes = turn(&mut self.button, key)?;
+                let is_yes = turn(&mut self.button, 2, key)? == 0;
                 Some(if is_yes { Answer::Yes } else { Answer::No })
             }
         }

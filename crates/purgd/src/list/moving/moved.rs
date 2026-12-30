@@ -151,7 +151,7 @@ impl List<'_> {
         });
         let mut gone = Gone {
             going,
-            refused: self.left.iter().chain(&self.refused).cloned().collect(),
+            refused: [self.left.clone(), self.refused()].concat(),
             failed: failed.collect(),
             results,
             apps: Vec::new(),

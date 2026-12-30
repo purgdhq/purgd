@@ -79,7 +79,7 @@ pub fn update(engine: &Engine, screen: &mut Screen) -> Outcome {
     };
     let press = |button: &mut usize, key| match key {
         Key::Escape | Key::Char('n' | 'q') => Some(false),
-        _ => turn(button, key),
+        _ => turn(button, 2, key).map(|at| at == 0),
     };
     if screen.pick(&mut 0, &picture, &press) != Some(true) {
         return nothing(screen);

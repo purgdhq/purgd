@@ -1735,15 +1735,13 @@ fn the_whole_path_is_there_before_deleting_for_good() {
 /// purgd at the point where the system asks for the password, in the window that it writes to.
 fn at_the_password(demo: &Demo) -> Session {
     let mut session = Session::purgd(demo, "remove slack", 100, 30);
-    session.wait_for("c removes 1 item");
+    session.wait_for("or keep its data?");
     let terminal = ttyname(&session.theirs, Vec::new()).unwrap();
     let terminal = terminal.into_string().unwrap();
     let ask = format!("echo 'Password:' > {terminal}\nread -r answer < {terminal}\n");
     let ask = ask + "[ \"$answer\" = right ] || exit 126\n";
     fs::write(demo.fixture.root().join("password"), ask).unwrap();
-    session.press("c");
-    session.wait_for("Remove Slack, 317 kB?");
-    session.press("\x1b[D\r");
+    session.press("\r");
     session.wait_for("Password:");
     session
 }

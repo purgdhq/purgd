@@ -1679,7 +1679,8 @@ fn downloads_opens_and_only_ticked_files_go() {
         "[!]    2 MB   │ a.iso ",
         "[-]    3 MB ▼ Downloads ",
         "[✓]    2 MB   │ a.iso ",
-        "   purgd doesn't know this one, so make sure you check it:\n   !      2 MB   ~/Downloads/a.iso\n\n?  ",
+        "   purgd doesn't know this one, so make sure you check it:\n",
+        "\n   !      2 MB   ~/Downloads/a.iso\n\n?  ",
         "Move 1 item, 2 MB to",
         "✓     2 MB   ~/Downloads/a.iso\n",
         "✓  Moved 2 MB, 1 item to the Trash",
@@ -2052,9 +2053,19 @@ fn a_check_that_is_stopped_asks_nothing() {
 fn remove_shows_all_of_an_app_and_asks_once() {
     let demo = Demo::with_apps();
     // Nothing goes without a yes.
-    for keys in [&[LEAVE][..], &[CLEAN, LEAVE]] {
+    let cancel = [Key::Right, Key::Right, YES];
+    for keys in [&[LEAVE][..], &cancel, &[Key::Escape, CLEAN, LEAVE]] {
         demo.show("remove slack", Some(90), keys).has(&[
-            "Slack  9 MB  Installed with apt.",
+            "   Slack  9 MB  Installed with apt.\n\n        317 kB   Slack ",
+            "\n   !      6 MB   Slack settings and data  to the Trash\n",
+            "\n   !      3 MB   Slack cache              to the Trash\n\n",
+            "?  Remove everything, 9 MB, or keep its data?\n   The app can't be restored",
+            "\n  [ Keep its data ]    Remove everything      Cancel",
+            "Nothing was removed.",
+        ]);
+    }
+    for keys in [&[Key::Escape, LEAVE][..], &[Key::Escape, CLEAN, LEAVE]] {
+        demo.show("remove slack", Some(90), keys).has(&[
             "[✓]  317 kB   The app itself ",
             "[!]    6 MB ▶ Slack settings and data ",
             "slack-desktop from apt, nothing else needs it",
@@ -2070,7 +2081,7 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     demo.refuses("remove --yes", &["needs the name of an app"]);
     assert!(!demo.fixture.root().join("removed").exists());
 
-    let cache = [Key::Down, Key::Down, SPACE, CLEAN, YES];
+    let cache = [Key::Escape, Key::Down, Key::Down, SPACE, CLEAN, YES];
     let shown = demo.show("remove slack", Some(90), &cache);
     shown.has(&[
         "?  Remove Slack, 3 MB?\n   The app can't be restored from the Trash.",
@@ -2093,6 +2104,56 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     demo.add(".cache/slack/a", 3_000_000);
     let shown = demo.show("remove", Some(90), &[YES, LEAVE]);
     assert!(!shown.text.contains("Path "), "{}", shown.text);
+}
+
+/// Safety rule 3: what needs a look only goes with the button that says so.
+#[test]
+fn the_question_can_keep_the_data_of_an_app() {
+    let both = [".config/Slack/storage", ".cache/slack"];
+    for (keys, stays, text) in [
+        (
+            &[YES][..],
+            true,
+            "✓  Removed Slack, 317 kB\n   Its other files stayed, 9 MB.",
+        ),
+        (&[Key::Right, YES], false, "✓  Removed Slack, 9 MB\n"),
+    ] {
+        let demo = Demo::with_apps();
+        let shown = demo.show("remove slack", Some(60), keys);
+        assert!(shown.has(&[text]).is_done);
+        assert!(both.iter().all(|path| demo.path(path).exists() == stays));
+    }
+    let demo = Demo::with_apps();
+    demo.show("remove slack clock", Some(90), &[YES])
+        .has(&["or keep their data?", "✓  Removed Slack and Clock, "]);
+    assert!(both.iter().all(|path| demo.path(path).exists()));
+
+    // What has to stay says why, and "everything" leaves it.
+    let rules = "[[entry]]\npath = '~/.config/Slack/mine'\nprotect = true\n";
+    let protected = || {
+        let fixture = Fixture::new().with_apps();
+        let demo = Demo::of(fixture.text("me/.config/purgd/rules.toml", rules));
+        demo.add(".config/Slack/mine/a", 1);
+        demo
+    };
+    let demo = protected();
+    let shown = demo.show("remove slack", Some(200), &[Key::Right, YES]);
+    let why = "!  ~/.config/Slack stays. Can't be cleaned as a whole, \
+        because this has to stay:\n   ~/.config/Slack/mine\n";
+    shown.has(&[why, "Remove everything, 3 MB, or"]);
+    assert!(shown.is_done && demo.path(both[0]).exists() && !demo.path(both[1]).exists());
+    // With nothing left to choose, it is the usual question.
+    let demo = protected();
+    fs::remove_dir_all(demo.path(".cache/slack")).unwrap();
+    let shown = demo.show("remove slack", Some(200), &[YES]);
+    shown.has(&[why, "?  Remove Slack, 317 kB?"]);
+    assert!(shown.is_done && !shown.text.contains("Keep its data"));
+
+    let demo = Demo::with_apps();
+    let _running = Running::holding(&demo.path(".config/Slack/storage"));
+    let shown = demo.show("remove slack", Some(200), &[Key::Right, YES]);
+    shown.has(&["!  ~/.config/Slack stays. ", "Remove everything, 3 MB, or"]);
+    assert!(demo.path(both[0]).exists() && !demo.path(both[1]).exists());
 }
 
 /// Safety rule 3: what an app left is ticked at once, but not what has to stay.
@@ -2121,11 +2182,10 @@ fn an_app_image_is_moved_and_not_removed_with_a_tool() {
     let fixture = Fixture::new().with_apps();
     let fixture = fixture.text("me/Applications/Cider.AppImage", start);
     let demo = Demo::of(fixture);
-    let shown = demo.show("remove cider", Some(90), &[CLEAN, YES]);
+    let shown = demo.show("remove cider", Some(90), &[YES]);
     shown.has(&[
         "  An AppImage.",
-        "Cider.AppImage\n",
-        "┃ c cleans 1 item",
+        "4 kB   Cider\n",
         "to the Trash?",
         "✓  Moved ",
     ]);
@@ -2163,8 +2223,8 @@ fn remove_with_yes_takes_only_the_named_apps() {
             &["!  slack-desktop from apt, these go too: plugin"],
         );
         // The question names it.
-        let shown = demo.show("remove slack", Some(90), &[CLEAN, LEAVE]);
-        shown.has(&["these go too: plugin", "Slack, plugin  removed with apt"]);
+        let shown = demo.show("remove slack", Some(90), &[LEAVE]);
+        shown.has(&["Slack, plugin            removed with apt"]);
     };
     with_plugin("remove clock slack --yes");
 
@@ -2194,13 +2254,11 @@ fn the_question_says_that_a_snap_loses_its_data() {
         "remove notes",
         &["notes from Snap", "its data goes too, 6 MB"],
     );
-    with_data
-        .show("remove notes", Some(200), &[CLEAN, YES])
-        .has(&[
-            "Its data goes too, 6 MB, for everyone on this computer, and can't be restored.",
-            "✓  Removed Notes, 9 MB",
-            "snap kept a copy of the data of Notes. To get it back: sudo snap restore 7",
-        ]);
+    with_data.show("remove notes", Some(200), &[YES]).has(&[
+        "Its data goes too, 6 MB, for everyone on this computer, and can't be restored.",
+        "✓  Removed Notes, 9 MB",
+        "snap kept a copy of the data of Notes. To get it back: sudo snap restore 7",
+    ]);
     // What only root can read is data too, and no size is all of it then.
     let locked = |fixture: Fixture| Demo::of(fixture.unreadable_dir("var/snap/notes/common"));
     let unseen = locked(snap());
@@ -2210,9 +2268,8 @@ fn the_question_says_that_a_snap_loses_its_data() {
     );
     unseen.add("snap/notes/common/a", 6_000_000);
     let question = "Its data goes too, at least 6 MB, for everyone";
-    let keys = [CLEAN, LEAVE];
     unseen
-        .show("remove notes", Some(200), &keys)
+        .show("remove notes", Some(200), &[LEAVE])
         .has(&[question]);
     unseen.refuses("remove notes", &["its data goes too, at least 6 MB"]);
 

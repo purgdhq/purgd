@@ -143,7 +143,8 @@ impl Found<'_> {
         Ok(details)
     }
 
-    fn why_not(&self, item: &Item) -> Option<String> {
+    /// Why it can't go, if so.
+    pub fn why_not(&self, item: &Item) -> Option<String> {
         let finding = item.finding;
         match (item.group, &finding.entry.tool_command) {
             (Group::Kept, _) if finding.source == Source::UserRule => {

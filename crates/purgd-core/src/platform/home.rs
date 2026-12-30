@@ -1,5 +1,6 @@
 use std::env;
 use std::ffi::{OsStr, OsString};
+use std::ops::Range;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -30,6 +31,9 @@ const LISTS: [(&str, &str, u8); 6] = [
     ("TORCH_HOME", "TORCH_HOME", 0),
     ("HF_HOME", "HF_HOME", 0),
 ];
+
+/// The numbers of users who are people. The system is below, `nobody` and services are above.
+pub(crate) const PEOPLE: Range<u32> = 1000..60_000;
 
 #[derive(Clone, Debug)]
 pub struct Home {

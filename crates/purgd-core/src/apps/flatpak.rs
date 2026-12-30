@@ -6,15 +6,15 @@ use super::{
     App, Computer, Entry, Folder, Installed, Leaving, Result, Tool, programs_in, scan, with_parts,
 };
 use crate::catalog::capital;
-use crate::leftovers::is_plain;
+use crate::leftovers::{flatpak, is_plain};
 use crate::platform::{OpenFiles, folders_in, is_folder, is_missing, modified};
 use crate::run::{Ended, as_root, in_terminal};
 
 /// Where the apps of this tool are.
 fn apps(tool: Tool, computer: Computer) -> PathBuf {
     let folder = match tool {
-        Tool::FlatpakUser => computer.home.data().join("flatpak"),
-        _ => computer.root.join("var/lib/flatpak"),
+        Tool::FlatpakUser => flatpak::for_user(computer.home),
+        _ => flatpak::for_all(computer.root),
     };
     folder.join("app")
 }
@@ -35,8 +35,7 @@ pub(super) fn add_all(installed: &mut Installed, computer: Computer) {
         let folder = apps(tool, computer);
         for id in folders_in(&folder).into_iter().filter(|id| is_plain(id)) {
             let place = folder.join(&id);
-            let menu = place.join("current/active/export/share/applications");
-            let entry = Entry::read(&menu.join(format!("{id}.desktop")));
+            let entry = Entry::read(&flatpak::entry(&place, &id));
             let Some(entry) = entry.filter(|entry| !entry.is_hidden) else {
                 continue;
             };
@@ -81,8 +80,7 @@ pub(super) fn is_elsewhere(app: &App, computer: Computer) -> bool {
         tool,
         ..app.clone()
     };
-    let more = computer.root.join("etc/flatpak/installations.d");
-    is_there(&other, computer) || !is_missing(&more)
+    is_there(&other, computer) || flatpak::has_more(computer.root)
 }
 
 /// What an app keeps in the home, if it is sure that only this one does.

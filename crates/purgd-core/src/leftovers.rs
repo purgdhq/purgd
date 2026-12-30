@@ -14,7 +14,7 @@ use crate::catalog::{BUILT_IN, Catalog, Entry, capital};
 use crate::platform::{FileId, Home, Mount, OpenFiles, entries, id_of, on_disk};
 use crate::walker::Scan;
 
-mod flatpak;
+pub(crate) mod flatpak;
 mod kernels;
 pub(crate) mod versions;
 pub(crate) use flatpak::name_apps;

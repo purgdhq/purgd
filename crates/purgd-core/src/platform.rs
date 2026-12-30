@@ -16,6 +16,7 @@ pub use files::FileId;
 pub(crate) use files::{BLOCK, FileState, entries, folders_in, id_of};
 pub(crate) use files::{is_folder, is_hidden, is_missing, modified, on_disk};
 pub use home::Home;
+pub(crate) use home::PEOPLE;
 pub use mounts::{Mount, MountKind, Space, current_mounts, parse_mounts, space};
 pub(crate) use mounts::{is_local_disk, mount_holding, other_places, unescape};
 pub use open_files::OpenFiles;

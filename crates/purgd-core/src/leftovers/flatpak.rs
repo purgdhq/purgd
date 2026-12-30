@@ -11,7 +11,7 @@ use super::{Inside, Places, filled, finding};
 use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Verdict, capital};
 use crate::key_file::KeyFile;
-use crate::platform::{Home, id_of, is_missing};
+use crate::platform::{Home, PEOPLE, id_of, is_missing};
 use crate::walker::Scan;
 
 #[derive(Default)]
@@ -27,14 +27,35 @@ struct Part {
     metadata: KeyFile,
 }
 
+/// What is installed for everyone.
+pub(crate) fn for_all(root: &Path) -> PathBuf {
+    root.join("var/lib/flatpak")
+}
+
+/// What is installed for one user.
+pub(crate) fn for_user(home: &Home) -> PathBuf {
+    home.data().join("flatpak")
+}
+
+/// There can be more in places that purgd doesn't look at.
+pub(crate) fn has_more(root: &Path) -> bool {
+    !is_missing(&root.join("etc/flatpak/installations.d"))
+}
+
+/// The entry in the menu of the app that is in this folder.
+pub(crate) fn entry(app: &Path, id: &str) -> PathBuf {
+    let menu = app.join("current/active/export/share/applications");
+    menu.join(format!("{id}.desktop"))
+}
+
 /// One item for each installation, as one command removes all of them.
 pub fn unused_runtimes(places: &Places, scan: &Scan, catalog: &Catalog) -> Vec<Finding<'static>> {
     // Apps in other installations could need any runtime, and flatpak doesn't look at them.
-    if !is_missing(&places.root.join("etc/flatpak/installations.d")) {
+    if has_more(places.root) {
         return Vec::new();
     }
-    let of = |home: &Home| Installation::read(&home.data().join("flatpak"));
-    let system = Installation::read(&places.root.join("var/lib/flatpak"));
+    let of = |home: &Home| Installation::read(&for_user(home));
+    let system = Installation::read(&for_all(places.root));
     let (Ok(system), Ok(user)) = (system, of(places.home)) else {
         return Vec::new();
     };
@@ -87,15 +108,9 @@ pub(crate) fn name_apps(places: &Places, findings: &mut [Finding]) {
 
 /// From its entry in the menu. `None` if it isn't installed any more.
 fn app_name(places: &Places, id: &str) -> Option<String> {
-    let user = places.home.data().join("flatpak");
-    let installations = [user, places.root.join("var/lib/flatpak")];
+    let installations = [for_user(places.home), for_all(places.root)];
     installations.iter().find_map(|folder| {
-        let shared = folder
-            .join("app")
-            .join(id)
-            .join("current/active/export/share");
-        let entry = shared.join("applications").join(format!("{id}.desktop"));
-        let entry = KeyFile::read(&entry).ok()?;
+        let entry = KeyFile::read(&entry(&folder.join("app").join(id), id)).ok()?;
         let name = entry.get("Desktop Entry", "Name")?;
         (!name.is_empty()).then(|| name.to_owned())
     })
@@ -103,7 +118,7 @@ fn app_name(places: &Places, id: &str) -> Option<String> {
 
 /// Not of the system, or of a service.
 fn is_of_a_person(home: &Home) -> bool {
-    fs::symlink_metadata(&home.path).is_ok_and(|meta| (1000..60000).contains(&meta.uid()))
+    fs::symlink_metadata(&home.path).is_ok_and(|meta| PEOPLE.contains(&meta.uid()))
 }
 
 impl Installation {

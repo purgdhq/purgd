@@ -14,7 +14,7 @@ use super::{
 };
 use crate::catalog::Catalog;
 use crate::failure::Failure;
-use crate::platform::{OpenFiles, entries, folders_in, is_missing, modified, on_disk};
+use crate::platform::{OpenFiles, PEOPLE, entries, folders_in, is_missing, modified, on_disk};
 use crate::run::{Ended, Output, output};
 use crate::walker::NEVER;
 
@@ -197,8 +197,7 @@ fn has_other_people(computer: Computer) -> bool {
     let people = String::from_utf8_lossy(&people);
     let mut listed = people.lines().filter_map(|line| {
         let fields: Vec<_> = line.split(':').collect();
-        // Above are `nobody` and what services use.
-        let is_person = (1000..60_000).contains(&fields.get(2)?.parse::<u32>().ok()?);
+        let is_person = PEOPLE.contains(&fields.get(2)?.parse::<u32>().ok()?);
         let home = computer.root.join(fields.get(5)?.trim_start_matches('/'));
         is_person.then_some(home)
     });

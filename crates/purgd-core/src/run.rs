@@ -141,9 +141,7 @@ fn output_with(
 
 fn end_all(program: &mut Child) {
     // Until it is waited for, no other program can get its number.
-    if let Some(group) = i32::try_from(program.id()).ok().and_then(Pid::from_raw) {
-        let _ = kill_process_group(group, Signal::KILL);
-    }
+    let _ = kill_process_group(Pid::from_child(program), Signal::KILL);
     let _ = program.wait();
 }
 
@@ -263,9 +261,7 @@ pub fn end_agent() {
         return;
     };
     // This way it first shows again what is typed.
-    if let Some(id) = i32::try_from(agent.id()).ok().and_then(Pid::from_raw) {
-        let _ = kill_process(id, Signal::TERM);
-    }
+    let _ = kill_process(Pid::from_child(&agent), Signal::TERM);
     let end = Instant::now() + Duration::from_millis(500);
     while Instant::now() < end && matches!(agent.try_wait(), Ok(None)) {
         thread::sleep(Duration::from_millis(5));

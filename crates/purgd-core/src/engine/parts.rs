@@ -48,6 +48,12 @@ fn is_offered(finding: &Finding) -> bool {
     finding.source != Source::Unknown && !finding.verdict.stays() && !finding.is_main_folder()
 }
 
+/// The paths that have a row of their own in the list.
+fn with_rows<'r>(report: &'r Report) -> HashSet<&'r Path> {
+    let rows = report.rows(Order::Largest).into_iter();
+    rows.map(|i| &*report.items[i].finding.path).collect()
+}
+
 impl Found<'_> {
     /// Never what is private: of that only the size is known.
     pub fn opens(&self, item: &Item) -> bool {
@@ -84,14 +90,13 @@ impl Found<'_> {
 
     /// How many folders and files [`parts`](Self::parts) would have, without a look at any of them.
     pub fn count_inside(&self, folder: &Path, report: &Report) -> (usize, usize) {
-        let rows = report.rows(Order::Largest).into_iter();
-        let rows: HashSet<_> = rows.map(|i| &report.items[i].finding.path).collect();
+        let rows = with_rows(report);
         let (mut folders, mut files) = (0, 0);
         for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if !rows.contains(&entry.path()) {
+            if !rows.contains(&*entry.path()) {
                 folders += usize::from(kind.is_dir());
                 files += usize::from(kind.is_file());
             }
@@ -101,8 +106,7 @@ impl Found<'_> {
 
     fn parts_of(&self, whole: &Finding) -> Result<Vec<Part>> {
         let report = self.report();
-        let rows = report.rows(Order::Largest).into_iter();
-        let rows: HashSet<_> = rows.map(|i| &report.items[i].finding.path).collect();
+        let rows = with_rows(&report);
         let mut parts = self.with_folder(&whole.path, |found, at| {
             let known = found.known_in(&whole.path);
             let folders = (0..).zip(&found.scan.folders);
@@ -120,7 +124,7 @@ impl Found<'_> {
                 let known = known.get(&*entry.file_name()).unwrap_or(&nothing);
                 // A link takes no space, and what it leads to is somewhere else.
                 let is_part = meta.is_file() || meta.is_dir();
-                if !is_part || rows.contains(&entry.path()) {
+                if !is_part || rows.contains(&*entry.path()) {
                     return None;
                 }
                 let folder = folders.get(&id_of(&meta));

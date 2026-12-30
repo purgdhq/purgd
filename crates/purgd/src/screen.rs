@@ -279,16 +279,20 @@ impl Screen {
     }
 
     fn next_step(&self, title: Span, command: &str) -> Vec<Line> {
-        let bar = if self.is_fancy { "┃ " } else { "" };
-        let bar = Span(title.0, bar.to_owned());
-        let used = bar.width() + title.width() + 2 + width_of(command);
+        self.with_command(title.0, &[title], "  ", command)
+    }
+
+    /// Below the title if there is no room beside it.
+    fn with_command(&self, shade: Style, title: &[Span], gap: &str, command: &str) -> Vec<Line> {
+        let bar = Span(shade, if self.is_fancy { "┃ " } else { "" }.to_owned());
+        let start = [std::slice::from_ref(&bar), title].concat();
+        let used = start.iter().map(Span::width).sum::<usize>() + gap.len() + width_of(command);
         let command = bold(command);
         // A picture never uses the last column.
-        let lines = match self.is_terminal && used >= self.width {
-            true => vec![vec![bar.clone(), title], vec![bar, command]],
-            false => vec![vec![bar, title, plain("  "), command]],
-        };
-        [vec![Vec::new()], lines].concat()
+        match self.is_terminal && used >= self.width {
+            true => vec![Vec::new(), start, vec![bar, command]],
+            false => vec![Vec::new(), [start, vec![plain(gap), command]].concat()],
+        }
     }
 
     pub fn advise(&mut self, title: Span, command: &str) {
@@ -349,18 +353,10 @@ impl Screen {
 
     /// As one sentence that ends with the command.
     pub fn advise_with(&mut self, shade: fn(String) -> Span, title: &[Span], command: &str) {
-        if self.options.quiet {
-            return;
+        if !self.options.quiet {
+            let Span(shade, _) = shade(String::new());
+            self.print_all(self.with_command(shade, title, " ", command));
         }
-        let bar = shade(if self.is_fancy { "┃ " } else { "" }.to_owned());
-        let start = [std::slice::from_ref(&bar), title].concat();
-        let used: usize = start.iter().map(Span::width).sum();
-        let is_narrow = self.is_terminal && used + 1 + width_of(command) >= self.width;
-        let lines = match is_narrow {
-            true => vec![start, vec![bar, bold(command)]],
-            false => vec![[start, vec![plain(" "), bold(command)]].concat()],
-        };
-        self.print_all([vec![Vec::new()], lines].concat());
     }
 
     /// The first line of the first part is a heading.

@@ -1,14 +1,13 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::time::SystemTime;
 
-use common::{disk, walk};
+use common::disk;
 use purgd_core::assess::Finding;
-use purgd_core::catalog::{Catalog, Clean, Verdict};
-use purgd_core::leftovers::{Places, old_snaps};
-use purgd_core::platform::{Family, Home, Mount, OpenFiles, parse_mounts};
+use purgd_core::catalog::{Clean, Verdict};
+use purgd_core::leftovers::old_snaps;
+use purgd_core::platform::{Mount, OpenFiles, parse_mounts};
 use purgd_fixtures::Fixture;
 
 const SNAPS: &str = "var/lib/snapd/snaps";
@@ -30,22 +29,10 @@ fn find(
     mounts: &[Mount],
     open: &OpenFiles,
 ) -> Vec<Finding<'static>> {
-    let root = system.root();
-    let home = Home::new(root.join("home/me"));
-    let mut catalog = Catalog::new(&home, Family::Apt);
-    let path = system.outside().join("rules.toml");
-    fs::write(&path, rules).unwrap();
-    catalog.load_rules(&path);
-    assert!(catalog.rules_error().is_none());
-    let homes = [home.clone(), home];
-    let scan = walk(std::slice::from_ref(&root), &homes, &[]);
-    let places = Places {
-        root: &root,
-        home: &homes[0],
-        homes: &homes,
-        mounts,
-    };
-    let mut found = old_snaps(&places, &scan, &catalog, open);
+    let homes = ["home/me"; 2];
+    let mut found = common::leftovers(system, homes, mounts, rules, |places, scan, catalog| {
+        old_snaps(places, scan, catalog, open)
+    });
     found.sort_by(|a, b| a.path.cmp(&b.path));
     found
 }

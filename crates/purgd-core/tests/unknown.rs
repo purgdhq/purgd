@@ -7,14 +7,13 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use common::{engine, home};
+use common::{engine, home, moved, write_rules};
 use purgd_core::clean::Plan;
 use purgd_core::engine::{Engine, Found, Group, Item, Order, Part, Picked, Report};
 use purgd_core::platform::{Home, parse_mounts};
-use purgd_core::store::{Action, Status};
 use purgd_fixtures::Fixture;
 
 const PART: u64 = 200_000;
@@ -71,12 +70,6 @@ fn part<'p>(parts: &'p [Part], name: &str) -> &'p Part {
 fn picked(part: &Part) -> Picked<'_> {
     let was_seen = true;
     Picked { part, was_seen }
-}
-
-fn moved(engine: &Engine, plan: &Plan) -> Vec<PathBuf> {
-    let all = engine.clean(plan, &mut |_| {}).unwrap();
-    let is_done = |action: &&Action| action.result == Status::Done;
-    all.iter().filter(is_done).map(|a| a.path.clone()).collect()
 }
 
 /// A plan for what this path is, whether it is a row or in one, with every tick that there is.
@@ -219,13 +212,8 @@ fn opening_shows_every_child_once_at_any_depth() {
 fn what_is_locked_never_goes() {
     let fixture = mixed();
     let home = home(&fixture);
-    let rules = home.join(".config/purgd/rules.toml");
-    fs::create_dir_all(rules.parent().unwrap()).unwrap();
-    fs::write(
-        &rules,
-        "[[entry]]\npath = '~/Spiele/one/data'\nprotect = true\n",
-    )
-    .unwrap();
+    let rule = "[[entry]]\npath = '~/Spiele/one/data'\nprotect = true\n";
+    write_rules(&fixture, rule);
     let engine = engine(&fixture);
     let found = engine.scan(&|_| {}).unwrap();
     for path in [
@@ -335,14 +323,8 @@ fn a_private_folder_does_not_open_at_any_depth() {
 #[test]
 fn no_rule_reaches_into_a_main_folder() {
     let fixture = mixed();
-    let home = home(&fixture);
-    let rules = home.join(".config/purgd/rules.toml");
-    fs::create_dir_all(rules.parent().unwrap()).unwrap();
-    fs::write(
-        &rules,
-        "[[entry]]\npath = '~/Documents/report'\nverdict = 'safe'\n",
-    )
-    .unwrap();
+    let rule = "[[entry]]\npath = '~/Documents/report'\nverdict = 'safe'\n";
+    write_rules(&fixture, rule);
     assert!(engine(&fixture).rules_error().is_some());
 }
 
@@ -400,29 +382,27 @@ fn nothing_ticks_it_but_the_user_who_saw_it() {
 /// Safety rule 4.
 #[test]
 fn what_changed_since_the_list_stays() {
-    type Change = fn(&Path);
+    type Change = fn(&Fixture, &Path);
     let changes: [(&str, Change); 5] = [
-        ("written, with its old time", |home| {
+        ("written, with its old time", |_, home| {
             let file = home.join("Spiele/one/data/a");
             let time = fs::metadata(&file).unwrap().modified().unwrap();
             let file = File::options().write(true).open(file).unwrap();
             file.write_at(b"new", 0).unwrap();
             file.set_modified(time).unwrap();
         }),
-        ("a new file deep inside", |home| {
+        ("a new file deep inside", |_, home| {
             fs::write(home.join("Spiele/one/data/b"), "").unwrap()
         }),
-        ("one removed", |home| {
+        ("one removed", |_, home| {
             fs::remove_file(home.join("Spiele/two/a")).unwrap()
         }),
-        ("moved in, and old", |home| {
+        ("moved in, and old", |_, home| {
             fs::rename(home.join("tiny"), home.join("Spiele/two/tiny")).unwrap()
         }),
-        ("something that has to stay", |home| {
+        ("something that has to stay", |fixture, _| {
             let rule = "[[entry]]\npath = '~/Spiele/two'\nprotect = true\n";
-            let rules = home.join(".config/purgd/rules.toml");
-            fs::create_dir_all(rules.parent().unwrap()).unwrap();
-            fs::write(rules, rule).unwrap();
+            write_rules(fixture, rule);
         }),
     ];
     for (what, change) in changes {
@@ -432,7 +412,7 @@ fn what_changed_since_the_list_stays() {
         let path = home.join("Spiele");
         let plan = plan_for(&found, &path);
         assert_eq!(plan.ready().count(), 1);
-        change(&home);
+        change(&fixture, &home);
         assert!(moved(&engine, &plan).is_empty() && path.exists(), "{what}");
     }
 }

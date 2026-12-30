@@ -7,9 +7,11 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use rustix::fs::makedev;
+
 use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Entry, capital};
-use crate::platform::{FileId, Home, Mount, OpenFiles, device_number, id_of, on_disk};
+use crate::platform::{FileId, Home, Mount, OpenFiles, id_of, on_disk};
 use crate::walker::Scan;
 
 mod flatpak;
@@ -89,7 +91,7 @@ impl Places<'_> {
     fn is_in_use(&self, mount_point: &Path, open: &OpenFiles) -> bool {
         let mut mounts = self.mounts.iter();
         let mount = mounts.find(|mount| mount.mount_point == mount_point);
-        let device = mount.map(|mount| device_number(mount.device));
+        let device = mount.map(|mount| makedev(mount.device.0, mount.device.1));
         open.in_use.keys().any(|(on, _)| Some(*on) == device)
     }
 }

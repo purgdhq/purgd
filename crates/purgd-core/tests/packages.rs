@@ -1,15 +1,17 @@
 //! Which `.deb` files don't have to wait 30 days.
 
-use std::fs::{self, File, Permissions};
+mod common;
+
+use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use purgd_core::engine::{Engine, Group};
-use purgd_core::platform::Home;
-use purgd_fixtures::Fixture;
+use common::write_rules;
+use purgd_core::engine::Group;
+use purgd_fixtures::{Fixture, Running};
 
 const DPKG_DEB: &str = "/usr/bin/dpkg-deb";
 
@@ -89,9 +91,7 @@ impl Case {
 
     /// The name of each file that is offered, and why.
     fn offered(&self) -> Vec<(String, String)> {
-        let home = Home::new(self.path("me"));
-        let mut engine = Engine::new(home, Vec::new()).unwrap();
-        engine.root = self.fixture.root();
+        let engine = common::engine(&self.fixture);
         let found = engine.scan(&|_| {}).unwrap();
         let report = found.report();
         let items = report.items.iter();
@@ -397,19 +397,16 @@ fn it_runs_only_like_this_and_only_for_what_can_go() {
     case.fake_deb("unfinished.deb");
     case.fake_deb("unfinished.deb.part");
     case.fake_deb("ruled.deb");
-    fs::create_dir_all(case.path("me/.config/purgd")).unwrap();
     let rules = "[[entry]]\npath = '~/Downloads/ruled.deb'\nprotect = true\n";
-    fs::write(case.path("me/.config/purgd/rules.toml"), rules).unwrap();
+    write_rules(&case.fixture, rules);
     symlink(
         case.fake_deb("../elsewhere.deb"),
         case.path("me/Downloads/link.deb"),
     )
     .unwrap();
-    let open = File::open(case.fake_deb("open.deb")).unwrap();
-    let mut other = Command::new("sleep").arg("60").stdin(open).spawn().unwrap();
+    let other = Running::holding(&case.fake_deb("open.deb"));
     case.offered();
-    other.kill().unwrap();
-    other.wait().unwrap();
+    drop(other);
     assert!(!log.exists(), "{}", fs::read_to_string(log).unwrap());
     // And without the program.
     fs::remove_file(case.program()).unwrap();

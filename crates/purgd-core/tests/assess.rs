@@ -2,14 +2,13 @@ mod common;
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use common::{disk, walk};
+use common::{disk, judge, walk};
 use purgd_core::assess::{About, Assessment, Finding, Rows, Source, assess};
 use purgd_core::catalog::{Catalog, Clean, Verdict};
-use purgd_core::platform::{Family, Home, OpenFiles};
+use purgd_core::platform::{Home, OpenFiles};
 use purgd_core::walker::{LARGE_FILE, Scan};
 use purgd_fixtures::Fixture;
 
@@ -31,14 +30,7 @@ fn scan(fixture: &Fixture) -> Scan {
 }
 
 fn catalog(fixture: &Fixture, rules: &str) -> Catalog {
-    let home = Home::new(fixture.root().join("me"));
-    let mut catalog = Catalog::new(&home, Family::Apt);
-    let path = fixture.outside().join("rules.toml");
-    fs::write(&path, rules).unwrap();
-    catalog.load_rules(&path);
-    let error = catalog.rules_error();
-    assert!(error.is_none(), "{error:?}");
-    catalog
+    common::catalog(fixture, &Home::new(common::home(fixture)), rules)
 }
 
 fn rule(path: &str, rest: &str) -> String {
@@ -96,8 +88,7 @@ fn known_folders_are_findings_and_unknown_ones_are_not() {
     .symlink("me/.var/app/x/config", "../../../../disk");
     let scan = scan(&fixture);
     let catalog = catalog(&fixture, "");
-    let Assessment { mut findings, .. } =
-        assess(&Rows::default(), &scan, &catalog, &OpenFiles::default());
+    let Assessment { mut findings, .. } = judge(&scan, &catalog);
     let moved = fixture.root().join("disk/mozilla");
     let moved = findings.iter().position(|f| f.path == moved);
     let moved = findings.swap_remove(moved.unwrap());
@@ -142,8 +133,7 @@ fn build_output_belongs_to_the_innermost_project() {
     .dir("srv/target");
     let scan = scan(&fixture);
     let catalog = catalog(&fixture, &rule("~/kept", "protect = true"));
-    let Assessment { findings, .. } =
-        assess(&Rows::default(), &scan, &catalog, &OpenFiles::default());
+    let Assessment { findings, .. } = judge(&scan, &catalog);
     let builds = list(&scan, &findings)
         .into_iter()
         .filter(|f| f.2 == Source::Build);
@@ -174,8 +164,7 @@ fn every_build_folder_in_the_catalog_is_found() {
             let folder = folder.as_str().unwrap();
             let fixture = home_with(&format!("p/{marker} p/{folder}/a").replace("/./", "/"));
             let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
-            let Assessment { findings, .. } =
-                assess(&Rows::default(), &scan, &catalog, &OpenFiles::default());
+            let Assessment { findings, .. } = judge(&scan, &catalog);
             assert_eq!(findings.len(), 1, "{marker} {folder}");
             let entry = &build["entry"];
             let name = entry["name"].as_str().unwrap();
@@ -214,8 +203,7 @@ fn rules_only_count_while_their_conditions_hold() {
         ),
     ];
     let (scan, catalog) = (scan(&fixture), catalog(&fixture, &rules.concat()));
-    let Assessment { findings, .. } =
-        assess(&Rows::default(), &scan, &catalog, &OpenFiles::default());
+    let Assessment { findings, .. } = judge(&scan, &catalog);
     use {Source::*, Verdict::*};
     let expected = [
         // The next match counts instead.
@@ -244,8 +232,7 @@ fn a_folder_with_something_that_stays_is_not_cleaned_as_a_whole() {
         rule("~/.npm/_npx/note", "verdict = 'keep'"),
     ];
     let (scan, catalog) = (scan(&fixture), catalog(&fixture, &rules.concat()));
-    let Assessment { findings, .. } =
-        assess(&Rows::default(), &scan, &catalog, &OpenFiles::default());
+    let Assessment { findings, .. } = judge(&scan, &catalog);
     list(&scan, &findings);
     for (path, reason) in [
         ("go/pkg/mod", "me/go/pkg/mod/mine"),
@@ -293,8 +280,7 @@ fn environments_are_found_anywhere_in_the_home() {
     )
     .file("srv/env/pyvenv.cfg", 1, days_ago(1));
     let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
-    let Assessment { findings, .. } =
-        assess(&Rows::default(), &scan, &catalog, &OpenFiles::default());
+    let Assessment { findings, .. } = judge(&scan, &catalog);
     use {Source::*, Verdict::*};
     let expected = [
         (".local/share/pipx", Keep, BuiltIn),
@@ -329,7 +315,7 @@ fn files_with_names_elsewhere_may_not_free_space() {
     let rules = rule("~/.npm/_npx/mine", "verdict = 'review'")
         + &rule("~/Downloads/*.iso", "verdict = 'safe'");
     let (scan, catalog) = (scan(&fixture), catalog(&fixture, &rules));
-    let found = assess(&Rows::default(), &scan, &catalog, &OpenFiles::default());
+    let found = judge(&scan, &catalog);
     let at = |path: &str| {
         let mut findings = found.findings.iter();
         findings.position(|f| f.path == home.join(path)).unwrap()
@@ -372,8 +358,7 @@ fn a_size_is_incomplete_if_something_inside_could_not_be_read() {
         .unreadable_dir("me/.ssh/locked")
         .unreadable_dir("me/work");
     let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
-    let Assessment { findings, .. } =
-        assess(&Rows::default(), &scan, &catalog, &OpenFiles::default());
+    let Assessment { findings, .. } = judge(&scan, &catalog);
     for (path, is_incomplete) in [
         (".claude/projects", true),
         (".claude", true),
@@ -395,9 +380,9 @@ fn a_large_file_with_a_name_in_a_sensitive_folder_counts_once() {
             .hardlink(&format!("me/{folder}/big.iso"), "me/.config/chromium/big");
         let rules = rule(&format!("~/{folder}/*.iso"), "verdict = 'safe'");
         let (scan, catalog) = (scan(&fixture), catalog(&fixture, &rules));
-        let found = assess(&Rows::default(), &scan, &catalog, &OpenFiles::default());
+        let found = judge(&scan, &catalog);
         let home = fixture.root().join("me");
-        let own = |path: &str| fs::metadata(home.join(path)).unwrap().blocks() * 512;
+        let own = |path: &str| disk(&home.join(path));
         let sizes = [folder, ".config/chromium"].map(|path| {
             let freed = find(&found.findings, home.join(path)).freed;
             assert_eq!(freed, own(path), "{path}");

@@ -16,7 +16,7 @@ use crate::assess::{About, Finding};
 use crate::catalog::Catalog;
 use crate::clean::shares_all;
 use crate::failure::Failure;
-use crate::platform::{FileId, FileState, id_of};
+use crate::platform::{FileId, FileState, id_of, is_hidden};
 use crate::walker::Scan;
 
 /// Smaller ones aren't worth a question.
@@ -42,7 +42,7 @@ pub(super) fn find(
     let mut by_size = BySize::new();
     for download in downloads {
         let meta = &download.meta;
-        if meta.len() >= SMALLEST && meta.blocks() > 0 && !is_hidden(&download.path) {
+        if meta.len() >= SMALLEST && meta.blocks() > 0 && !has_hidden_name(&download.path) {
             by_size.entry(meta.len()).or_default().push(download);
         }
     }
@@ -118,7 +118,7 @@ fn same_size_in(
         let files = files.filter_map(|entry| Some((entry.path(), entry.metadata().ok()?)));
         let files = files.filter(|(path, meta)| {
             let is_fine = meta.is_file() && meta.dev() == folder.id.0 && is_wanted(meta);
-            is_fine && !is_hidden(path) && !is_unfinished(path) && never_offers(path, catalog)
+            is_fine && !has_hidden_name(path) && !is_unfinished(path) && never_offers(path, catalog)
         });
         let files: Vec<_> = files.collect();
         if files.is_empty() || is_synced(&folder.path, &catalog.home) {
@@ -251,7 +251,7 @@ fn folders(outer: &Finding, findings: &[Finding], scan: &Scan, home: &Path) -> V
         Some(About::Folder(folder)) => {
             let inside = found.path.strip_prefix(home).ok()?;
             let is_fine = found.entry.is_own_files()
-                && !inside.iter().any(|name| is_hidden(name.as_ref()))
+                && !inside.iter().any(is_hidden)
                 && !found.path.starts_with(&outer.path);
             is_fine.then_some(folder)
         }
@@ -264,7 +264,7 @@ fn folders(outer: &Finding, findings: &[Finding], scan: &Scan, home: &Path) -> V
     for (i, folder) in (0..).zip(&scan.folders) {
         let is_inside = folder.parent.is_some_and(|parent| is_in[parent as usize]);
         let is_fine = !folder.sensitive && !projects.contains(&i) && folder.id.0 == outer.id.0;
-        let is_listed = tops.contains(&i) || is_inside && !is_hidden(folder.name.as_ref().as_ref());
+        let is_listed = tops.contains(&i) || is_inside && !is_hidden(&folder.name);
         is_in.push(is_listed && is_fine);
         if is_listed && is_fine {
             let (path, id) = (scan.path(i), folder.id);
@@ -274,9 +274,8 @@ fn folders(outer: &Finding, findings: &[Finding], scan: &Scan, home: &Path) -> V
     folders
 }
 
-fn is_hidden(path: &Path) -> bool {
-    let name = path.file_name().unwrap_or_default();
-    name.as_encoded_bytes().starts_with(b".")
+fn has_hidden_name(path: &Path) -> bool {
+    path.file_name().is_some_and(is_hidden)
 }
 
 /// Whether purgd never offers this file itself. A rule of the user can only be stricter, and then

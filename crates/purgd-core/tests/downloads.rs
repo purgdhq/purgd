@@ -9,13 +9,12 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
-use common::{disk, home};
+use common::{DAY, disk, home, now, write_rules};
 use purgd_core::clean::Step;
 use purgd_core::engine::{Engine, Failure, Group, Reason};
 use purgd_core::store::Status;
-use purgd_fixtures::Fixture;
+use purgd_fixtures::{Fixture, Running};
 
-const DAY: i64 = 24 * 60 * 60;
 const DEB: &[u8] = b"!<arch>\ndebian-binary   0           0     0     100644  4         `\n2.0\n";
 const LARGE: usize = 3_000_000;
 
@@ -26,17 +25,11 @@ fn engine(fixture: &Fixture) -> Engine {
     engine
 }
 
-fn now() -> i64 {
-    let time = SystemTime::UNIX_EPOCH.elapsed().unwrap();
-    time.as_secs() as i64
-}
-
 fn write(fixture: &Fixture, path: &str, start: &[u8]) -> PathBuf {
     let path = home(fixture).join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut text = start.to_vec();
     text.resize(LARGE, 1);
-    fs::write(&path, text).unwrap();
+    common::write(&path, text);
     path
 }
 
@@ -173,16 +166,11 @@ fn what_is_open_or_mounted_stays() {
     let elsewhere = write(&fixture, "elsewhere/free.iso", &iso());
     let backing = fixture.root().join("sys/block/loop4/loop/backing_file");
     fs::write(backing, format!("{}\n", elsewhere.display())).unwrap();
-    let mut program = Command::new("sleep")
-        .arg("60")
-        .stdin(Stdio::from(fs::File::open(open).unwrap()))
-        .spawn()
-        .unwrap();
+    let program = Running::holding(&open);
     let engine = engine(&fixture);
     let names = offered(&engine);
     let found = engine.scan(&|_| {}).unwrap();
-    program.kill().unwrap();
-    program.wait().unwrap();
+    drop(program);
     assert_eq!(names, ["free.iso"]);
 
     // It says why, for its path and for its name.
@@ -226,8 +214,7 @@ fn a_synced_folder_is_left_alone() {
 
 fn user_dirs(fixture: &Fixture, folder: &str) {
     let path = home(fixture).join(".config/user-dirs.dirs");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, format!("XDG_DOWNLOAD_DIR=\"$HOME/{folder}\"\n")).unwrap();
+    common::write(&path, format!("XDG_DOWNLOAD_DIR=\"$HOME/{folder}\"\n"));
 }
 
 #[test]
@@ -258,10 +245,10 @@ fn a_rule_of_the_user_counts_first() {
         ),
         ("broken".to_owned(), vec!["a.deb", "b.deb"]),
     ] {
-        let fixture = Fixture::new().dir("me/.config/purgd");
+        let fixture = Fixture::new();
         write(&fixture, "Downloads/a.deb", DEB);
         write(&fixture, "Downloads/b.deb", DEB);
-        fs::write(home(&fixture).join(".config/purgd/rules.toml"), &rules).unwrap();
+        write_rules(&fixture, &rules);
         assert_eq!(offered(&engine(&fixture)), expected, "{rules}");
     }
 }
@@ -309,12 +296,11 @@ fn a_running_app_image_stays() {
     // Waits for a line that never comes.
     let mut program = Command::new(&path);
     let program = program.args(["-c", "read line"]).stdin(Stdio::piped());
-    let mut program = program.spawn().unwrap();
+    let mut program = Running(program.spawn().unwrap());
     fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
     let found = offered(&engine(&fixture));
-    assert!(program.try_wait().unwrap().is_none(), "it has to run");
-    program.kill().unwrap();
-    program.wait().unwrap();
+    assert!(program.0.try_wait().unwrap().is_none(), "it has to run");
+    drop(program);
     assert_eq!(found, [""; 0]);
     assert_eq!(offered(&engine(&fixture)), ["a.AppImage"]);
 }

@@ -2,14 +2,14 @@ mod common;
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
-use common::{Mounted, disk, run, walk};
+use common::{Mounted, can_mount, disk, judge, run, walk};
 use purgd_core::assess::{Rows, assess};
 use purgd_core::catalog::Catalog;
 use purgd_core::clean::{Checks, Plan, Step, Watch, apply, plan};
@@ -18,7 +18,7 @@ use purgd_core::platform::{Family, Home, OpenFiles};
 use purgd_core::store::{Action, Status, Store};
 use purgd_core::trash::Trash;
 use purgd_core::walker::{Folder, Scan, Totals};
-use purgd_fixtures::Fixture;
+use purgd_fixtures::{Fixture, Running};
 
 static RUN: AtomicBool = AtomicBool::new(false);
 
@@ -72,12 +72,7 @@ impl Setup {
     fn plan(&self, paths: &str) -> Plan {
         let homes = std::slice::from_ref(&self.home);
         let scan = walk(&[self.fixture.root()], homes, &[]);
-        let assessment = assess(
-            &Rows::default(),
-            &scan,
-            &self.catalog,
-            &OpenFiles::default(),
-        );
+        let assessment = judge(&scan, &self.catalog);
         let (mut selection, mut confirmed) = (HashSet::new(), HashSet::new());
         for path in paths.split(' ') {
             let full = self.path(path.trim_start_matches('!'));
@@ -180,17 +175,6 @@ fn what_a_tool_cleans_is_left_to_the_user() {
     assert!(setup.apply(&plan).is_empty());
 }
 
-fn hold(path: &Path) -> Child {
-    let file = File::open(path).unwrap();
-    let mut program = Command::new("sleep");
-    program.arg("60").stdin(file).spawn().unwrap()
-}
-
-fn stop(program: &mut Child) {
-    program.kill().unwrap();
-    program.wait().unwrap();
-}
-
 #[test]
 fn an_inner_finding_is_not_taken_along() {
     let rules = "[[entry]]\nname = 'Inner'\npath = '~/.npm/_npx/mine'\nwhat = 'x'\nif-removed = 'x'\n\
@@ -215,7 +199,7 @@ fn an_inner_finding_is_not_taken_along() {
     let both = setup.plan("me/.npm/_npx !me/.npm/_npx/mine");
     assert!(both.items.iter().all(|item| item.step == Step::Ready));
     // The inner one is in use, so the outer one stays as well.
-    let mut program = hold(&inner.join("a"));
+    let program = Running::holding(&inner.join("a"));
     let results = setup.apply(&both);
     assert!(
         results[0]
@@ -229,7 +213,7 @@ fn an_inner_finding_is_not_taken_along() {
         error.error.ends_with("is inside and has to stay."),
         "{error}"
     );
-    stop(&mut program);
+    drop(program);
     assert!(setup.apply(&both).iter().all(Result::is_ok));
     assert!(!setup.path("me/.npm/_npx").exists());
 }
@@ -416,13 +400,11 @@ fn set_mode(path: &Path, mode: u32) {
 fn what_is_in_use_stays_and_the_rest_moves() {
     let setup = Setup::new("me/.cache/pip/a/b me/.npm/_cacache/a me/env/pyvenv.cfg", "");
     let plan = setup.plan("me/.cache/pip me/.npm/_cacache !me/env");
-    let mut other = hold(&setup.path("me/.cache/pip/a/b"));
+    let _other = Running::holding(&setup.path("me/.cache/pip/a/b"));
     let mut program = Command::new("sleep");
-    let folder = setup.path("me/env");
-    let mut program = program.arg("60").current_dir(folder).spawn().unwrap();
+    let program = program.arg("60").current_dir(setup.path("me/env"));
+    let _program = Running(program.spawn().unwrap());
     let results = setup.apply(&plan);
-    stop(&mut program);
-    stop(&mut other);
     let errors: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors.contains(&&Failure::new(
@@ -491,11 +473,9 @@ fn a_plan_refuses_what_is_in_use_in_its_place() {
     assert_eq!(steps, expected);
 }
 
-/// CI runs this as root.
 #[test]
 fn a_drive_mounted_inside_since_the_scan_is_not_taken_along() {
-    if fs::metadata("/proc/self").unwrap().uid() != 0 {
-        eprintln!("skipped: mounting needs root");
+    if !can_mount() {
         return;
     }
     let setup = Setup::new("me/.cache/pip/a me/.cache/pip/drive/below", "");
@@ -513,11 +493,9 @@ fn a_drive_mounted_inside_since_the_scan_is_not_taken_along() {
     assert_eq!(fs::read_to_string(drive.join("mine")).unwrap(), "text");
 }
 
-/// CI runs this as root.
 #[test]
 fn space_shared_with_copies_is_not_counted() {
-    if fs::metadata("/proc/self").unwrap().uid() != 0 {
-        eprintln!("skipped: mounting needs root");
+    if !can_mount() {
         return;
     }
     for fs_type in ["btrfs", "xfs"] {
@@ -571,12 +549,7 @@ fn moved_folders_count_once_and_links_lead_nowhere() {
     setup.catalog = Catalog::new(&home, Family::Apt);
     setup.home = home;
     let scan = walk(&[root], std::slice::from_ref(&setup.home), &[]);
-    let assessment = assess(
-        &Rows::default(),
-        &scan,
-        &setup.catalog,
-        &OpenFiles::default(),
-    );
+    let assessment = judge(&scan, &setup.catalog);
     let found = assessment.findings.iter().map(|found| {
         let path = found.path.strip_prefix(setup.path("me")).unwrap();
         (path.to_str().unwrap(), found.clean.is_some())

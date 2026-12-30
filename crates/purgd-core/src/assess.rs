@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, Verdict};
-use crate::platform::{FileId, OpenFiles};
+use crate::platform::{FileId, OpenFiles, is_hidden};
 use crate::unknown;
 pub use crate::unknown::Rows;
 use crate::walker::{DAY, Scan, Totals};
@@ -400,8 +400,7 @@ impl<'a> Assessor<'a, '_> {
             let path = self.scan.path(folder);
             Some(path.strip_prefix(&self.catalog.home).ok()?.to_owned())
         };
-        let is_installed =
-            |name: &OsStr| name == "node_modules" || name.as_encoded_bytes().starts_with(b".");
+        let is_installed = |name: &OsStr| name == "node_modules" || is_hidden(name);
         let own = find(i, OsStr::new(".")).filter(|_| inside(i).is_some());
         own.or_else(|| {
             let entry = find(parent?, name)?;

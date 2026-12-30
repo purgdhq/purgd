@@ -6,10 +6,11 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use rustix::fs::makedev;
+use rustix::io::Errno;
+
 use super::mounts::{mount_holding, unescape};
-use super::{
-    FileId, Mount, MountKind, PlatformError, device_number, id_of, on_disk, parse_mounts, read_file,
-};
+use super::{FileId, Mount, MountKind, PlatformError, id_of, on_disk, parse_mounts, read_file};
 
 /// Files on network mounts are left out: looking at one on a dead server would hang.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -66,9 +67,7 @@ impl OpenFiles {
                 Err(_) => {
                     found.incomplete += 1;
                     if belongs_to(&dir, user) {
-                        let name = fs::read(dir.join("comm")).unwrap_or_default();
-                        let name = String::from_utf8_lossy(name.trim_ascii_end());
-                        found.unchecked.insert(name.into_owned());
+                        found.unchecked.insert(name_of(&dir).unwrap_or_default());
                     }
                 }
             }
@@ -78,11 +77,11 @@ impl OpenFiles {
 
     /// Records what it can, then returns an error if that was not everything.
     fn read_program(&mut self, dir: &Path, same: bool, own_mounts: &[Mount]) -> io::Result<()> {
-        let name = fs::read(dir.join("comm"))?;
+        let name = name_of(dir)?;
         let their_mounts = if same { Vec::new() } else { mounts_of(dir) };
         let program = Program {
             dir,
-            name: String::from_utf8_lossy(name.trim_ascii_end()).into_owned(),
+            name,
             root: if same { "/".into() } else { dir.join("root") },
             mounts: if same { own_mounts } else { &their_mounts },
             own_mounts,
@@ -136,12 +135,12 @@ impl OpenFiles {
     }
 
     fn read_mapped(&mut self, file: &MappedFile, program: &Program) -> io::Result<()> {
-        let (device, inode, path) = file;
+        let (device @ (major, minor), inode, path) = file;
         let mount = program.any_mount(|mount| mount.device == *device);
         if !can_stat(mount)? {
             return Ok(());
         }
-        let mut id = (device_number(*device), *inode);
+        let mut id = (makedev(*major, *minor), *inode);
         // On these two, `maps` shows another device than `stat`.
         if mount.is_some_and(|m| matches!(&*m.fs_type, "btrfs" | "overlay")) {
             let meta = program.look_up(path)?.filter(|meta| meta.ino() == *inode);
@@ -174,6 +173,11 @@ impl Program<'_> {
             result => result.map(Some),
         }
     }
+}
+
+fn name_of(dir: &Path) -> io::Result<String> {
+    let name = fs::read(dir.join("comm"))?;
+    Ok(String::from_utf8_lossy(name.trim_ascii_end()).into_owned())
 }
 
 /// The owner of its folder can be root instead, for programs that hide their memory.
@@ -226,6 +230,5 @@ fn deleted_path(target: &Path) -> Option<PathBuf> {
 
 /// The program ended, or closed the file, while we were looking.
 fn is_gone(error: &io::Error) -> bool {
-    const ESRCH: i32 = 3;
-    error.kind() == ErrorKind::NotFound || error.raw_os_error() == Some(ESRCH)
+    error.kind() == ErrorKind::NotFound || Errno::from_io_error(error) == Some(Errno::SRCH)
 }

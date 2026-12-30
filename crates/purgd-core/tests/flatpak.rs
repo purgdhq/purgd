@@ -1,13 +1,12 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::symlink;
 
-use common::walk;
+use common::disk;
 use purgd_core::assess::Finding;
-use purgd_core::catalog::{Catalog, Verdict};
-use purgd_core::leftovers::{Places, unused_runtimes};
-use purgd_core::platform::{Family, Home};
+use purgd_core::catalog::Verdict;
+use purgd_core::leftovers::unused_runtimes;
 use purgd_fixtures::Fixture;
 
 const ALL: &str = "var/lib/flatpak";
@@ -29,21 +28,8 @@ fn install(fixture: &Fixture, base: &str, parts: &[(&str, &str)]) {
 }
 
 fn find_with(fixture: &Fixture, rules: &str) -> Vec<Finding<'static>> {
-    let root = fixture.root();
-    let homes = ["home/me", "home/you"].map(|home| Home::new(root.join(home)));
-    let mut catalog = Catalog::new(&homes[0], Family::Apt);
-    let path = fixture.outside().join("rules.toml");
-    fs::write(&path, rules).unwrap();
-    catalog.load_rules(&path);
-    assert!(catalog.rules_error().is_none());
-    let scan = walk(std::slice::from_ref(&root), &homes, &[]);
-    let places = Places {
-        root: &root,
-        home: &homes[0],
-        homes: &homes,
-        mounts: &[],
-    };
-    unused_runtimes(&places, &scan, &catalog)
+    let homes = ["home/me", "home/you"];
+    common::leftovers(fixture, homes, &[], rules, unused_runtimes)
 }
 
 /// What would go, with the last part of the command.
@@ -271,7 +257,7 @@ fn only_files_that_are_really_gone_count() {
     let base = fixture.root().join(ALL);
     let lib = |name: &str| base.join("runtime").join(name).join("x/1/c1/files/lib");
     let before = find_with(&fixture, "").remove(0).freed;
-    let size = fs::metadata(lib("Q")).unwrap().blocks() * 512;
+    let size = disk(&lib("Q"));
     assert!(before >= 2 * size);
 
     // flatpak's own store has a name for each file.

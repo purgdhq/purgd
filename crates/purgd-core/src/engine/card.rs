@@ -13,7 +13,7 @@ use super::{Found, Group, Item, Part, Reason, Result};
 use crate::assess::{Finding, Source};
 use crate::catalog::Clean;
 use crate::clean::{CANNOT_READ, NEVER_WHOLE, OUTSIDE, Watch, check_unused};
-use crate::platform::on_disk;
+use crate::platform::{is_hidden, on_disk};
 
 /// What takes a look at the disk to know.
 #[derive(Default, Serialize)]
@@ -167,7 +167,6 @@ impl Found<'_> {
         if !fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
             return Ok(HiddenInside::default());
         }
-        let is_hidden = |name: &OsStr| name.as_encoded_bytes().starts_with(b".");
         self.with_folder(folder, |found, at| {
             let mut sizes: HashMap<OsString, u64> = HashMap::new();
             let folders = &found.scan.folders;

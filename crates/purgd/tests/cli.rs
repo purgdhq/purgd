@@ -2,14 +2,10 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Output, Stdio};
-use std::time::SystemTime;
 
 use purgd_fixtures::Fixture;
-use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-use rustix::termios::{LocalModes, tcgetattr};
 
 fn command(home: &Fixture, words: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_purgd"));
@@ -110,41 +106,5 @@ fn words_with_codes_do_nothing_to_the_terminal() {
             shown.contains('x') && !shown.contains(['\x1b', '\x07']),
             "{shown:?}"
         );
-    }
-}
-
-#[test]
-fn signals_leave_the_terminal_as_it_was() {
-    let now = SystemTime::now();
-    let home = Fixture::new()
-        .file(".local/share/Trash/files/x", 1, now)
-        .dir(".local/share/Trash/info");
-    for signal in [Signal::TERM, Signal::HUP, Signal::INT, Signal::QUIT] {
-        let (ours, theirs) = terminal();
-        let before = tcgetattr(&theirs).unwrap();
-        let mut command = command(&home, &["trash"]);
-        command.stdin(theirs.try_clone().unwrap());
-        let mut child = command.stdout(theirs.try_clone().unwrap()).spawn().unwrap();
-
-        let (mut ours, mut shown) = (ours, String::new());
-        let mut read = |shown: &mut String, end: &str| {
-            while !shown.contains(end) {
-                let mut bytes = [0; 4096];
-                let length = ours.read(&mut bytes).unwrap();
-                shown.push_str(&String::from_utf8_lossy(&bytes[..length]));
-            }
-        };
-        read(&mut shown, "q leave");
-        assert!(
-            !tcgetattr(&theirs)
-                .unwrap()
-                .local_modes
-                .contains(LocalModes::ECHO)
-        );
-        kill_process(Pid::from_child(&child), signal).unwrap();
-        assert_eq!(child.wait().unwrap().signal(), Some(signal.as_raw()));
-        assert_eq!(tcgetattr(&theirs).unwrap().local_modes, before.local_modes);
-        shown.clear();
-        read(&mut shown, "\x1b[?25h");
     }
 }

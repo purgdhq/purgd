@@ -20,6 +20,7 @@ use std::fs::{self, File, Permissions};
 use std::io::{self, Read};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::time::SystemTime;
 
 use tempfile::TempDir;
@@ -148,6 +149,28 @@ impl Drop for Fixture {
         for path in self.unreadable.iter().rev() {
             let _ = fs::set_permissions(path, Permissions::from_mode(0o700));
         }
+    }
+}
+
+/// Another program, which ends with the test, also if that fails.
+pub struct Running(pub Child);
+
+impl Running {
+    /// It has the file open. purgd's own files are never in the way.
+    pub fn holding(path: &Path) -> Self {
+        Self::with_stdin(File::open(path).unwrap_or_else(|e| panic!("open {path:?}: {e}")))
+    }
+
+    pub fn with_stdin(input: impl Into<Stdio>) -> Self {
+        let mut command = Command::new("sleep");
+        Self(command.arg("60").stdin(input).spawn().expect("start sleep"))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 

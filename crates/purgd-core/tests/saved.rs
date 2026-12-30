@@ -5,15 +5,14 @@ mod common;
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
 use std::time::{Duration, SystemTime};
 
-use common::{engine, home};
+use common::{engine, home, write_rules};
 use purgd_core::clean::Step;
 use purgd_core::engine::{Engine, Found, Group, Picked, Report};
 use purgd_core::platform::{Home, parse_mounts};
 use purgd_core::store::Status;
-use purgd_fixtures::Fixture;
+use purgd_fixtures::{Fixture, Running};
 use rusqlite::Connection;
 
 const MB: u64 = 1_000_000;
@@ -21,11 +20,6 @@ const TELEGRAM: &str = ".var/app/org.telegram.desktop/data/TelegramDesktop/tdata
 
 fn days_ago(days: u64) -> SystemTime {
     SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)
-}
-
-fn write(path: &Path, text: &str) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, text).unwrap();
 }
 
 fn scan_and_save(engine: &Engine, folder: Option<&Path>) {
@@ -58,13 +52,6 @@ fn paths(found: &Found, home: &Path) -> Vec<String> {
     said.collect()
 }
 
-fn hold(path: &Path) -> Child {
-    // purgd's own files are never in the way, so another program opens it.
-    let file = File::open(path).unwrap();
-    let mut command = Command::new("sleep");
-    command.arg("60").stdin(file).spawn().unwrap()
-}
-
 fn many_kinds() -> Fixture {
     let now = SystemTime::now();
     let iso = "me/Downloads/old.iso";
@@ -89,8 +76,8 @@ fn many_kinds() -> Fixture {
         .file("me/Documents/deep/film", 2 * MB + 5, now)
         .file("me/Downloads/film", 2 * MB + 5, now)
         .file("me/Downloads/other", 3 * MB, now);
-    write(
-        &home(&fixture).join(".config/purgd/rules.toml"),
+    write_rules(
+        &fixture,
         "[[entry]]\npath = '~/work'\nverdict = 'safe'\nolder-than-days = 30\n",
     );
     fixture
@@ -190,12 +177,10 @@ fn a_scan_with_other_rules_or_another_purgd_does_not_count() {
     let count = || engine(&fixture).saved(None).unwrap().is_some();
     scan_and_save(&engine(&fixture), None);
     assert!(count());
-    write(
-        &rules,
-        "[[entry]]\npath = '~/elsewhere'\nverdict = 'safe'\n",
-    );
+    let other = "[[entry]]\npath = '~/elsewhere'\nverdict = 'safe'\n";
+    write_rules(&fixture, other);
     assert!(!count());
-    write(&rules, &before);
+    write_rules(&fixture, &before);
     assert!(count());
     // As if another version had written it.
     let db = Connection::open(home.join(".local/share/purgd/purgd.db")).unwrap();
@@ -355,11 +340,10 @@ fn what_is_in_use_is_in_no_sum() {
     let fixture = many_kinds();
     let (engine, home) = (engine(&fixture), home(&fixture));
     let before = engine.scan(&|_| {}).unwrap().report().safe;
-    let mut other = hold(&home.join(".cache/pip/a"));
+    let other = Running::holding(&home.join(".cache/pip/a"));
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
-    other.kill().unwrap();
-    other.wait().unwrap();
+    drop(other);
     let pip = report.find("pip", &home).unwrap();
     assert!(report.items[pip].is_in_use());
     assert!(!report.in_group(Group::Safe).contains(&pip));
@@ -413,15 +397,13 @@ fn a_part_passes_the_same_checks_as_an_item() {
         1
     );
 
-    let mut other = hold(&folder.join("talk.mp4"));
+    let _other = Running::holding(&folder.join("talk.mp4"));
     let plan = found.plan_with_parts(&none, &none, &all, &|| {});
     // One is in use now, and one was replaced after the scan.
     fs::remove_file(folder.join("song.ogg")).unwrap();
     File::create(folder.join("new")).unwrap();
     fs::write(folder.join("song.ogg"), "new").unwrap();
     let results = engine.clean(&plan, &mut |_| {}).unwrap();
-    other.kill().unwrap();
-    other.wait().unwrap();
     assert!(
         plan.items.iter().all(|item| item.step == Step::Ready),
         "{plan:#?}"
@@ -461,7 +443,7 @@ fn an_item_with_something_that_stays_does_not_open() {
     assert_eq!(parts(&with_media()), 3);
     let kept = with_media();
     let rule = format!("[[entry]]\npath = '~/{TELEGRAM}/song.ogg'\nprotect = true\n");
-    write(&home(&kept).join(".config/purgd/rules.toml"), &rule);
+    write_rules(&kept, &rule);
     assert_eq!(parts(&kept), 0);
 }
 

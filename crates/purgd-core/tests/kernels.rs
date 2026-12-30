@@ -1,15 +1,15 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::symlink;
 
-use common::walk;
+use common::{disk, write};
 use purgd_core::assess::Finding;
-use purgd_core::catalog::{Catalog, Verdict};
+use purgd_core::catalog::Verdict;
 use purgd_core::dpkg::Status;
 use purgd_core::engine::Engine;
-use purgd_core::leftovers::{Places, old_kernels};
-use purgd_core::platform::{Family, Home, parse_mounts};
+use purgd_core::leftovers::old_kernels;
+use purgd_core::platform::{Home, parse_mounts};
 use purgd_fixtures::Fixture;
 
 const FOUR: &str = "7.0.0-9-generic 7.0.0-10-generic 7.0.0-44-generic 7.0.0-48-generic";
@@ -17,11 +17,7 @@ const FOUR: &str = "7.0.0-9-generic 7.0.0-10-generic 7.0.0-44-generic 7.0.0-48-g
 /// A computer with these kernels that runs one of them, and more packages.
 fn computer(versions: &str, running: &str, packages: &str) -> Fixture {
     let fixture = Fixture::new().dir("home/me");
-    let write = |path: String, text: &[u8]| {
-        let path = fixture.root().join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    };
+    let write = |path: String, text: &[u8]| write(&fixture.root().join(path), text);
     let mut status = String::new();
     for version in versions.split_whitespace() {
         for name in ["vmlinuz", "initrd.img", "System.map", "config"] {
@@ -58,27 +54,15 @@ fn package(name: &str, wish: &str, needs: &str) -> String {
     )
 }
 
-fn find_with(fixture: &Fixture, rules: &str) -> Vec<Finding<'static>> {
-    let root = fixture.root();
-    let homes = [Home::new(root.join("home/me"))];
-    let mut catalog = Catalog::new(&homes[0], Family::Apt);
-    let path = fixture.outside().join("rules.toml");
-    fs::write(&path, rules).unwrap();
-    catalog.load_rules(&path);
-    assert!(catalog.rules_error().is_none());
-    let scan = walk(std::slice::from_ref(&root), &homes, &[]);
-    let places = Places {
-        root: &root,
-        home: &homes[0],
-        homes: &homes,
-        mounts: &[],
-    };
-    old_kernels(&places, &scan, &catalog, &Status::read(places.root))
+fn find(fixture: &Fixture) -> Vec<Finding<'static>> {
+    common::leftovers(fixture, ["home/me"; 2], &[], "", |places, scan, catalog| {
+        old_kernels(places, scan, catalog, &Status::read(places.root))
+    })
 }
 
 /// The versions that are offered, oldest first.
 fn found(fixture: &Fixture) -> Vec<String> {
-    let found = find_with(fixture, "").into_iter().map(|found| {
+    let found = find(fixture).into_iter().map(|found| {
         let command = found.entry.tool_command.clone().unwrap();
         let version = command
             .strip_prefix("sudo apt-get purge 'linux-*-")
@@ -182,7 +166,7 @@ fn an_old_kernel_counts_with_its_modules_and_headers() {
     let shared = root.join("usr/src/linux-headers-7.0.0-1");
     fs::create_dir_all(&shared).unwrap();
     fs::write(shared.join("a"), [1; 50_000]).unwrap();
-    let found = find_with(&fixture, "").remove(0);
+    let found = find(&fixture).remove(0);
     let paths = [
         "boot/vmlinuz-7.0.0-1-a",
         "boot/initrd.img-7.0.0-1-a",
@@ -195,7 +179,7 @@ fn an_old_kernel_counts_with_its_modules_and_headers() {
         "usr/src/linux-headers-7.0.0-1-a",
         "usr/src/linux-headers-7.0.0-1-a/Makefile",
     ];
-    let sizes = paths.map(|path| fs::metadata(root.join(path)).unwrap().blocks() * 512);
+    let sizes = paths.map(|path| disk(&root.join(path)));
     assert_eq!(found.freed, sizes.iter().sum::<u64>());
     assert_eq!(found.path, root.join(paths[0]));
     assert_eq!(found.verdict, Verdict::Review);
@@ -208,7 +192,7 @@ fn an_old_kernel_counts_with_its_modules_and_headers() {
 #[test]
 fn alone_it_has_the_same_size_as_in_a_scan() {
     let fixture = computer(FOUR, "7.0.0-48-generic", "");
-    let (root, whole) = (fixture.root(), find_with(&fixture, ""));
+    let (root, whole) = (fixture.root(), find(&fixture));
     let mounts = format!(
         "1 0 8:1 / / rw - ext4 /dev/a rw\n2 1 8:2 / {} rw - ext4 /dev/a rw\n",
         root.display()

@@ -2,13 +2,12 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use common::{disk, walk};
+use common::{Mounted, can_mount, disk, run, walk};
 use purgd_core::platform::{Home, current_mounts, parse_mounts};
 use purgd_core::walker::{Folder, LARGE_FILE, Scan, Walk};
 use purgd_fixtures::Fixture;
@@ -400,11 +399,9 @@ fn mounts_in_dev_are_boundaries() {
     }
 }
 
-/// CI runs this one with sudo.
 #[test]
 fn nested_mounts_are_boundaries() {
-    if fs::metadata("/proc/self").unwrap().uid() != 0 {
-        eprintln!("skipped: mounting needs root");
+    if !can_mount() {
         return;
     }
     let fixture = Fixture::new()
@@ -412,14 +409,13 @@ fn nested_mounts_are_boundaries() {
         .dir("a/mount")
         .dir("home/.ssh/mount");
     let root = fixture.root();
-    let mounts = Mounts(["a/mount", "a/mount/nested", "home/.ssh/mount"].map(|p| root.join(p)));
-    for mount in &mounts.0 {
-        fs::create_dir_all(mount).unwrap();
-        let mut command = Command::new("mount");
-        command.args(["-t", "tmpfs", "tmpfs"]).arg(mount);
-        assert!(command.status().unwrap().success());
+    let mounts = ["a/mount", "a/mount/nested", "home/.ssh/mount"].map(|path| {
+        let mount = root.join(path);
+        fs::create_dir_all(&mount).unwrap();
+        run("mount -t tmpfs tmpfs", &[&mount]);
         fs::write(mount.join("inside"), [0; 5000]).unwrap();
-    }
+        Mounted(mount)
+    });
     let all = current_mounts().unwrap();
     let scan = walk(
         std::slice::from_ref(&root),
@@ -430,17 +426,7 @@ fn nested_mounts_are_boundaries() {
     let listed = ["", "a", "home", "home/.ssh"].map(|path| root.join(path));
     assert_eq!(paths(&scan), listed);
     assert_eq!(scan.folders[0].totals.files, 1);
-}
-
-/// Unmounts on drop, so that a failed test leaves nothing mounted.
-struct Mounts([PathBuf; 3]);
-
-impl Drop for Mounts {
-    fn drop(&mut self) {
-        for mount in self.0.iter().rev() {
-            let _ = Command::new("umount").arg(mount).status();
-        }
-    }
+    drop(mounts);
 }
 
 #[test]

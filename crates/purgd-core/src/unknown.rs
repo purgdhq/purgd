@@ -2,12 +2,12 @@
 //! user can say whether they can go. All that makes them impossible to move is decided here.
 
 use std::collections::{BTreeSet, HashSet};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::assess::About;
 use crate::catalog::{Catalog, Entry};
 use crate::clean::{NEVER_WHOLE, OUTSIDE};
+use crate::platform::is_hidden;
 use crate::walker::Scan;
 
 /// Why something can't go, whatever the user does.
@@ -56,7 +56,6 @@ pub(crate) fn lock(path: &Path, catalog: &Catalog) -> Option<Lock> {
     let Ok(inside) = path.strip_prefix(&catalog.home) else {
         return Some(Lock::for_all("it is outside your home folder", OUTSIDE));
     };
-    let is_hidden = |name: &OsStr| name.as_encoded_bytes().starts_with(b".");
     let mut places = catalog.app_places.iter();
     let is_of_app = inside.iter().any(is_hidden) || places.any(|place| path.starts_with(place));
     let mut places = catalog.app_places.iter();

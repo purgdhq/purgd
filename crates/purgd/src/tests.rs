@@ -15,7 +15,7 @@ use clap::Parser;
 use purgd_core::catalog::Clean;
 use purgd_core::engine::{Engine, Failure, quote};
 use purgd_core::platform::{Home, Space, parse_mounts};
-use purgd_fixtures::Fixture;
+use purgd_fixtures::{Fixture, Running};
 use serde_json::{Value, json};
 
 use crate::keys::Key;
@@ -98,12 +98,17 @@ impl Demo {
         engine
     }
 
+    /// Adds a file, or replaces it.
+    pub fn add(&self, path: &str, bytes: usize) {
+        let path = self.path(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![1; bytes]).unwrap();
+    }
+
     /// Adds the folders `f10` to `f29`, with a file of so many `bytes` in each.
     pub fn fill(&self, bytes: impl Fn(usize) -> usize) {
         for i in 10..30 {
-            let folder = self.path(&format!("f{i}"));
-            fs::create_dir(&folder).unwrap();
-            fs::write(folder.join("a"), vec![1; bytes(i)]).unwrap();
+            self.add(&format!("f{i}/a"), bytes(i));
         }
     }
 
@@ -187,8 +192,7 @@ fn each_command_shows_its_items() {
     let demo = Demo::new();
     assert_eq!(demo.plain("scan -q").text.lines().count(), 3);
     // Not empty: how much an empty folder takes depends on the filesystem.
-    fs::create_dir(demo.path(".cache/uv")).unwrap();
-    fs::write(demo.path(".cache/uv/a"), vec![1; 700_000]).unwrap();
+    demo.add(".cache/uv/a", 700_000);
     for (words, texts) in [
         (
             "scan",
@@ -348,10 +352,8 @@ fn yes_never_takes_review_items() {
 #[test]
 fn what_is_in_use_stays() {
     let demo = Demo::new();
-    // purgd's own files are never in the way, so another program opens it.
-    let file = File::open(demo.path(".cache/pip/a")).unwrap();
     demo.plain("explain pip").has(&["purgd clean pip\n"]);
-    let mut other = Command::new("sleep").arg("60").stdin(file).spawn().unwrap();
+    let _other = Running::holding(&demo.path(".cache/pip/a"));
     demo.refuses("clean pip --yes", &["sleep is using it"]);
     let note = "   pip cache stays, because it is in use.\n";
     demo.plain("scan").has(&["    3 items", note]);
@@ -362,8 +364,7 @@ fn what_is_in_use_stays() {
     assert!(demo.plain("clean --yes").is_done);
     assert!(demo.path(".cache/pip/a").exists() && !demo.path(".npm/_cacache").exists());
     // Normal, unless it was named.
-    fs::create_dir_all(demo.path(".npm/_cacache")).unwrap();
-    fs::write(demo.path(".npm/_cacache/a"), vec![1; 3_000_000]).unwrap();
+    demo.add(".npm/_cacache/a", 3_000_000);
     for (words, is_done) in [
         ("clean pip npm --yes", false),
         ("clean --yes", true),
@@ -374,8 +375,6 @@ fn what_is_in_use_stays() {
             assert_eq!(shown.is_done, is_done, "{words}: {}", shown.text);
         }
     }
-    other.kill().unwrap();
-    other.wait().unwrap();
 }
 
 #[test]
@@ -812,8 +811,7 @@ fn every_screen_is_spaced_the_same_and_has_a_hint_only_where_it_helps() {
     let folder = "a-folder-with-a-name-that-is-much-too-long-for-the-column";
     let rules = format!("[[entry]]\npath = '~/{folder}'\nverdict = 'safe'\nname = 'Long'\n");
     let demo = Demo::with_rules(&rules);
-    fs::create_dir_all(demo.path(folder)).unwrap();
-    fs::write(demo.path(folder).join("a"), vec![1; 5_000_000]).unwrap();
+    demo.add(&format!("{folder}/a"), 5_000_000);
     // Only pipes have the path whole.
     assert!(demo.plain("scan").text.contains(&format!("~/{folder}\n")));
     let screens = [
@@ -992,14 +990,8 @@ fn history_never_says_not_moved_when_it_is_not_known() {
 #[test]
 fn what_is_in_use_is_named_if_there_is_room() {
     let demo = Demo::new();
-    let mut held = Vec::new();
-    let mut hold = |path: &str| {
-        let file = File::open(demo.path(path)).unwrap();
-        held.push(Command::new("sleep").arg("60").stdin(file).spawn().unwrap());
-    };
-    hold(".cache/pip/a");
-    hold(".npm/_cacache/a");
-    hold(".cache/yarn/a");
+    let hold = |path: &str| Running::holding(&demo.path(path));
+    let _others = [".cache/pip/a", ".npm/_cacache/a", ".cache/yarn/a"].map(hold);
     let named = "   npm cache, pip cache and Yarn cache stay, because they are in use.\n";
     let counted = " because they are in use.  See which: purgd explain";
     demo.plain("scan").has(&[named]);
@@ -1011,13 +1003,9 @@ fn what_is_in_use_is_named_if_there_is_room() {
         words.contains("3 items, 6 MB, stay because they are in use."),
         "{words}"
     );
-    hold("dev/old-app/target/a");
+    let _another = hold("dev/old-app/target/a");
     demo.plain("scan")
         .has(&["   4 items, 10 MB, stay", counted]);
-    for mut other in held {
-        other.kill().unwrap();
-        other.wait().unwrap();
-    }
 }
 
 #[test]
@@ -1077,10 +1065,9 @@ fn nothing_ticked_says_so_and_asks_nothing() {
 #[test]
 fn what_needs_a_look_has_to_be_opened_before_its_tick() {
     let demo = Demo::new();
-    fs::create_dir_all(demo.path("dev/api/.venv")).unwrap();
-    fs::write(demo.path("dev/api/pyproject.toml"), "").unwrap();
-    fs::write(demo.path("dev/api/.venv/pyvenv.cfg"), "").unwrap();
-    fs::write(demo.path("dev/api/.venv/a"), vec![1; 2_000_000]).unwrap();
+    demo.add("dev/api/pyproject.toml", 0);
+    demo.add("dev/api/.venv/pyvenv.cfg", 0);
+    demo.add("dev/api/.venv/a", 2_000_000);
     let words = "clean ~/dev/api/.venv";
     // The first tick only opens it.
     let shown = demo.show(words, Some(100), &[SPACE, Key::Escape, CLEAN, LEAVE]);
@@ -1150,8 +1137,7 @@ fn one_folder_has_its_own_list() {
         demo.show(words, Some(100), &[LEAVE]).has(&[name]);
     }
     // purgd doesn't know what is in there, so it doesn't call that tidy.
-    fs::create_dir(demo.path("Games")).unwrap();
-    fs::write(demo.path("Games/world"), vec![1; 2_000_000]).unwrap();
+    demo.add("Games/world", 2_000_000);
     fs::create_dir(demo.path("Empty")).unwrap();
     let nothing = "✓  Nothing here that purgd can clean.\n";
     demo.plain("scan ~/Empty").has(&[nothing]);
@@ -1329,8 +1315,7 @@ fn long_names_are_shortened_in_what_stays() {
     let demo = Demo::with_rules(&rules.concat());
     let paths = ["x".to_owned(), format!("{folder}/a"), format!("{folder}/b")];
     for path in &paths {
-        fs::create_dir_all(demo.path(path)).unwrap();
-        fs::write(demo.path(path).join("a"), vec![1; 2_000_000]).unwrap();
+        demo.add(&format!("{path}/a"), 2_000_000);
     }
     let words = paths.each_ref().map(|path| format!("~/{path}")).join(" ");
     let (clean, restore) = (format!("clean {words}"), format!("trash restore {words}"));
@@ -1429,7 +1414,6 @@ const MEDIA: &str = ".var/app/org.telegram.desktop/data/TelegramDesktop/tdata/te
 #[test]
 fn an_item_opens_into_all_of_its_parts() {
     let demo = Demo::new();
-    fs::create_dir_all(demo.path(MEDIA)).unwrap();
     for (name, bytes) in [
         ("film.mkv", 9_000_000),
         ("talk.mp4", 5_000_000),
@@ -1437,7 +1421,7 @@ fn an_item_opens_into_all_of_its_parts() {
         ("2.png", 20_000),
         ("3.png", 20_000),
     ] {
-        fs::write(demo.path(MEDIA).join(name), vec![1; bytes]).unwrap();
+        demo.add(&format!("{MEDIA}/{name}"), bytes);
     }
     // Without the film.
     let keys = [Key::Right, Key::Down, SPACE, Key::Up, CLEAN, YES];
@@ -1539,7 +1523,7 @@ fn downloads_opens_and_only_ticked_files_go() {
     assert!(demo.path("Downloads/a.iso").exists() && demo.path("Downloads/letter").exists());
 
     // One file, by its name alone. The row of the folder never claims more than that.
-    fs::write(demo.path("Downloads/letter"), vec![1; 1_400_000]).unwrap();
+    demo.add("Downloads/letter", 1_400_000);
     let keys = [SPACE, Key::Down, SPACE, CLEAN, YES];
     demo.show("clean downloads", Some(100), &keys).has(&[
         "[ ]    2 MB   │ a.iso ",
@@ -1563,12 +1547,11 @@ fn downloads_opens_and_only_ticked_files_go() {
 
 /// `Games` with two folders and what a file manager hides, next to the caches.
 fn games() -> Demo {
-    let (demo, now) = (Demo::new(), SystemTime::now());
-    let fixture = demo.fixture;
-    let fixture = fixture.file("me/Games/World/data/a", 30_000_000, now);
-    let fixture = fixture.file("me/Games/World/.git/a", 1_000, now);
-    let fixture = fixture.file("me/Games/Maze/a", 8_000_000, now);
-    Demo { fixture, ..demo }
+    let demo = Demo::new();
+    demo.add("Games/World/data/a", 30_000_000);
+    demo.add("Games/World/.git/a", 1_000);
+    demo.add("Games/Maze/a", 8_000_000);
+    demo
 }
 
 /// Safety rule 3, for what purgd doesn't know.
@@ -1788,10 +1771,8 @@ fn what_can_never_be_ticked_says_why() {
 /// What an app keeps has a row, since it takes space, but nothing in it can be ticked.
 #[test]
 fn data_of_an_app_is_locked_at_any_depth() {
-    let (demo, now) = (Demo::new(), SystemTime::now());
-    let fixture = demo.fixture;
-    let fixture = fixture.file("me/.config/some-app/deep/a", 40_000_000, now);
-    let demo = Demo { fixture, ..demo };
+    let demo = Demo::new();
+    demo.add(".config/some-app/deep/a", 40_000_000);
     let (down, right) = (Key::Down, Key::Right);
     // Space opens it, and what is in it, and then it only shows the card.
     let keys = [right, down, SPACE, SPACE, YES, SPACE, Key::Escape];
@@ -1814,8 +1795,7 @@ fn data_of_an_app_is_locked_at_any_depth() {
 fn names_with_codes_never_reach_the_terminal() {
     let demo = Demo::new();
     let name = "Bad\u{1b}[2J\u{202e}\nname";
-    fs::create_dir_all(demo.path("Games").join(name)).unwrap();
-    fs::write(demo.path("Games").join(name).join("a"), vec![1; 30_000_000]).unwrap();
+    demo.add(&format!("Games/{name}/a"), 30_000_000);
     let keys = [Key::Right, Key::Down, SPACE, SPACE, CLEAN, YES];
     let shown = demo.show("scan", Some(100), &keys);
     shown.has(&[
@@ -1829,11 +1809,9 @@ fn names_with_codes_never_reach_the_terminal() {
 /// Two items with the same name are called by their paths in the question.
 #[test]
 fn equal_names_are_told_apart_before_the_yes() {
-    let (demo, now) = (Demo::new(), SystemTime::now());
-    let fixture = demo.fixture;
-    let fixture = fixture.file("me/dev/new-app/Cargo.toml", 10, now);
-    let fixture = fixture.file("me/dev/new-app/target/a", 5_000_000, now);
-    let demo = Demo { fixture, ..demo };
+    let demo = Demo::new();
+    demo.add("dev/new-app/Cargo.toml", 10);
+    demo.add("dev/new-app/target/a", 5_000_000);
     let keys = [SPACE, Key::Down, SPACE, CLEAN, LEAVE];
     demo.show("clean new-app old-app", Some(100), &keys).has(&[
         "5 MB   ~/dev/new-app/target\n",

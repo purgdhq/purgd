@@ -756,11 +756,9 @@ fn a_picture_without_keys_is_replaced_by_one_with_keys() {
 /// see them as in use.
 fn copy_demo() -> Demo {
     let demo = Demo::new();
-    let now = SystemTime::now();
-    let fixture = demo.fixture;
-    let fixture = fixture.file("me/Documents/v.mp4", 2_000_000, now);
-    let fixture = fixture.file("me/Downloads/v.mp4", 2_000_000, now);
-    Demo { fixture, ..demo }
+    demo.add("Documents/v.mp4", 2_000_000);
+    demo.add("Downloads/v.mp4", 2_000_000);
+    demo
 }
 
 /// The list is where it was after a question, a card and a tick.
@@ -1575,8 +1573,7 @@ fn the_whole_path_is_there_before_deleting_for_good() {
     let long = long.trim_end();
     let rules = format!("[[entry]]\npath = '~/{long}'\nverdict = 'safe'\n");
     let demo = Demo::with_rules(&rules);
-    fs::create_dir_all(demo.path(long)).unwrap();
-    fs::write(demo.path(long).join("a"), vec![1; 5_000_000]).unwrap();
+    demo.add(&format!("{long}/a"), 5_000_000);
     assert!(demo.plain("clean --yes").is_done);
     for columns in [100, 60, 40] {
         let mut session = Session::purgd(&demo, "trash delete", columns, 40);
@@ -1654,9 +1651,7 @@ fn deleting_without_names_spares_what_others_put_in_the_trash() {
 #[test]
 fn space_on_an_unknown_folder_opens_its_card_and_ticks_nothing() {
     let demo = Demo::new();
-    let games = demo.path("Games");
-    fs::create_dir(&games).unwrap();
-    fs::write(games.join("a"), vec![1; 30_000_000]).unwrap();
+    demo.add("Games/a", 30_000_000);
     // A card from another time is no card in this list.
     assert!(demo.plain("explain ~/Games").is_done);
     let mut session = Session::purgd(&demo, "scan", 100, 40);
@@ -1678,5 +1673,5 @@ fn space_on_an_unknown_folder_opens_its_card_and_ticks_nothing() {
     assert!(row(&session).starts_with(" › [✓]"));
     session.press("q");
     session.end();
-    assert!(games.join("a").exists());
+    assert!(demo.path("Games/a").exists());
 }

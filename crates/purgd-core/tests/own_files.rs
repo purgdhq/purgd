@@ -5,13 +5,12 @@ mod common;
 use std::collections::HashSet;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
 
-use common::{engine, home};
+use common::{engine, home, moved, write_rules};
 use purgd_core::clean::{Plan, Step};
 use purgd_core::engine::{Engine, Found, Group, Part, Picked};
-use purgd_core::store::{Action, Status};
 use purgd_fixtures::Fixture;
 
 const MB: u64 = 1_000_000;
@@ -45,12 +44,6 @@ fn plan_all(found: &Found, parts: &[Part]) -> Plan {
     let was_seen = true;
     let parts: Vec<_> = parts.iter().map(|part| Picked { part, was_seen }).collect();
     found.plan_with_parts(&HashSet::new(), &HashSet::new(), &parts, &|| {})
-}
-
-fn moved(engine: &Engine, plan: &Plan) -> Vec<PathBuf> {
-    let is_done = |action: &&Action| action.result == Status::Done;
-    let all = engine.clean(plan, &mut |_| {}).unwrap();
-    all.iter().filter(is_done).map(|a| a.path.clone()).collect()
 }
 
 /// Safety rule 3.
@@ -127,13 +120,11 @@ fn what_is_protected_unreadable_or_a_link_stays() {
         .file("me/Downloads/app/cache/a", 2 * MB, now)
         .symlink_outside("me/Downloads/link");
     let downloads_folder = home(&fixture).join("Downloads");
-    let rules = home(&fixture).join(".config/purgd/rules.toml");
-    fs::create_dir_all(rules.parent().unwrap()).unwrap();
     let protect = |path| format!("[[entry]]\npath = '~/Downloads/{path}'\nprotect = true\n");
     let text = protect("mine.txt")
         + &protect("deep/in/it/mine.txt")
         + "[[entry]]\npath = '~/Downloads/app/cache'\nverdict = 'safe'\n";
-    fs::write(rules, text).unwrap();
+    write_rules(&fixture, &text);
     let set = |name: &str, mode| {
         let path = downloads_folder.join(name);
         fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
@@ -246,10 +237,8 @@ fn space_with_another_name_is_not_promised() {
 #[test]
 fn a_rule_of_the_user_does_not_open_it() {
     let fixture = full();
-    let rules = home(&fixture).join(".config/purgd/rules.toml");
-    fs::create_dir_all(rules.parent().unwrap()).unwrap();
     let rule = "[[entry]]\npath = '~/Downloads'\nverdict = 'review'\nclean = 'never-whole'\n";
-    fs::write(rules, rule).unwrap();
+    write_rules(&fixture, rule);
     let engine = engine(&fixture);
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();

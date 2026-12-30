@@ -72,22 +72,21 @@ impl Report<'_> {
 
     /// What takes space in this group and isn't in use, the largest first.
     pub fn in_group(&self, group: Group) -> Vec<usize> {
-        let items = self.items.iter().enumerate();
-        let items = items.filter(|(_, item)| item.group == group && item.counts());
-        let mut items: Vec<_> = items.map(|(i, _)| i).collect();
-        items.sort_by_key(|i| self.items[*i].finding.place());
-        items
+        self.largest_first(|item| item.group == group && item.counts())
     }
 
     /// What would be there too if no program used it, the largest first.
     pub fn in_use(&self) -> Vec<usize> {
-        let items = self.items.iter().enumerate();
-        let items = items.filter(|(_, item)| {
+        self.largest_first(|item| {
             let can_go = matches!(item.group, Group::Safe | Group::Review);
             can_go && item.is_in_use() && item.finding.freed > 0
-        });
-        let mut items: Vec<_> = items.map(|(i, _)| i).collect();
-        items.sort_by_key(|i| self.items[*i].finding.place());
+        })
+    }
+
+    fn largest_first(&self, is_wanted: impl Fn(&Item) -> bool) -> Vec<usize> {
+        let items = (0..self.items.len()).filter(|i| is_wanted(&self.items[*i]));
+        let mut items: Vec<_> = items.collect();
+        self.sort(&mut items, Order::Largest);
         items
     }
 

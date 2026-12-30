@@ -4,26 +4,19 @@ use std::collections::HashSet;
 use std::fs::{self, File, FileTimes, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
-use common::{engine, home};
+use common::{DAY, engine, home, now, write_rules};
 use purgd_core::clean::Step;
 use purgd_core::engine::{Engine, Found, Group, Reason};
 use purgd_core::platform::Home;
 use purgd_core::store::Status;
-use purgd_fixtures::Fixture;
+use purgd_fixtures::{Fixture, Running};
 
-const DAY: i64 = 24 * 60 * 60;
 const SIZE: usize = 1_200_000;
 const DEB: &[u8] = b"!<arch>\ndebian-binary   ";
-
-/// The home is `me`.
-fn now() -> i64 {
-    let time = SystemTime::UNIX_EPOCH.elapsed().unwrap();
-    time.as_secs() as i64
-}
 
 fn text(start: &[u8]) -> Vec<u8> {
     let mut text = start.to_vec();
@@ -33,8 +26,7 @@ fn text(start: &[u8]) -> Vec<u8> {
 
 fn write(fixture: &Fixture, path: &str, text: &[u8]) -> PathBuf {
     let path = home(fixture).join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, text).unwrap();
+    common::write(&path, text);
     path
 }
 
@@ -183,7 +175,7 @@ fn what_must_not_be_opened_is_not_opened() {
         write(&fixture, "Downloads/a", &text(b"a"));
         write(&fixture, also, b"");
         let path = write(&fixture, other, &text(b"a"));
-        write(&fixture, ".config/purgd/rules.toml", rules.as_bytes());
+        write_rules(&fixture, &rules);
         let engine = engine(&fixture);
         let expected = [pair("Downloads/a", other)];
         let expected = if is_opened { &expected[..] } else { &[] };
@@ -269,20 +261,9 @@ fn links_programs_and_what_is_open_stay() {
             &text(path.split('/').nth(1).unwrap().as_bytes()),
         )
     });
-    let program = |path: &Path| {
-        let file = File::open(path).unwrap();
-        Command::new("sleep")
-            .arg("60")
-            .stdin(Stdio::from(file))
-            .spawn()
-            .unwrap()
-    };
-    let programs = [program(&open[0]), program(&open[3])];
+    let programs = [&open[0], &open[3]].map(|path| Running::holding(path));
     let found = copies(&engine(&fixture));
-    for mut program in programs {
-        program.kill().unwrap();
-        program.wait().unwrap();
-    }
+    drop(programs);
     assert_eq!(found, []);
     assert_eq!(copies(&engine(&fixture)).len(), 2);
 }
@@ -443,15 +424,9 @@ fn an_open_one_a_new_rule_or_a_stop_leaves_both() {
     let plan = found.plan(&items, &items);
     let clean = || engine.clean(&plan, &mut |_| {}).unwrap();
 
-    let file = File::open(&other).unwrap();
-    let mut program = Command::new("sleep")
-        .arg("60")
-        .stdin(Stdio::from(file))
-        .spawn()
-        .unwrap();
+    let program = Running::holding(&other);
     let actions = clean();
-    program.kill().unwrap();
-    program.wait().unwrap();
+    drop(program);
     assert!(matches!(&actions[0].result, Status::Failed(why) if why.error.contains("sleep")));
 
     let rules = "[[entry]]\npath = '~/Documents/a'\nprotect = true\n";

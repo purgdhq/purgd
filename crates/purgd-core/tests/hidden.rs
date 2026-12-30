@@ -2,16 +2,16 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::time::SystemTime;
 
 use purgd_core::hidden::{Disk, Hidden, OtherSwap, explain};
 use purgd_core::platform::{Mount, OpenFiles, Space, current_mounts, parse_mounts, space};
 use purgd_core::walker::Scan;
-use purgd_fixtures::Fixture;
+use purgd_fixtures::{Fixture, Running};
 
 mod common;
-use common::{Mounted, run, walk};
+use common::{Mounted, can_mount, run, walk};
 
 const GB: u64 = 1_000_000_000;
 
@@ -202,30 +202,18 @@ fn a_folder_needs_root_only_if_it_was_refused() {
     assert_eq!((disk.need_root.len(), disk.need_root_private), (0, 1));
 }
 
-struct Running(Vec<Child>);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        for child in &mut self.0 {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
 /// Two programs have it open. Returns how much space it takes.
-fn hold_deleted(path: &Path, bytes: usize) -> (Running, u64) {
+fn hold_deleted(path: &Path, bytes: usize) -> ([Running; 2], u64) {
     fs::write(path, vec![1; bytes]).unwrap();
     let file = File::open(path).unwrap();
     file.sync_all().unwrap();
     fs::remove_file(path).unwrap();
     let held = file.metadata().unwrap().blocks() * 512;
-    let start = |name: &str, words: &[&str]| {
-        let file = file.try_clone().unwrap();
-        Command::new(name).args(words).stdin(file).spawn().unwrap()
-    };
-    let children = [start("sleep", &["60"]), start("tail", &["-f", "/dev/null"])];
-    (Running(children.into()), held)
+    let mut other = Command::new("tail");
+    other.args(["-f", "/dev/null"]);
+    other.stdin(file.try_clone().unwrap());
+    let other = Running(other.spawn().unwrap());
+    ([Running::with_stdin(file), other], held)
 }
 
 #[test]
@@ -238,9 +226,7 @@ fn deleted_files_that_are_still_open_count_once() {
     // This one still has a name, so the scan sees it.
     let file = File::open(root.join("two")).unwrap();
     fs::remove_file(root.join("two")).unwrap();
-    let _named = Running(vec![
-        Command::new("sleep").arg("60").stdin(file).spawn().unwrap(),
-    ]);
+    let _named = Running::with_stdin(file);
 
     let open = OpenFiles::current().unwrap();
     let mounts = mounts(&root, &[("", "ext4 /dev/a", "")]);
@@ -290,7 +276,7 @@ fn swap_files_count_only_if_the_scan_missed_them() {
     let disk = &hidden.disks[0];
     let found = disk.swap_files.iter();
     let found: Vec<_> = found.map(|s| (&*s.path, s.bytes, s.is_scanned)).collect();
-    let on_disk = fs::metadata(root.join("swap file")).unwrap().blocks() * 512;
+    let on_disk = common::disk(&root.join("swap file"));
     let (seen, missed) = (format!("{shown}/swap file"), format!("{shown}/locked/swap"));
     let gone = format!("{shown}/gone (deleted)");
     let expected = [
@@ -348,11 +334,9 @@ fn snapshots_are_named_with_the_command_that_shows_them() {
     }
 }
 
-/// CI runs this as root.
 #[test]
 fn hidden_space_on_real_disks() {
-    if fs::metadata("/proc/self").unwrap().uid() != 0 {
-        eprintln!("skipped: mounting needs root");
+    if !can_mount() {
         return;
     }
     const MB: u64 = 1 << 20;

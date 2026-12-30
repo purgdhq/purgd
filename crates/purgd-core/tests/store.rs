@@ -1,10 +1,11 @@
+mod common;
+
 use std::fs;
 use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use purgd_core::engine::{Engine, Order};
-use purgd_core::platform::Home;
 use purgd_core::store::{Store, StoreError, What};
 use purgd_fixtures::Fixture;
 use rusqlite::Connection;
@@ -16,48 +17,41 @@ fn setup() -> (Fixture, PathBuf) {
     (fixture, path)
 }
 
+/// An engine that keeps its database there.
+fn with_engine() -> (Fixture, PathBuf, Engine) {
+    let fixture = Fixture::new();
+    let engine = common::engine(&fixture);
+    let path = engine.home.data().join("purgd/purgd.db");
+    (fixture, path, engine)
+}
+
 fn save(store: &Store) -> Result<(), StoreError> {
     store.add_scan(4000, 300, 20, 1)
 }
 
 #[test]
-fn a_scan_is_one_small_row() {
-    let (_fixture, path) = setup();
-    let store = Store::open(&path).unwrap();
-    save(&store).unwrap();
-    save(&store).unwrap();
-    let db = Connection::open(&path).unwrap();
-    let query = "SELECT count(*), min(time), used, safe, review, kept FROM scans";
-    let row: [i64; 6] = db
-        .query_row(query, [], |row| {
-            Ok([0, 1, 2, 3, 4, 5].map(|column| row.get(column).unwrap()))
-        })
-        .unwrap();
-    assert!(row[1] > 1_700_000_000);
-    assert_eq!((row[0], &row[2..]), (2, &[4000, 300, 20, 1][..]));
-}
-
-#[test]
-fn the_row_has_what_the_report_says() {
+fn a_scan_is_one_row_with_what_the_report_says() {
     let now = SystemTime::now();
     let fixture = Fixture::new()
         .file("me/.cache/pip/a", 5000, now)
         .file("me/old/Cargo.toml", 1, now)
         .file("me/old/target/a", 9000, now);
-    let home = Home::new(fixture.root().join("me"));
-    let path = home.data().join("purgd/purgd.db");
-    let mut engine = Engine::new(home, Vec::new()).unwrap();
-    engine.root = fixture.root();
+    let engine = common::engine(&fixture);
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
     found.save(&report).unwrap();
-    let query = "SELECT safe, review, kept FROM scans";
-    let db = Connection::open(path).unwrap();
-    let row: (i64, i64, i64) = db.query_row(query, [], |row| row.try_into()).unwrap();
+    found.save(&report).unwrap();
+    let query = "SELECT min(time), used, safe, review, kept, count(*) FROM scans";
+    let db = Connection::open(engine.home.data().join("purgd/purgd.db")).unwrap();
+    let row: (i64, i64, i64, i64, i64, i64) =
+        db.query_row(query, [], |row| row.try_into()).unwrap();
     let (safe, review) = (report.safe.bytes, report.review.bytes);
     assert!(safe > 0 && review > safe && report.kept_bytes > 0);
-    let expected = [safe, review, report.kept_bytes].map(|bytes| bytes as i64);
-    assert_eq!(<[i64; 3]>::from(row), expected);
+    let bytes = [engine.used().1, safe, review, report.kept_bytes].map(|bytes| bytes as i64);
+    assert!(row.0 > 1_700_000_000);
+    assert_eq!([row.1, row.2, row.3, row.4], bytes);
+    // One for each scan.
+    assert_eq!(row.5, 2);
 }
 
 #[test]
@@ -156,10 +150,7 @@ fn only_this_user_can_read_the_database() {
 
 #[test]
 fn history_names_the_largest_first() {
-    let fixture = Fixture::new();
-    let home = Home::new(fixture.root().join("me"));
-    let path = home.data().join("purgd/purgd.db");
-    let engine = Engine::new(home, Vec::new()).unwrap();
+    let (_fixture, path, engine) = with_engine();
     Store::open(&path).unwrap();
     let db = Connection::open(path).unwrap();
     for (name, bytes) in [("b", 20), ("d", 5), ("a", 30), ("c", 10), ("e", 5)] {
@@ -174,10 +165,7 @@ fn history_names_the_largest_first() {
 
 #[test]
 fn the_order_of_the_list_is_kept_and_starts_with_the_largest() {
-    let fixture = Fixture::new();
-    let home = Home::new(fixture.root().join("me"));
-    let path = home.data().join("purgd/purgd.db");
-    let engine = Engine::new(home, Vec::new()).unwrap();
+    let (_fixture, path, engine) = with_engine();
     assert_eq!(engine.order(), Order::Largest);
     for order in [Order::Safest, Order::Oldest] {
         engine.save_order(order).unwrap();
@@ -191,9 +179,7 @@ fn the_order_of_the_list_is_kept_and_starts_with_the_largest() {
 /// The rows are as 0.1.1 wrote them, with both sentences in one text.
 #[test]
 fn the_log_of_an_older_purgd_is_split_once_and_loses_nothing() {
-    let fixture = Fixture::new();
-    let home = Home::new(fixture.root().join("me"));
-    let path = home.data().join("purgd/purgd.db");
+    let (_fixture, path, engine) = with_engine();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let db = Connection::open(&path).unwrap();
     for step in [
@@ -261,7 +247,6 @@ fn the_log_of_an_older_purgd_is_split_once_and_loses_nothing() {
     }
     drop(db);
 
-    let engine = Engine::new(home, Vec::new()).unwrap();
     let mut runs = engine.history().unwrap().runs;
     runs.reverse();
     assert_eq!((runs[0].what, &runs[0].error), (What::Clean, &None));

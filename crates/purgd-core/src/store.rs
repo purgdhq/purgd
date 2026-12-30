@@ -8,7 +8,7 @@ use std::io::{self, ErrorKind, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{Connection, ErrorCode, Row, params};
@@ -18,7 +18,7 @@ use crate::assess::Finding;
 use crate::engine::Order;
 use crate::failure::Failure;
 use crate::hidden::Hidden;
-use crate::walker::{DAY, now};
+use crate::walker::{DAY, clock, now};
 
 /// Add new steps at the end and never change one that was released.
 const MIGRATIONS: [&str; 7] = [
@@ -195,10 +195,11 @@ impl Store {
         // work on a network drive.
         db.execute_batch("PRAGMA journal_mode = DELETE; PRAGMA temp_store = MEMORY;")?;
         migrate(&mut db)?;
-        let run = SystemTime::UNIX_EPOCH.elapsed();
-        let run = run.map_or(0, |time| time.as_nanos() as i64);
-        let path = path.to_owned();
-        Ok(Self { db, path, run })
+        Ok(Self {
+            db,
+            path: path.to_owned(),
+            run: clock(),
+        })
     }
 
     /// What a scan added up to.
@@ -300,7 +301,7 @@ impl Store {
                 row,
                 action.time,
                 action.what.as_str(),
-                action.path.as_os_str().as_bytes(),
+                bytes(&action.path),
                 action.name.as_ref().map(|name| name.as_bytes()),
                 action.bytes as i64,
                 result,
@@ -367,9 +368,8 @@ impl Store {
     }
 
     pub(crate) fn remove_reviewed(&self, path: &Path) -> Result<()> {
-        let path = path.as_os_str().as_bytes();
-        self.db
-            .execute("DELETE FROM reviewed WHERE path = ?", [path])?;
+        let query = "DELETE FROM reviewed WHERE path = ?";
+        self.db.execute(query, [bytes(path)])?;
         Ok(())
     }
 
@@ -457,9 +457,8 @@ fn number(row: &Row, column: usize) -> rusqlite::Result<u64> {
 /// What has to be the same for it to count as looked at: path, device, inode, bytes and newest.
 fn reviewed<'f>(finding: &'f Finding) -> (&'f [u8], i64, i64, i64, i64) {
     let (device, inode) = finding.id;
-    let path = finding.path.as_os_str().as_bytes();
-    let bytes = finding.freed as i64;
-    (path, device as i64, inode as i64, bytes, finding.newest)
+    let (path, freed) = (bytes(&finding.path), finding.freed as i64);
+    (path, device as i64, inode as i64, freed, finding.newest)
 }
 
 impl StoreError {

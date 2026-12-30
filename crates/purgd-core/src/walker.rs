@@ -344,8 +344,7 @@ pub(crate) fn last_change(meta: &Metadata) -> i64 {
 pub const DAY: i64 = 24 * 60 * 60;
 
 pub(crate) fn now() -> i64 {
-    let time = SystemTime::UNIX_EPOCH.elapsed();
-    time.map_or(0, |time| time.as_secs() as i64)
+    clock() / 1_000_000_000
 }
 
 impl<'a> Walker<'a> {

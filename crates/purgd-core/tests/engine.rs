@@ -57,8 +57,7 @@ fn equal_ones_inside_an_item_are_listed_by_name() {
     let last = names.iter().rev();
     let last = last.map(|name| format!("me/.cache/yarn/{name}"));
     let fixture = first.chain(last).fold(Fixture::new(), add);
-    let mut engine = Engine::new(Home::new(fixture.root().join("me")), Vec::new()).unwrap();
-    engine.root = fixture.root();
+    let engine = common::engine(&fixture);
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
     assert_eq!(report.items.len(), 2);
@@ -72,11 +71,9 @@ fn equal_ones_inside_an_item_are_listed_by_name() {
 #[test]
 fn equal_ones_in_the_trash_are_listed_by_path() {
     let now = SystemTime::now();
-    let fixture = Fixture::new();
-    let home = Home::new(fixture.root().join("me"));
-    let engine = Engine::new(home, Vec::new()).unwrap();
+    let mut fixture = Fixture::new();
+    let engine = common::engine(&fixture);
     // Both names give the same id, and only a space comes before a dot.
-    let mut fixture = fixture;
     for (name, path) in [("x 1", "/z"), ("x.1", "/a"), ("y", "/b")] {
         let info = format!("me/.local/share/Trash/info/{name}.trashinfo");
         fixture = fixture
@@ -213,10 +210,8 @@ fn items_are_in_the_order_of_their_paths() {
     let me = &engine.home.path;
     fs::create_dir(me.join(".cache/pip/inner")).unwrap();
     fs::hard_link(me.join(".npm/_cacache/a"), me.join(".cache/pip/inner/b")).unwrap();
-    let rules = me.join(".config/purgd/rules.toml");
-    fs::create_dir_all(rules.parent().unwrap()).unwrap();
     let inner = "[[entry]]\npath = '~/.cache/pip/inner'\nverdict = 'safe'\n";
-    fs::write(rules, inner).unwrap();
+    common::write_rules(&fixture, inner);
     let engine = common::engine(&fixture);
 
     let found = engine.scan(&|_| {}).unwrap();

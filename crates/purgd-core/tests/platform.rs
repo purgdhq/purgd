@@ -4,11 +4,10 @@ use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::process::Command;
 use std::time::SystemTime;
 
 use purgd_core::platform::{Family, FileId, OpenFiles, parse_mounts};
-use purgd_fixtures::Fixture;
+use purgd_fixtures::{Fixture, Running};
 
 #[test]
 fn known_distros() {
@@ -298,14 +297,13 @@ fn files_held_by_a_program() {
     let open = OpenFiles::current().unwrap();
     assert_eq!(users(&open, held), "");
 
-    let mut program = Command::new("sleep").arg("60").stdin(file).spawn().unwrap();
+    let program = Running::with_stdin(file);
     let open = OpenFiles::current().unwrap();
     assert_ne!(users(&open, held), "");
-    let exe = format!("/proc/{}/exe", program.id());
+    let exe = format!("/proc/{}/exe", program.0.id());
     let used = [exe.into(), std::env::current_dir().unwrap()];
     let used = used.map(|path: std::path::PathBuf| (fs::metadata(&path).unwrap(), path));
-    program.kill().unwrap();
-    program.wait().unwrap();
+    drop(program);
     for (meta, used) in used {
         assert_ne!(users(&open, (meta.dev(), meta.ino())), "", "{used:?}");
     }

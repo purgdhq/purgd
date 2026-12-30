@@ -10,7 +10,7 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use common::{engine, home, moved, write_rules};
+use common::{days_ago, engine, home, moved, write_rules};
 use purgd_core::clean::Plan;
 use purgd_core::engine::{Engine, Found, Group, Item, Order, Part, Picked, Report};
 use purgd_core::platform::{Home, parse_mounts};
@@ -724,14 +724,13 @@ fn a_saved_scan_has_the_same_rows() {
 
 #[test]
 fn the_order_follows_what_was_asked() {
-    let day = |days: u64| SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
     let fixture = Fixture::new()
-        .file("me/new/a", 9 * PART, day(1))
-        .file("me/old/a", 5 * PART, day(900))
+        .file("me/new/a", 9 * PART, days_ago(1))
+        .file("me/old/a", 5 * PART, days_ago(900))
         // The same words in the list as for the next one, so the larger one is first.
-        .file("me/.npm/_cacache/a", 3 * PART, day(33))
-        .file("me/dev/Cargo.toml", 0, day(300))
-        .file("me/dev/target/a", 4 * PART, day(29));
+        .file("me/.npm/_cacache/a", 3 * PART, days_ago(33))
+        .file("me/dev/Cargo.toml", 0, days_ago(300))
+        .file("me/dev/target/a", 4 * PART, days_ago(29));
     for folder in ["new", "old", ".npm/_cacache", "dev/target"] {
         let path = home(&fixture).join(folder);
         let time = fs::metadata(path.join("a")).unwrap().modified().unwrap();

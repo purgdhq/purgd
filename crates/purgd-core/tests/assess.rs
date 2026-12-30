@@ -3,18 +3,13 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
-use common::{disk, judge, walk};
+use common::{days_ago, disk, judge, walk};
 use purgd_core::assess::{About, Assessment, Finding, Rows, Source, assess};
 use purgd_core::catalog::{Catalog, Clean, Verdict};
 use purgd_core::platform::{Home, OpenFiles};
 use purgd_core::walker::{LARGE_FILE, Scan};
 use purgd_fixtures::Fixture;
-
-fn days_ago(days: u64) -> SystemTime {
-    SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)
-}
 
 /// Files of 5000 bytes, last changed 100 days ago, in a home folder.
 fn home_with(files: &str) -> Fixture {

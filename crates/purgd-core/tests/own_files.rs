@@ -8,12 +8,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::SystemTime;
 
-use common::{engine, home, moved, write_rules};
+use common::{MB, engine, home, moved, write_rules};
 use purgd_core::clean::{Plan, Step};
 use purgd_core::engine::{Engine, Found, Group, Part, Picked};
 use purgd_fixtures::Fixture;
-
-const MB: u64 = 1_000_000;
 
 fn full() -> Fixture {
     let now = SystemTime::now();

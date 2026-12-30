@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use purgd_core::assess::{Assessment, Finding, Rows, assess};
 use purgd_core::catalog::Catalog;
@@ -37,6 +37,12 @@ pub fn engine(fixture: &Fixture) -> Engine {
 }
 
 pub const DAY: i64 = 24 * 60 * 60;
+
+pub const MB: u64 = 1_000_000;
+
+pub fn days_ago(days: u64) -> SystemTime {
+    SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)
+}
 
 pub fn now() -> i64 {
     let time = SystemTime::UNIX_EPOCH.elapsed().unwrap();

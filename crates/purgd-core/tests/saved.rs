@@ -5,9 +5,9 @@ mod common;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
-use common::{engine, home, write_rules};
+use common::{MB, days_ago, engine, home, write_rules};
 use purgd_core::clean::Step;
 use purgd_core::engine::{Engine, Found, Group, Picked, Report};
 use purgd_core::platform::{Home, parse_mounts};
@@ -15,12 +15,7 @@ use purgd_core::store::Status;
 use purgd_fixtures::{Fixture, Running};
 use rusqlite::Connection;
 
-const MB: u64 = 1_000_000;
 const EXTENSIONS: &str = ".config/Code/CachedExtensionVSIXs";
-
-fn days_ago(days: u64) -> SystemTime {
-    SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)
-}
 
 fn scan_and_save(engine: &Engine, folder: Option<&Path>) {
     let found = match folder {

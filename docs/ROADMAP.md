@@ -10,11 +10,17 @@ What comes next. [Ideas are welcome](https://github.com/purgdhq/purgd/issues/new
 - **Old versions of tools,** such as Node.js or Rust versions that a newer one replaced.
 - **More known places.**
 
-## Later
+## 0.4.0
 
+- **Packages:** `.deb`, `.rpm` and AppImage.
 - **Clean every week** on its own, only what is Safe.
 - **System folders,** with a password prompt for each step.
-- **Similar photos.**
-- **Packages:** `.deb`, `.rpm` and AppImage.
-- **A desktop app.**
+
+## 0.5.0
+
 - **Other drives,** each with its own Trash.
+- **Similar photos.**
+
+## 1.0.0
+
+- **A desktop app.**

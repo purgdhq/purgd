@@ -1461,6 +1461,25 @@ fn a_long_list_scrolls_in_the_same_columns() {
     assert!(!rows.contains(['↑', '↓']), "{shown}");
 }
 
+#[test]
+fn the_arrows_stay_beside_a_duplicate_in_a_long_path() {
+    let demo = Demo::with_rules(&rules_for_filled(""));
+    demo.fill(|i| 6_000_000 - i * 100_000);
+    let place = "Documents/Projects/University/Second year/Statistics/Homework";
+    demo.add(&format!("{place}/film.mp4"), 7_000_000);
+    demo.add("Desktop/film.mp4", 7_000_000);
+    let keys = [&[Key::Escape][..], &[Key::Down; 12], &[LEAVE]].concat();
+    for columns in [61, 80, 100] {
+        let shown = demo.show("clean", Some(columns), &keys);
+        let picture = last_list(&shown);
+        let rows = picture.lines().skip_while(|line| !line.contains("Size"));
+        let rows: Vec<_> = rows.skip(1).take_while(|line| line.contains('B')).collect();
+        let (first, last) = (rows[0].trim_end(), rows[rows.len() - 1].trim_end());
+        assert!(first.ends_with('↑') && last.ends_with('↓'), "{picture}");
+        assert_eq!(width_of(first), width_of(last), "{picture}");
+    }
+}
+
 /// Extensions of VS Code, with two large files and three small ones.
 const EXTENSIONS: &str = ".config/Code/CachedExtensionVSIXs";
 

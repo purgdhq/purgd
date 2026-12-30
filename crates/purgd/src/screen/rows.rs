@@ -62,11 +62,13 @@ impl Columns {
         }
         let room = room_for_names(screen);
         let name = widest.clamp(SHORTEST, NAME) + 2;
-        let last = last.min(room.saturating_sub(name).max(PLACE));
-        match name + last <= room {
+        // The arrows are two cells after the last column.
+        let both = room.saturating_sub(2);
+        let last = last.min(both.saturating_sub(name).max(PLACE));
+        match name + last <= both {
             true => Self { name, last },
-            false if room >= SHORTEST + last => Self {
-                name: room - last,
+            false if both >= SHORTEST + last => Self {
+                name: both - last,
                 last,
             },
             false => Self {
@@ -250,5 +252,34 @@ impl Screen {
         let lines = lines.into_iter();
         let lines = lines.map(|line| dim(format!("   {}", line.trim_end())));
         lines.map(|line| vec![line]).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::Output;
+
+    #[test]
+    fn the_arrows_have_room_at_every_width() {
+        for columns in 40..=120 {
+            let screen = Screen::new(Box::new(Output::default()), columns, true);
+            for (widest, last) in (1..60).flat_map(|name| [(name, AGE), (name, 21), (name, 70)]) {
+                let widths = Columns::new(widest, last, &screen);
+                let (name, place) = ("n".repeat(widest), "p".repeat(last));
+                let row = widths.row(false, plain("[ ]"), 1, Place::default(), &name, place);
+                let rows = Shown::new(1..3, 4).with_arrows(vec![row.clone(), row], widths.edge());
+                for (row, arrow) in rows.iter().zip(['↑', '↓']) {
+                    let width = width_of_line(row);
+                    assert!(row.last().unwrap().1.ends_with(arrow));
+                    // A picture never uses the last column.
+                    assert!(
+                        width < screen.width,
+                        "{width} at {columns}: {widest}, {last}"
+                    );
+                    assert_eq!(width, widths.edge() + 1);
+                }
+            }
+        }
     }
 }

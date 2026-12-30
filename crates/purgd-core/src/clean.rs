@@ -115,9 +115,9 @@ pub struct PlanItem {
     name: String,
     /// It only moves if this one is still the same.
     pub copy_of: Option<PathBuf>,
-    /// For what purgd doesn't offer, only the user: when it was last changed. It only moves if
-    /// that is still so.
-    picked: Option<i64>,
+    /// When it was last changed, for what is judged by itself and not by its place. It only moves
+    /// if that is still so.
+    last_change: Option<i64>,
     /// The app that this is, or that has to be gone before it goes.
     pub app: Option<Arc<Leaving>>,
     source: Source,
@@ -263,6 +263,10 @@ fn order<'f>(
 }
 
 fn plan_item(finding: &Finding, step: Step) -> PlanItem {
+    let is_by_itself = matches!(
+        finding.source,
+        Source::Unknown | Source::Download | Source::AppFile
+    );
     PlanItem {
         path: finding.path.clone(),
         id: finding.id,
@@ -270,7 +274,7 @@ fn plan_item(finding: &Finding, step: Step) -> PlanItem {
         entry: finding.entry.clone().into_owned(),
         name: finding.exact_name().to_owned(),
         copy_of: finding.may_be_duplicate_of.clone(),
-        picked: (finding.source == Source::Unknown).then_some(finding.last_change),
+        last_change: is_by_itself.then_some(finding.last_change),
         app: finding.app.clone(),
         source: finding.source,
         step,

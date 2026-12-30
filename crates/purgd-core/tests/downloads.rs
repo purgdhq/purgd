@@ -433,6 +433,35 @@ fn it_moves_only_after_a_look_and_comes_back() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "new");
 }
 
+/// It is still the same file, but not what the user saw. Only reading it changes nothing.
+#[test]
+fn one_that_was_written_to_since_the_scan_stays() {
+    for is_saved in [false, true] {
+        let fixture = Fixture::new();
+        let written = write(&fixture, "Downloads/a.deb", DEB);
+        // Not a copy of the other one.
+        let read = write(&fixture, "Downloads/b.deb", &[DEB, b"b"].concat());
+        let engine = engine(&fixture);
+        let mut found = engine.scan(&|_| {}).unwrap();
+        if is_saved {
+            found.save(&found.report()).unwrap();
+            found = engine.saved(None).unwrap().unwrap();
+        }
+        let report = found.report();
+        let at = |text: &str| report.find(text, &engine.home.path).unwrap();
+        let items = HashSet::from([at("a.deb"), at("b.deb")]);
+        let plan = found.plan(&items, &items);
+        fs::write(&written, "mine").unwrap();
+        fs::read(&read).unwrap();
+        let actions = engine.clean(&plan, &mut |_| {}).unwrap();
+        let result = |path| &actions.iter().find(|a| &a.path == path).unwrap().result;
+        let why = Failure::new("It's something else now.", "Scan again.");
+        assert_eq!(result(&written), &Status::Failed(why), "{is_saved}");
+        assert_eq!(result(&read), &Status::Done, "{is_saved}");
+        assert_eq!(fs::read_to_string(&written).unwrap(), "mine");
+    }
+}
+
 /// A list on the screen follows this.
 #[test]
 fn each_item_from_the_trash_is_reported_before_the_next() {

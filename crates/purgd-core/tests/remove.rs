@@ -882,8 +882,11 @@ fn an_app_image_that_changed_or_has_to_stay_stays() {
     assert_eq!(reasons(&plan)[0], "Cider stays, so this does too.");
 
     let plan = found.plan(&all, &all);
-    fs::write(&image, "something else now").unwrap();
-    assert!(common::moved(&engine, &plan).is_empty());
+    // Also if it is another app now.
+    for text in ["something else now", "\x7fELF\x02\x01\x01\0AI\x02 another"] {
+        fs::write(&image, text).unwrap();
+        assert!(common::moved(&engine, &plan).is_empty(), "{text}");
+    }
 
     let fixture = cider();
     let engine = common::engine(&fixture);
@@ -894,6 +897,20 @@ fn an_app_image_that_changed_or_has_to_stay_stays() {
         "[[entry]]\npath = \"~/Applications\"\nverdict = \"keep\"\n",
     );
     assert!(common::moved(&engine, &plan).is_empty());
+}
+
+/// Moving one name changes when the file was last changed, but that was purgd.
+#[test]
+fn two_names_of_one_app_image_both_go() {
+    let name = "me/Applications/Cider-2.AppImage";
+    let fixture = cider().hardlink("me/Applications/Again.AppImage", name);
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["cider", "again"]).unwrap();
+    let moved = common::moved(&engine, &plan_all(&found));
+    for name in ["Again.AppImage", "Cider-2.AppImage"] {
+        let path = home(&fixture).join("Applications").join(name);
+        assert!(moved.contains(&path), "{name}");
+    }
 }
 
 #[test]

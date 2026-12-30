@@ -1,6 +1,7 @@
 //! Moves what is in a plan. Each item is checked again right before that.
 
 use std::collections::{BTreeSet, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -12,7 +13,7 @@ use crate::catalog::Catalog;
 use crate::copies;
 use crate::failure::{Failure, Reason};
 use crate::leftovers::versions::{is_version, old_versions};
-use crate::platform::OpenFiles;
+use crate::platform::{FileId, OpenFiles, id_of};
 use crate::store::{Action, Status, Store, What};
 use crate::trash::{Trash, TrashError};
 use crate::unknown;
@@ -30,8 +31,9 @@ pub fn apply(
     on_item: &mut dyn FnMut(&Action),
 ) -> Vec<Action> {
     let mut stayed: Vec<&Path> = Vec::new();
-    // Folders that something moved out of, so purgd itself changed them.
-    let mut touched: HashSet<PathBuf> = HashSet::new();
+    // What purgd itself changed: folders that something moved out of, and files that moved, which
+    // can have another name too.
+    let mut touched: HashSet<FileId> = HashSet::new();
     let mut all = Vec::new();
     for item in plan.ready().filter(|item| !item.is_app()) {
         if stop.load(Ordering::Relaxed) {
@@ -77,7 +79,9 @@ pub fn apply(
         match action.result {
             Status::Failed(_) => stayed.push(&item.path),
             _ => {
-                touched.extend(item.path.parent().map(PathBuf::from));
+                let folder = item.path.parent().map(fs::symlink_metadata);
+                touched.extend(folder.and_then(Result::ok).map(|meta| id_of(&meta)));
+                touched.extend(item.last_change.map(|_| item.id));
                 // One that stays behind only matters if the same comes back unchanged.
                 drop(store.remove_reviewed(&item.path));
             }
@@ -100,7 +104,7 @@ fn check(
     catalog: &Catalog,
     computer: Computer,
     pins: &BTreeSet<PathBuf>,
-    touched: &HashSet<PathBuf>,
+    touched: &HashSet<FileId>,
     stop: &AtomicBool,
 ) -> Result<(), Reason> {
     let path = &item.path;
@@ -116,20 +120,23 @@ fn check(
         let error = format!("{} is still there, so this stays.", app.app.name);
         return Err(Failure::new(error, "").into());
     }
-    if item.source == Source::AppFile {
-        return check_app_file(item, catalog, watch);
+    match item.source {
+        Source::OfApp => {
+            let is_beside = item.app.as_ref().is_some_and(|app| app.is_next_to_it(path));
+            return check_of_app(path, is_beside, catalog, &open_files()?, watch);
+        }
+        Source::AppFile => check_app_file(item, catalog)?,
+        Source::Unknown => {
+            if let Some(lock) = unknown::lock(path, catalog) {
+                return Err(Failure::new(lock.why, "").into());
+            }
+        }
+        _ => check_entry(item, catalog, pins)?,
     }
-    if item.source == Source::OfApp {
-        let is_beside = item.app.as_ref().is_some_and(|app| app.is_next_to_it(path));
-        return check_of_app(path, is_beside, catalog, &open_files()?, watch);
-    }
-    if let Some(last_change) = item.picked {
-        return check_picked(path, last_change, catalog, touched, watch);
-    }
-    check_entry(item, catalog, pins)?;
-    match &item.copy_of {
-        Some(other) => check_copy(path, other, catalog, watch),
-        None => check_unused(path, &open_files()?, watch),
+    match (item.last_change, &item.copy_of) {
+        (Some(last_change), _) => check_unchanged(item, last_change, touched, watch),
+        (None, Some(other)) => check_copy(path, other, catalog, watch),
+        (None, None) => check_unused(path, &open_files()?, watch),
     }
 }
 
@@ -138,37 +145,36 @@ fn open_files() -> Result<OpenFiles, Reason> {
 }
 
 /// An app that is one file, or its entry in the menu.
-fn check_app_file(item: &PlanItem, catalog: &Catalog, watch: Watch) -> Result<(), Reason> {
+fn check_app_file(item: &PlanItem, catalog: &Catalog) -> Result<(), Reason> {
     let path = &item.path;
     if let Some(entry) = catalog.kept_of_app(path) {
         return Err(must_stay(entry));
     } else if !item.app.as_ref().is_some_and(|app| app.has_file(path)) {
         return Err(Failure::from(TrashError::ChangedSinceScan).into());
     }
-    check_unused(path, &open_files()?, watch)
+    Ok(())
 }
 
-/// What purgd doesn't know, and the user picked. It has to be as it was in the list.
-fn check_picked(
-    path: &Path,
+/// Whether it is unused and as it was in the list.
+fn check_unchanged(
+    item: &PlanItem,
     last_change: i64,
-    catalog: &Catalog,
-    touched: &HashSet<PathBuf>,
+    touched: &HashSet<FileId>,
     watch: Watch,
 ) -> Result<(), Reason> {
-    if let Some(lock) = unknown::lock(path, catalog) {
-        return Err(Failure::new(lock.why, "").into());
-    }
     // In one go, as there can be millions of files in it.
     let mut newest = i64::MIN;
-    check_all(path, &open_files()?, watch, &mut |path, meta| {
-        if !touched.contains(path) {
+    check_all(&item.path, &open_files()?, watch, &mut |_, meta| {
+        if !touched.contains(&id_of(meta)) {
             newest = newest.max(walker::last_change(meta));
         }
     })?;
     // A clock that was set back since then hides what changed.
     match newest <= last_change && last_change <= walker::clock() {
         true => Ok(()),
+        false if item.source != Source::Unknown => {
+            Err(Failure::from(TrashError::ChangedSinceScan).into())
+        }
         false => {
             let error = "It changed since you saw it in the list.";
             Err(Failure::new(error, "Scan again.").into())

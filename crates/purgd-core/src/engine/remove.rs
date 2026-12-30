@@ -17,6 +17,7 @@ use crate::leftovers::filled;
 use crate::platform::{OpenFiles, id_of, modified};
 use crate::store::{Action, Status, What};
 use crate::unknown::Show;
+use crate::walker::last_change;
 
 /// An app in a list. Numbers are those of the items in a report.
 pub struct Leaver {
@@ -217,10 +218,12 @@ impl Found<'_> {
                     0 => entry.clone(),
                     _ => Cow::Owned(filled(&BUILT_IN.app.menu, &texts)),
                 };
-                let id = id_of(&fs::symlink_metadata(path).ok()?);
+                let meta = fs::symlink_metadata(path).ok()?;
+                let id = id_of(&meta);
                 let (path, bytes, newest) = (path.to_owned(), bytes(path), modified(path));
                 Some(Finding {
                     app: Some(app.clone()),
+                    last_change: last_change(&meta),
                     ..Finding::new(Source::AppFile, entry, path, id, bytes, newest)
                 })
             });

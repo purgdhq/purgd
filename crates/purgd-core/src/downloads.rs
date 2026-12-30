@@ -22,7 +22,7 @@ use crate::clean::open_quietly;
 use crate::dpkg::Status;
 use crate::leftovers::Places;
 use crate::platform::{FileId, OpenFiles, id_of, on_disk};
-use crate::walker::{DAY, Scan};
+use crate::walker::{DAY, Scan, last_change};
 
 /// Next to a download that isn't complete yet.
 const UNFINISHED: [&str; 3] = [".part", ".crdownload", ".aria2"];
@@ -72,7 +72,10 @@ impl Download {
 
     fn finding(&self, entry: Cow<'static, Entry>) -> Finding<'static> {
         let (path, id, size) = (self.path.clone(), id_of(&self.meta), on_disk(&self.meta));
-        Finding::new(Source::Download, entry, path, id, size, self.newest())
+        Finding {
+            last_change: last_change(&self.meta),
+            ..Finding::new(Source::Download, entry, path, id, size, self.newest())
+        }
     }
 }
 

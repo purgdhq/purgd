@@ -1722,12 +1722,12 @@ condition = "Only when no program that uses Copilot is running"
 [[entry]]
 name = "JetBrains cache"
 path = "~/.cache/JetBrains"
-verdict = "safe-if"
-what = "Indexes and caches of IntelliJ, PyCharm and others"
-if-removed = "Projects are indexed again, which takes a while"
+verdict = "review"
+what = "Indexes, caches and Local History of IntelliJ, PyCharm and others"
+if-removed = "Projects are indexed again. Local History, the older versions of your files that it keeps, is gone"
 comes-back = true
 in-parts = true
-condition = "Only when no JetBrains program is running"
+condition = "Only you know whether you still need Local History"
 
 [[entry]]
 name = "VSCodium extensions"
@@ -1740,11 +1740,11 @@ comes-back = false
 [[entry]]
 name = "Android Studio cache"
 path = "~/.cache/Google/AndroidStudio*"
-verdict = "safe-if"
-what = "Indexes, caches and logs of Android Studio"
-if-removed = "Projects are indexed again, which takes a while"
+verdict = "review"
+what = "Indexes, caches, logs and Local History of Android Studio"
+if-removed = "Projects are indexed again. Local History, the older versions of your files that it keeps, is gone"
 comes-back = true
-condition = "Only when Android Studio isn't running"
+condition = "Only you know whether you still need Local History"
 
 # ---- AI models ----
 

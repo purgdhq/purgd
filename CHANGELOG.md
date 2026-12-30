@@ -6,8 +6,12 @@ What changed in each version of purgd, the newest first.
 
 ### Added
 
-- **70 more known places,** such as Playwright browsers, Steam's graphics cache, ccache, Deno, Bazel, Android Studio and more browsers.
+- **70 more known places,** such as Playwright browsers, Steam's graphics cache, ccache, Deno, Bazel and more browsers.
 - **Old versions of tools:** Node.js, Rust, Python, Ruby and Java versions that a newer one replaced and no project names. They are never ticked for you.
+
+### Fixed
+
+- **The JetBrains cache now needs a look.** It was Safe, but it also holds Local History, the older versions of your files.
 
 ## [0.2.5] - 2026-12-30
 

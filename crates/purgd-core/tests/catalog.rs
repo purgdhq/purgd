@@ -453,6 +453,7 @@ fn what_the_user_chose_or_made_needs_a_look() {
         ~/.claude/projects ~/.codex/sessions ~/.config/Code/User/workspaceStorage \
         ~/.vscode/extensions ~/.vscode-oss/extensions ~/.local/share/zed/extensions \
         ~/.android/avd ~/Android/Sdk ~/.vagrant.d/boxes ~/.cache/winetricks \
+        ~/.cache/JetBrains ~/.cache/Google/AndroidStudio2026.1 \
         ~/.cache/whisper ~/.cache/llama.cpp ~/.cache/ms-playwright ~/.cache/puppeteer \
         ~/.cache/Cypress ~/.yarn/berry/cache ~/.pub-cache/hosted ~/Games/Heroic/Prefixes \
         ~/.local/share/gnome-boxes/images";

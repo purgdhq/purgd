@@ -16,7 +16,7 @@ use purgd_fixtures::{Fixture, Running};
 use rusqlite::Connection;
 
 const MB: u64 = 1_000_000;
-const TELEGRAM: &str = ".var/app/org.telegram.desktop/data/TelegramDesktop/tdata/temp_data";
+const EXTENSIONS: &str = ".config/Code/CachedExtensionVSIXs";
 
 fn days_ago(days: u64) -> SystemTime {
     SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)
@@ -355,13 +355,13 @@ fn what_is_in_use_is_in_no_sum() {
     assert!(!report.choose(&[], true).items.contains(&pip));
 }
 
-fn with_media() -> Fixture {
+fn with_parts() -> Fixture {
     let names = [("film.mkv", 4), ("song.ogg", 1), ("talk.mp4", 3)];
     names
         .into_iter()
         .fold(Fixture::new(), |fixture, (name, size)| {
             fixture.file(
-                &format!("me/{TELEGRAM}/{name}"),
+                &format!("me/{EXTENSIONS}/{name}"),
                 size * MB,
                 SystemTime::now(),
             )
@@ -370,11 +370,11 @@ fn with_media() -> Fixture {
 
 #[test]
 fn a_part_passes_the_same_checks_as_an_item() {
-    let fixture = with_media();
-    let (engine, folder) = (engine(&fixture), home(&fixture).join(TELEGRAM));
+    let fixture = with_parts();
+    let (engine, folder) = (engine(&fixture), home(&fixture).join(EXTENSIONS));
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
-    let at = report.find("telegram", &engine.home.path).unwrap();
+    let at = report.find("vs-code", &engine.home.path).unwrap();
     let parts = found.parts(&report.items[at]).unwrap();
     let names: Vec<_> = parts.iter().map(|part| &*part.name).collect();
     assert_eq!(names, ["film.mkv", "talk.mp4", "song.ogg"]);
@@ -419,7 +419,7 @@ fn a_part_passes_the_same_checks_as_an_item() {
     let trash = engine.trash().unwrap();
     assert_eq!(trash.len(), 1);
     assert_eq!(trash[0].path, folder.join("film.mkv"));
-    let name = "film.mkv from Telegram media";
+    let name = "film.mkv from VS Code downloads";
     assert_eq!(trash[0].name.as_deref(), Some(name));
     let runs = engine.history().unwrap().runs;
     assert!(
@@ -436,13 +436,13 @@ fn an_item_with_something_that_stays_does_not_open() {
         let found = engine.scan(&|_| {}).unwrap();
         let report = found.report();
         let at = report
-            .find(&format!("~/{TELEGRAM}"), &engine.home.path)
+            .find(&format!("~/{EXTENSIONS}"), &engine.home.path)
             .unwrap();
         found.parts(&report.items[at]).unwrap().len()
     };
-    assert_eq!(parts(&with_media()), 3);
-    let kept = with_media();
-    let rule = format!("[[entry]]\npath = '~/{TELEGRAM}/song.ogg'\nprotect = true\n");
+    assert_eq!(parts(&with_parts()), 3);
+    let kept = with_parts();
+    let rule = format!("[[entry]]\npath = '~/{EXTENSIONS}/song.ogg'\nprotect = true\n");
     write_rules(&kept, &rule);
     assert_eq!(parts(&kept), 0);
 }

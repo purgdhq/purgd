@@ -205,20 +205,22 @@ families = ["pacman"]
 [[entry]]
 name = "yay build files"
 path = "~/.cache/yay"
-verdict = "safe"
-what = "Packages from the AUR that yay downloaded and built"
-if-removed = "yay downloads and builds them again when needed"
+verdict = "review"
+what = "Packages from the AUR that yay downloaded and built, with your changes to their build files"
+if-removed = "yay downloads and builds them again when needed. Your own changes, and files that you downloaded by hand for them, are gone"
 comes-back = true
 families = ["pacman"]
+condition = "Only you know whether you changed something in there"
 
 [[entry]]
 name = "paru build files"
 path = "~/.cache/paru"
-verdict = "safe"
-what = "Packages from the AUR that paru downloaded and built"
-if-removed = "paru downloads and builds them again when needed"
+verdict = "review"
+what = "Packages from the AUR that paru downloaded and built, with your changes to their build files"
+if-removed = "paru downloads and builds them again when needed. Your own changes, and files that you downloaded by hand for them, are gone"
 comes-back = true
 families = ["pacman"]
+condition = "Only you know whether you changed something in there"
 
 [[entry]]
 name = "dpkg database"
@@ -292,23 +294,25 @@ tool-command = "sudo journalctl --vacuum-size=500M"
 [[entry]]
 name = "Crash reports"
 path = "/var/crash"
-verdict = "safe"
+verdict = "review"
 what = "Reports about programs that crashed"
 if-removed = "The reports can't be sent to developers any more"
 comes-back = false
 clean = "tool"
 tool-command = "sudo rm /var/crash/*.crash"
 families = ["apt"]
+condition = "Only you know whether you still want to send or read them"
 
 [[entry]]
 name = "Crash dumps"
 path = "/var/lib/systemd/coredump"
-verdict = "safe"
+verdict = "review"
 what = "The memory of programs that crashed, kept for debugging"
 if-removed = "Those crashes can't be debugged any more"
 comes-back = false
 clean = "tool"
 tool-command = "sudo rm /var/lib/systemd/coredump/core.*"
+condition = "Only you know whether you still want to debug them"
 
 [[entry]]
 name = "Temporary files"
@@ -514,11 +518,11 @@ comes-back = true
 [[entry]]
 name = "pnpm store"
 path = "~/.local/share/pnpm/store"
-verdict = "safe-if"
-what = "Packages that pnpm shares between your projects"
-if-removed = "Downloaded again when needed. Projects share files with it, so you may get back less space than shown"
+verdict = "review"
+what = "Packages that pnpm shares between your projects. Newer versions of pnpm also keep the programs in it that you installed with pnpm add -g"
+if-removed = "Projects download them again. Programs that you installed with pnpm add -g can stop working until you install them again. Projects share files with it, so you may get back less space than shown"
 comes-back = true
-condition = "Only when pnpm isn't running"
+condition = "Only you know whether programs that you installed with pnpm need it"
 
 [[entry]]
 name = "Yarn cache"
@@ -988,12 +992,12 @@ comes-back = false
 [[entry]]
 name = "Telegram media"
 path = "~/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata/temp_data"
-verdict = "safe-if"
+verdict = "review"
 what = "Pictures, videos and files from your chats"
 if-removed = "Downloaded again when you open them"
 comes-back = true
 in-parts = true
-condition = "Only when Telegram isn't running"
+condition = "Only you know whether there is something in there that you still need"
 
 [[entry]]
 name = "App web cache"
@@ -1079,11 +1083,11 @@ condition = "Only when the app isn't running"
 [[entry]]
 name = "App web cache"
 path = "~/.config/*/Service Worker/CacheStorage"
-verdict = "safe-if"
-what = "Files that an app keeps to start and run faster"
-if-removed = "The app starts slower once"
+verdict = "review"
+what = "What an app saved to work without internet"
+if-removed = "Most apps download it again. What an app keeps only there is gone"
 comes-back = true
-condition = "Only when the app isn't running"
+condition = "Only you know whether the app keeps more than a cache there"
 
 [[entry]]
 name = "App code cache"
@@ -1097,20 +1101,20 @@ condition = "Only when the app isn't running"
 [[entry]]
 name = "App crash reports"
 path = "~/.config/*/Crashpad"
-verdict = "safe-if"
+verdict = "review"
 what = "Reports about times that an app crashed"
 if-removed = "The reports can't be sent to developers any more"
 comes-back = false
-condition = "Only when the app isn't running"
+condition = "Only you know whether you still want to send them"
 
 [[entry]]
 name = "App logs"
 path = "~/.config/*/logs"
-verdict = "safe-if"
-what = "Messages that an app wrote down"
-if-removed = "You can't look up older problems of the app any more"
+verdict = "review"
+what = "What an app wrote down. In some apps, such as HexChat, these are your chats"
+if-removed = "You can't look up older messages or problems of the app any more"
 comes-back = false
-condition = "Only when the app isn't running"
+condition = "Only you know whether you still want to read them"
 
 # ---- Editors and coding assistants ----
 
@@ -1209,11 +1213,11 @@ comes-back = true
 [[entry]]
 name = "Codex temporary files"
 path = "~/.codex/.tmp"
-verdict = "safe-if"
-what = "Files that Codex uses while it works"
-if-removed = "Made again when needed"
+verdict = "review"
+what = "Files that Codex uses while it works, and the plugin collections that you added"
+if-removed = "Made again when needed. You may have to add plugin collections again"
 comes-back = true
-condition = "Only when Codex isn't running"
+condition = "Only you know whether you added plugins to Codex"
 
 [[entry]]
 name = "Codex cache"
@@ -1227,11 +1231,11 @@ condition = "Only when Codex isn't running"
 [[entry]]
 name = "Codex tools"
 path = "~/.cache/codex-runtimes"
-verdict = "safe-if"
+verdict = "review"
 what = "Programs that Codex downloaded to run code"
 if-removed = "Downloaded again when needed"
 comes-back = true
-condition = "Only when Codex isn't running"
+condition = "Only you know whether Codex still needs them"
 
 [[entry]]
 name = "VS Code extensions"
@@ -1270,12 +1274,12 @@ condition = "Only when no program that uses Copilot is running"
 [[entry]]
 name = "JetBrains cache"
 path = "~/.cache/JetBrains"
-verdict = "safe-if"
-what = "Indexes and caches of IntelliJ, PyCharm and others"
-if-removed = "Projects are indexed again, which takes a while"
+verdict = "review"
+what = "Indexes, caches and Local History of IntelliJ, PyCharm and others"
+if-removed = "Projects are indexed again. Local History, the older versions of your files that it keeps, is gone"
 comes-back = true
 in-parts = true
-condition = "Only when no JetBrains program is running"
+condition = "Only you know whether you still need Local History"
 
 # ---- AI models ----
 
@@ -1368,11 +1372,11 @@ comes-back = true
 [[entry]]
 name = "PyTorch models"
 path = "~/.cache/torch/hub"
-verdict = "safe-if"
+verdict = "review"
 what = "AI models that PyTorch downloaded by itself"
-if-removed = "Downloaded again when needed, which can take a while"
+if-removed = "Downloaded again when needed, which can take a while. Models that you put in there yourself, and the list of sources that you trust, are gone"
 comes-back = true
-condition = "Only when no program that uses PyTorch is running"
+condition = "Only you know whether you put something in there yourself"
 
 # ---- Your own files ----
 

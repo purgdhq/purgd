@@ -2,6 +2,18 @@
 
 All notable changes to purgd are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.6] - 2026-12-30
+
+A safety fix. Please update if you have 0.2.5 or older.
+
+### Fixed
+
+- **13 places that were Safe now need a look,** as they can hold something of yours. They are never ticked for you any more.
+- **Edits and history:** the JetBrains cache, which has Local History, and the build files of yay and paru.
+- **Chats, logs and crash reports** of your apps and your system.
+- **Offline data of apps,** and Telegram media.
+- **Developer tools:** the pnpm store, PyTorch models, and two folders of Codex.
+
 ## [0.2.5] - 2026-12-30
 
 One calm list of what takes space, to look, choose and clean, without scanning twice.
@@ -140,6 +152,7 @@ The first release, for testers. purgd finds what takes space in your home folder
 - Static builds for x86_64 and aarch64 Linux.
 - A one-line installer that checks the download against its checksum and needs no sudo.
 
+[0.2.6]: https://github.com/purgdhq/purgd/compare/v0.2.5...v0.2.6
 [0.2.5]: https://github.com/purgdhq/purgd/compare/v0.2.0...v0.2.5
 [0.2.0]: https://github.com/purgdhq/purgd/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/purgdhq/purgd/compare/v0.1.0...v0.1.1

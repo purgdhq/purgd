@@ -438,7 +438,10 @@ fn what_the_user_chose_or_made_needs_a_look() {
         ~/.local/share/mamba/envs ~/micromamba/envs ~/.cache/pypoetry \
         ~/.local/share/containers/storage ~/.m2/repository ~/.cache/spotify ~/Downloads \
         ~/.claude/projects ~/.codex/sessions ~/.config/Code/User/workspaceStorage \
-        ~/.vscode/extensions ~/.local/share/zed/extensions";
+        ~/.vscode/extensions ~/.local/share/zed/extensions ~/.cache/JetBrains \
+        ~/.config/hexchat/logs ~/.config/Slack/Crashpad ~/.cache/torch/hub ~/.codex/.tmp \
+        ~/.cache/codex-runtimes ~/.local/share/pnpm/store \
+        ~/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata/temp_data";
     for path in paths.split_whitespace() {
         for path in [path, &format!("{path}/a")] {
             assert_eq!(verdict(&catalog, path), Verdict::Review, "{path}");

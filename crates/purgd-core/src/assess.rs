@@ -6,9 +6,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::mem;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::apps::Leaving;
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, Verdict};
 use crate::platform::{FileId, OpenFiles, is_hidden};
 use crate::unknown;
@@ -42,6 +44,10 @@ pub enum Source {
     Download,
     /// No entry is about it. It has a row because it takes space.
     Unknown,
+    /// An app itself, which its package tool removes.
+    App,
+    /// What an app that goes keeps in the home, and no entry offers.
+    OfApp,
 }
 
 /// In JSON only what helps a person decide.
@@ -90,6 +96,9 @@ pub struct Finding<'a> {
     /// cleaning has to check every file again.
     #[serde(skip)]
     pub in_use: BTreeSet<String>,
+    /// The app that this is, or that it belongs to. Only if that goes.
+    #[serde(skip)]
+    pub app: Option<Arc<Leaving>>,
 }
 
 pub struct Assessment<'a> {
@@ -186,6 +195,7 @@ impl<'a> Finding<'a> {
             outer: None,
             elsewhere: Vec::new(),
             in_use: BTreeSet::new(),
+            app: None,
         }
     }
 
@@ -345,6 +355,17 @@ impl<'a> Assessor<'a, '_> {
                 (&*file.path, Some(file.folder), false)
             }
         };
+        if let About::Folder(i) = about
+            && let Some(entry) = self.rows.of_apps.get(&i).filter(|_| !is_sensitive)
+        {
+            let path = scan.path(i);
+            let known = self.catalog.find(&path);
+            let known = known.filter(|found| found.folder == path);
+            let is_offered = known.is_some_and(|found| !found.entry.verdict().stays());
+            if !is_offered && self.catalog.kept_of_app(&path).is_none() {
+                return Some((path, Source::OfApp, Cow::Owned(entry.clone())));
+            }
+        }
         let name = name.file_name()?;
         // What a build tool put into its own output isn't a project.
         let is_built = outer.is_some_and(|outer| self.findings[outer].source == Source::Build);
@@ -369,6 +390,13 @@ impl<'a> Assessor<'a, '_> {
         let found = found.filter(|found| found.folder == path);
         // The walker also recognises these behind a symlink or a mount.
         let found = found.filter(|f| !is_sensitive || f.entry.verdict() == Verdict::Protected);
+        // What only has to stay for the app goes along with it.
+        let is_of_app = outer.is_some_and(|outer| self.findings[outer].source == Source::OfApp);
+        let found = found.filter(|found| {
+            !is_of_app
+                || !found.entry.verdict().stays()
+                || self.catalog.kept_of_app(&path).is_some()
+        });
         if let Some(found) = found {
             let source = if found.is_user_rule {
                 Source::UserRule
@@ -479,7 +507,7 @@ impl<'a> Assessor<'a, '_> {
             if finding.verdict.stays() {
                 kept = vec![finding.path.display().to_string()];
             } else {
-                if kept.is_empty() {
+                if kept.is_empty() && finding.source != Source::OfApp {
                     // Not in the scan. It could be a small file, or not exist.
                     let rules = self.catalog.kept_inside(&finding.path, &finding.entry);
                     kept.extend(rules.iter().map(|rule| rule.name.clone()));

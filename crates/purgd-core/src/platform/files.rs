@@ -1,8 +1,9 @@
 //! Which file it is, and how much space it takes.
 
 use std::ffi::OsStr;
-use std::fs::Metadata;
+use std::fs::{self, Metadata};
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 /// Device and inode as `stat` reports them. Two paths to one file have the same.
 pub type FileId = (u64, u64);
@@ -37,6 +38,11 @@ pub(crate) fn on_disk(meta: &Metadata) -> u64 {
 
 pub(crate) fn id_of(meta: &Metadata) -> FileId {
     (meta.dev(), meta.ino())
+}
+
+/// In seconds since 1970, or 0 if nobody knows.
+pub(crate) fn modified(path: &Path) -> i64 {
+    fs::symlink_metadata(path).map_or(0, |meta| meta.mtime())
 }
 
 pub(crate) fn is_hidden(name: &OsStr) -> bool {

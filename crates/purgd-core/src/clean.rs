@@ -6,11 +6,13 @@ mod look;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use self::look::Watch;
 use self::look::{check_all, shared};
 pub(crate) use self::look::{check_unused, open_quietly, shares_all};
+use crate::apps::{Computer, Leaving};
 use crate::assess::{Assessment, Finding, Source};
 use crate::catalog::{Catalog, Clean, Entry, Verdict};
 use crate::downloads::copies;
@@ -44,6 +46,24 @@ impl Plan {
     /// What moves, in this order.
     pub fn ready(&self) -> impl Iterator<Item = &PlanItem> {
         self.items.iter().filter(|item| item.step == Step::Ready)
+    }
+
+    /// Apps come first, as what belongs to them only goes once they are gone. If one stays, so does
+    /// all that is its own.
+    pub(crate) fn put_apps_first(&mut self) {
+        let is_leaving = |item: &&PlanItem| item.is_app() && item.step == Step::Ready;
+        let leaving = self.items.iter().filter(is_leaving);
+        let leaving: Vec<_> = leaving.filter_map(|item| item.app.clone()).collect();
+        for item in self.items.iter_mut().filter(|item| !item.is_app()) {
+            if let Some(app) = &item.app
+                && !app.is_gone
+                && !leaving.iter().any(|other| Arc::ptr_eq(app, other))
+            {
+                let error = format!("{} stays, so this does too.", app.app.name);
+                item.step = Step::Refused(Failure::new(error, "").into());
+            }
+        }
+        self.items.sort_by_key(|item| !item.is_app());
     }
 
     /// Puts one more in its place in the order, after all that is inside it. It must not be in
@@ -100,7 +120,17 @@ pub struct PlanItem {
     /// For what purgd doesn't offer, only the user: when it was last changed. It only moves if
     /// that is still so.
     picked: Option<i64>,
+    /// The app that this is, or that has to be gone before it goes.
+    pub app: Option<Arc<Leaving>>,
+    source: Source,
     pub step: Step,
+}
+
+impl PlanItem {
+    /// Then its package tool removes it, and it can't come back from the Trash.
+    pub fn is_app(&self) -> bool {
+        self.source == Source::App
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,7 +176,7 @@ pub fn plan(
     let order = order(findings, selection);
     items.sort_by_key(|(i, _)| order[*i]);
     let mut items: Vec<_> = items.into_iter().map(|(_, item)| item).collect();
-    let is_ready = |item: &&mut PlanItem| item.step == Step::Ready;
+    let is_ready = |item: &&mut PlanItem| item.step == Step::Ready && !item.is_app();
     let paths = items
         .iter_mut()
         .filter(is_ready)
@@ -217,6 +247,8 @@ fn plan_item(finding: &Finding, step: Step) -> PlanItem {
         name: finding.exact_name().to_owned(),
         copy_of: finding.may_be_copy_of.clone(),
         picked: (finding.source == Source::Unknown).then_some(finding.last_change),
+        app: finding.app.clone(),
+        source: finding.source,
         step,
     }
 }
@@ -235,6 +267,12 @@ fn next_step(finding: &Finding, checks: Checks, is_confirmed: bool) -> Step {
     } = checks;
     let error = if let Some(error) = catalog.rules_error() {
         return Step::Refused(Reason::Other(error.into()));
+    } else if let Some(app) = finding
+        .app
+        .as_ref()
+        .filter(|_| finding.source == Source::App)
+    {
+        return app.why_not_now().map_or(Step::Ready, Step::Refused);
     } else if let Some(reason) = &finding.reason {
         reason
     } else if finding.clean.is_none() {
@@ -267,6 +305,7 @@ fn must_stay(entry: &Entry) -> Reason {
 pub fn apply(
     plan: &Plan,
     catalog: &Catalog,
+    computer: Computer,
     trash: &Trash,
     store: &Store,
     stop: &AtomicBool,
@@ -276,7 +315,7 @@ pub fn apply(
     // Folders that something moved out of, so purgd itself changed them.
     let mut touched: HashSet<PathBuf> = HashSet::new();
     let mut all = Vec::new();
-    for item in plan.ready() {
+    for item in plan.ready().filter(|item| !item.is_app()) {
         if stop.load(Ordering::Relaxed) {
             break;
         }
@@ -287,7 +326,14 @@ pub fn apply(
                 let error = format!("{} is inside and has to stay.", inner.display());
                 Err(Failure::new(error, "").into())
             }
-            None => check(item, &catalog.reloaded(), &plan.pins, &touched, stop),
+            None => check(
+                item,
+                &catalog.reloaded(),
+                computer,
+                &plan.pins,
+                &touched,
+                stop,
+            ),
         };
         // A check can take long, so it stops halfway.
         if stop.load(Ordering::Relaxed) {
@@ -328,6 +374,7 @@ fn failed(item: &PlanItem, why: Failure) -> Action {
 fn check(
     item: &PlanItem,
     catalog: &Catalog,
+    computer: Computer,
     pins: &BTreeSet<PathBuf>,
     touched: &HashSet<PathBuf>,
     stop: &AtomicBool,
@@ -339,6 +386,15 @@ fn check(
     let on_file = &|| {};
     let watch = Watch { stop, on_file };
     let look = || Ok::<_, Reason>(OpenFiles::current().map_err(Failure::from)?);
+    if let Some(app) = &item.app
+        && app.app.needs_files(computer)
+    {
+        let error = format!("{} is still there, so this stays.", app.app.name);
+        return Err(Failure::new(error, "").into());
+    }
+    if item.source == Source::OfApp {
+        return check_of_app(path, catalog, &look()?, watch);
+    }
     if let Some(last_change) = item.picked {
         if let Some(lock) = unknown::lock(path, catalog) {
             return Err(Failure::new(lock.why, "").into());
@@ -387,4 +443,28 @@ fn check(
         true => Ok(()),
         false => Err(copies::changed().into()),
     }
+}
+
+/// What belongs to an app can go although it is in a hidden folder, but nothing that is protected
+/// or that the user keeps. See safety rule 3.
+fn check_of_app(
+    path: &Path,
+    catalog: &Catalog,
+    open: &OpenFiles,
+    watch: Watch,
+) -> Result<(), Reason> {
+    let mut places = catalog.app_places.iter();
+    let is_place = places.any(|place| place.starts_with(path));
+    let mut places = catalog.app_places.iter();
+    if is_place || !places.any(|place| path.starts_with(place)) {
+        return Err(Failure::new("It isn't a folder of an app.", "").into());
+    }
+    let mut stays = catalog.kept_of_app(path).cloned();
+    check_all(path, open, watch, &mut |inside, _| {
+        let name = inside.file_name().unwrap_or_default();
+        if stays.is_none() && catalog.has_name(name) {
+            stays = catalog.kept_of_app(inside).cloned();
+        }
+    })?;
+    stays.map_or(Ok(()), |entry| Err(must_stay(&entry)))
 }

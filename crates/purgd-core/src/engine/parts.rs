@@ -216,6 +216,7 @@ impl Found<'_> {
             },
             clean: lock.is_none().then_some(Clean::Trash),
             last_change: totals.changed,
+            app: whole.app.clone(),
             ..new
         };
         let is_explained =

@@ -16,6 +16,8 @@
 //! created. Methods panic on any error, on `..` or absolute paths, and on paths
 //! that go through a symlink, so a fixture can never write outside its temp dir.
 
+mod apps;
+
 use std::fs::{self, File, Permissions};
 use std::io::{self, Read};
 use std::os::unix::fs::{PermissionsExt, symlink};

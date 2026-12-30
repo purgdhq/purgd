@@ -26,7 +26,8 @@ pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
         return Ok(true);
     }
     let runs = &history.runs;
-    let note = "Space counts as freed only when it leaves the Trash. Kept on this computer only.";
+    let note =
+        "Space is freed when it leaves the Trash, or with an app. Kept on this computer only.";
     let note = vec![dim(note)];
     if runs.is_empty() {
         screen.show(&[vec![head]]);
@@ -102,9 +103,11 @@ pub fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
         _ if !run.is_known => yellow("!  Not known"),
         (What::Clean, None) => plain("Moved to Trash"),
         (What::Restore, None) => plain("Restored"),
+        (What::Remove, None) => green("Removed for good"),
         (_, None) => green("Deleted for good"),
         (What::Clean, _) => yellow("!  Not moved"),
         (What::Restore, _) => yellow("!  Not restored"),
+        (What::Remove, _) => yellow("!  Not removed"),
         _ => yellow("!  Not deleted"),
     };
     let mut names = match &run.items[..] {

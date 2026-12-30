@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 
 pub mod age;
+pub mod apps;
 pub mod assess;
 pub mod catalog;
 pub mod clean;
@@ -10,8 +11,10 @@ pub mod dpkg;
 pub mod engine;
 mod failure;
 pub mod hidden;
+mod key_file;
 pub mod leftovers;
 pub mod platform;
+mod run;
 pub mod store;
 pub mod trash;
 mod unknown;

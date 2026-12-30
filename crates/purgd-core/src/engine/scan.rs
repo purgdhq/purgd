@@ -203,7 +203,7 @@ impl Engine {
         ))
     }
 
-    fn look_at(
+    pub(super) fn look_at(
         &self,
         items: BTreeSet<PathBuf>,
         pins: Option<BTreeSet<PathBuf>>,
@@ -324,6 +324,7 @@ impl Engine {
             hidden,
             not_compared,
             downloads_in_use: left_out.in_use,
+            apps: Vec::new(),
             seconds,
         })
     }

@@ -1,0 +1,369 @@
+//! With programs that stand in for the real tools: nothing here asks for a password or removes a
+//! package of this computer.
+
+mod common;
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+
+use common::{engine, home, write, write_rules};
+use purgd_core::clean::{Plan, Step};
+use purgd_core::engine::{Engine, Failure, Found, Group};
+use purgd_core::store::{Status, What};
+use purgd_fixtures::{Fixture, Running};
+
+fn slack() -> Fixture {
+    Fixture::new().with_apps()
+}
+
+fn leaving<'e>(engine: &'e Engine, names: &[&str]) -> Result<Found<'e>, Failure> {
+    let names: Vec<_> = names.iter().map(|name| (*name).to_owned()).collect();
+    engine.leaving(&engine.apps(&names)?.concat())
+}
+
+/// Everything of the apps, as if the user had ticked and seen all of it.
+fn plan_all(found: &Found) -> Plan {
+    let items: HashSet<_> = found
+        .apps
+        .iter()
+        .flat_map(|app| app.items.clone())
+        .collect();
+    found.plan(&items, &items)
+}
+
+/// Each with its path in the fixture, after its group.
+fn rows(found: &Found, fixture: &Fixture) -> Vec<(Group, String)> {
+    let report = found.report();
+    let items = found.apps.iter().flat_map(|app| &app.items);
+    let rows = items.map(|item| {
+        let item = &report.items[*item];
+        let path = item.finding.path.strip_prefix(fixture.root()).unwrap();
+        (item.group, path.display().to_string())
+    });
+    rows.collect()
+}
+
+fn reasons(plan: &Plan) -> Vec<String> {
+    let refused = plan.items.iter().filter_map(|item| match &item.step {
+        Step::Refused(why) => Some(why.to_string()),
+        _ => None,
+    });
+    refused.collect()
+}
+
+fn owned(names: &[(Group, &str)]) -> Vec<(Group, String)> {
+    let names = names.iter();
+    names
+        .map(|(group, name)| (*group, (*name).to_owned()))
+        .collect()
+}
+
+#[test]
+fn an_app_goes_with_what_belongs_to_it() {
+    let fixture = slack();
+    let engine = engine(&fixture);
+    let config = home(&fixture).join(".config/Slack");
+    for name in ["slack", "Slack", "slack-desktop", "apt:slack-desktop"] {
+        let found = leaving(&engine, &[name]).unwrap();
+        let expected = owned(&[
+            (Group::App, "usr/share/applications/slack.desktop"),
+            (Group::Review, "me/.config/Slack"),
+            (Group::Review, "me/.cache/slack"),
+        ]);
+        assert_eq!(rows(&found, &fixture), expected, "{name}");
+        assert!(found.apps[0].app.others.is_empty());
+    }
+    let found = leaving(&engine, &["slack"]).unwrap();
+    // Without a look, only the app is ready.
+    let items = found.apps[0].items.iter().copied().collect();
+    assert_eq!(found.plan(&items, &HashSet::new()).ready().count(), 1);
+
+    let plan = plan_all(&found);
+    // Its files never go before it.
+    let early = engine.clean(&plan, &mut |_| {}).unwrap();
+    assert_eq!(early.len(), 2);
+    for action in &early {
+        let Status::Failed(why) = &action.result else {
+            panic!("{action:?}");
+        };
+        assert_eq!(why.error, "Slack is still there, so this stays.");
+    }
+    let app = plan.ready().next().unwrap();
+    assert!(app.is_app());
+    let action = engine.remove(app, &|| {}).unwrap();
+    assert_eq!((action.result, action.bytes), (Status::Done, 310 * 1024));
+    let removed = fs::read_to_string(fixture.root().join("removed")).unwrap();
+    assert_eq!(removed, "slack-desktop\n");
+    let moved = common::moved(&engine, &plan);
+    assert_eq!(moved.len(), 2, "{moved:?}");
+    assert!(!config.exists());
+
+    let logged = engine.history().unwrap();
+    let run = logged.runs.iter().find(|run| run.what == What::Remove);
+    assert!(run.is_some());
+}
+
+#[test]
+fn if_it_stays_so_does_all_of_it() {
+    for (file, text, reason) in [
+        (
+            "password",
+            "exit 126",
+            "The question for the password was cancelled.",
+        ),
+        ("password", "exit 127", "Your system didn't allow it."),
+        ("password", "exit 0", "apt couldn't remove Slack."),
+        ("dpkg-fails", "", "apt couldn't remove Slack."),
+    ] {
+        // Root needs no password.
+        if file == "password" && rustix::process::geteuid().is_root() {
+            continue;
+        }
+        let fixture = slack().text(file, text);
+        let engine = engine(&fixture);
+        let found = leaving(&engine, &["slack"]).unwrap();
+        let plan = plan_all(&found);
+        let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+        let Status::Failed(why) = &action.result else {
+            panic!("{file} {text}");
+        };
+        assert_eq!((&*why.error, action.bytes), (reason, 0));
+        if file == "dpkg-fails" {
+            assert_eq!(why.next, "the disk is full");
+        }
+        assert!(common::moved(&engine, &plan).is_empty(), "{file} {text}");
+    }
+}
+
+#[test]
+fn without_a_tick_on_the_app_nothing_of_it_goes() {
+    let fixture = slack();
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["slack"]).unwrap();
+    let files = found.apps[0].items[1..].iter().copied().collect();
+    let plan = found.plan(&files, &files);
+    assert_eq!(plan.ready().count(), 0);
+    assert_eq!(reasons(&plan), ["Slack stays, so this does too."; 2]);
+}
+
+#[test]
+fn a_running_app_stays() {
+    let fixture = slack();
+    let engine = engine(&fixture);
+    let _running = Running::holding(&fixture.root().join("usr/bin/slack"));
+    let plan = plan_all(&leaving(&engine, &["slack"]).unwrap());
+    assert_eq!(plan.ready().count(), 0);
+}
+
+#[test]
+fn what_the_system_needs_is_never_removed() {
+    let release = |fixture: Fixture| fixture.text("proc/sys/kernel/osrelease", "7.0\n");
+    let itself = std::env::current_exe().unwrap().display().to_string();
+    for (fields, path, why) in [
+        ("Essential: yes\n", "/a", "is part of your system"),
+        ("Protected: yes\n", "/a", "is part of your system"),
+        ("Priority: required\n", "/a", "is part of your system"),
+        (
+            "Section: metapackages\n",
+            "/a",
+            "holds a part of your system together",
+        ),
+        (
+            "Section: universe/metapackages\n",
+            "/a",
+            "holds a part of your system together",
+        ),
+        (
+            "",
+            "/usr/share/wayland-sessions/a.desktop",
+            "is your desktop",
+        ),
+        ("", "/boot/vmlinuz-7.0", "is the Linux that runs now"),
+    ] {
+        // Itself, and also if it would only go along.
+        let own = release(slack().with_package("tool", fields, &[path]))
+            .with_entry("tool", "Name=Tool\nExec=tool");
+        let along = release(slack().with_package("other", fields, &[path]))
+            .text("apt-says", "Remv other [1.0]\n");
+        for (fixture, name) in [(own, "tool"), (along, "slack")] {
+            let error = leaving(&engine(&fixture), &[name]).err().unwrap().error;
+            assert!(error.contains(why), "{fields}{path}: {error}");
+            assert!(!fixture.root().join("removed").exists());
+        }
+    }
+    let fixture = slack();
+    let list = fixture.root().join("var/lib/dpkg/info/slack-desktop.list");
+    fs::write(
+        &list,
+        format!("/usr/share/applications/slack.desktop\n{itself}\n"),
+    )
+    .unwrap();
+    let error = leaving(&engine(&fixture), &["slack"]).err().unwrap().error;
+    assert_eq!(error, "Slack can't be removed: it is purgd itself.");
+
+    let fixture = slack();
+    let status = fixture.root().join("var/lib/dpkg/status");
+    let text = fs::read_to_string(&status).unwrap();
+    fs::write(&status, text.replace("install ok", "hold ok")).unwrap();
+    let error = leaving(&engine(&fixture), &["slack"]).err().unwrap().error;
+    assert!(error.contains("on hold"), "{error}");
+}
+
+#[test]
+fn only_what_apt_names_clearly_is_removed() {
+    for says in [
+        "Inst other [1.0]",
+        "Remv --force-all [1]",
+        "Remv a;b [1]",
+        "Remv ../a [1]",
+    ] {
+        let fixture = slack().text("apt-says", says);
+        assert!(leaving(&engine(&fixture), &["slack"]).is_err(), "{says}");
+    }
+    let fixture = slack()
+        .with_package("plugin", "", &["/a"])
+        .text("apt-says", "Remv plugin [1.0]\n");
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["slack"]).unwrap();
+    assert_eq!(found.apps[0].app.others, ["plugin"]);
+    let plan = plan_all(&found);
+    engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    let removed = fs::read_to_string(fixture.root().join("removed")).unwrap();
+    assert_eq!(removed, "slack-desktop plugin\n");
+}
+
+#[test]
+fn a_name_that_fits_another_app_too_says_nothing() {
+    // Another package, an app that no package brought, and a program.
+    let fixtures = [
+        slack().with_package("slack", "", &["/a"]),
+        slack().text("me/slack", "").text("me/.local/bin/slack", ""),
+        slack().text(
+            "me/.local/share/applications/other.desktop",
+            "[Desktop Entry]\nType=Application\nName=Other\nStartupWMClass=slack\nExec=a",
+        ),
+    ];
+    for fixture in fixtures {
+        let found = &engine(&fixture);
+        let found = leaving(found, &["apt:slack-desktop"]).unwrap();
+        assert_eq!(rows(&found, &fixture).len(), 1);
+    }
+}
+
+#[test]
+fn what_is_protected_or_kept_stays_with_its_folder() {
+    let fixture = slack().text("me/.config/Slack/mine/a", "mine");
+    write_rules(
+        &fixture,
+        "[[entry]]\nname = 'Mine'\npath = '~/.config/Slack/mine'\nprotect = true\n",
+    );
+    let engine = engine(&fixture);
+    let plan = plan_all(&leaving(&engine, &["slack"]).unwrap());
+    engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    let moved = common::moved(&engine, &plan);
+    assert_eq!(moved, [home(&fixture).join(".cache/slack")]);
+    assert!(home(&fixture).join(".config/Slack/mine/a").exists());
+
+    // Also if the rule is only there after the plan was made.
+    let fixture = slack().text("me/.config/Slack/mine/a", "mine");
+    let engine = common::engine(&fixture);
+    let plan = plan_all(&leaving(&engine, &["slack"]).unwrap());
+    assert_eq!(plan.ready().count(), 3);
+    write_rules(
+        &fixture,
+        "[[entry]]\nname = 'Mine'\npath = '~/.config/Slack/mine'\nprotect = true\n",
+    );
+    engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    let moved = common::moved(&engine, &plan);
+    assert_eq!(moved, [home(&fixture).join(".cache/slack")]);
+}
+
+#[test]
+fn links_are_never_of_an_app() {
+    let fixture = slack().symlink_outside("me/.local/share/slack");
+    let found = &engine(&fixture);
+    let found = leaving(found, &["slack"]).unwrap();
+    assert_eq!(rows(&found, &fixture).len(), 3);
+}
+
+#[test]
+fn flatpak_apps_keep_their_data_in_one_place() {
+    let fixture = slack();
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["clock"]).unwrap();
+    let expected = owned(&[
+        (Group::App, "var/lib/flatpak/app/org.example.Clock"),
+        (Group::Review, "me/.var/app/org.example.Clock"),
+    ]);
+    assert_eq!(rows(&found, &fixture), expected);
+    let plan = plan_all(&found);
+    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    assert_eq!(action.result, Status::Done);
+    assert_eq!(common::moved(&engine, &plan).len(), 1);
+
+    // The same app a second time still needs its files.
+    let fixture = slack();
+    let user = "me/.local/share/flatpak/app/org.example.Clock/x86_64/stable";
+    let fixture = fixture.symlink(&format!("{user}/active"), "abc");
+    let engine = common::engine(&fixture);
+    let found = leaving(&engine, &["clock"]).unwrap();
+    assert_eq!(rows(&found, &fixture), expected[..1]);
+}
+
+#[test]
+fn what_apps_left_is_found_with_proof() {
+    let fixture = slack();
+    let engine = engine(&fixture);
+    let gone = |engine: &Engine| -> Vec<(String, Vec<PathBuf>)> {
+        let found = engine.gone().unwrap();
+        let report = found.report();
+        let apps = found.apps.iter().map(|app| {
+            let paths = app.items.iter();
+            let paths = paths.map(|item| report.items[*item].finding.path.clone());
+            (app.app.app.name.clone(), paths.collect())
+        });
+        apps.collect()
+    };
+    // Also not a folder that only looks like one.
+    write(&home(&fixture).join(".config/unknown-app/a"), "a");
+    assert!(gone(&engine).is_empty());
+
+    let found = leaving(&engine, &["slack", "clock"]).unwrap();
+    let ticked = found.apps.iter().map(|app| app.items[0]).collect();
+    let plan = found.plan(&ticked, &HashSet::new());
+    for item in plan.ready() {
+        assert_eq!(engine.remove(item, &|| {}).unwrap().result, Status::Done);
+    }
+    let home = home(&fixture);
+    let mut left = gone(&engine);
+    left.sort();
+    let slack = vec![home.join(".config/Slack"), home.join(".cache/slack")];
+    let clock = vec![home.join(".var/app/org.example.Clock")];
+    assert_eq!(
+        left,
+        [("Clock".to_owned(), clock), ("Slack".to_owned(), slack)]
+    );
+    // Those can go without the app.
+    let found = engine.gone().unwrap();
+    assert_eq!(common::moved(&engine, &plan_all(&found)).len(), 3);
+    assert!(gone(&engine).is_empty());
+}
+
+#[test]
+fn unknown_names_and_no_way_to_ask_change_nothing() {
+    let fixture = slack();
+    let error = engine(&fixture).apps(&["slac".to_owned()]).err().unwrap();
+    assert!(
+        error.error.contains("no app called slac"),
+        "{}",
+        error.error
+    );
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    fs::remove_file(fixture.root().join("usr/bin/pkexec")).unwrap();
+    let error = leaving(&engine(&fixture), &["slack"]).err().unwrap();
+    assert!(error.error.contains("can't ask for the password"));
+    assert_eq!(error.command, "sudo apt remove slack-desktop");
+}

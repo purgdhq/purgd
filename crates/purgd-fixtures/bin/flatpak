@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for flatpak.
+root=${0%/usr/bin/flatpak}
+[ "$1 $2 $3" = "uninstall --assumeyes --system" ] || exit 2
+id=${4#app/}
+mv "$root/var/lib/flatpak/app/${id%%/*}" "$root/gone"

@@ -76,6 +76,7 @@ The CLI and the app must never implement their own cleanup logic; both call core
 
 - `scan` and `clean` show the same list, with only the Safe items ticked. At most three columns: size, item and when. A name never shifts.
 - A new list starts with what is safe, then what needs a look, then the others. Whatever it is sorted by, the largest is first among equal ones, and what was changed "last week" is equal. The titles say which: "Item, safest first", or ↓ at Size or at Last changed.
+- `remove` has the same list, with the app first and then what belongs to it. Its column is "What belongs to it", or "App" if there are several.
 - In the list of the whole computer, a row is something to tick or to open. What purgd doesn't know has a row from 1 % of what was scanned. All else is one line at the end, with its size, and is in `purgd explain`: what stays, and why. In one folder everything large has a row, also what can't go.
 - One folder is open at a time, next to those that it is in. ▶ or ▼ is right before its name, and what is in it has a dim │.
 - Where there is more, a dim ↑ is at the right end of the first row that is shown, and ↓ at the end of the last one, in every list and question.

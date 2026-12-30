@@ -69,6 +69,7 @@ pub fn card(
     let state = match group {
         Group::Safe => green("●  Safe"),
         Group::Review => yellow("●  Needs a look"),
+        Group::App => plain("●  App"),
         Group::Unknown if details.in_parts => plain("●  Goes in parts"),
         Group::Unknown => plain("●  Unknown"),
         Group::Immovable => yellow("●  Can't be moved"),

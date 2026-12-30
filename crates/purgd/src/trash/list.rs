@@ -150,7 +150,7 @@ impl List {
         } else {
             NEWEST
         };
-        lines.extend([Vec::new(), columns.titles("Moved", sorted)]);
+        lines.extend([Vec::new(), columns.titles("Item", "Moved", sorted)]);
         let below = self.below(sign, screen);
         let shown = screen.shown(self.at, self.rows.len(), lines.len() + below.len());
         let rows = shown.rows.clone().map(|place| {
@@ -268,7 +268,7 @@ pub(super) fn table(all: &[Trashed], screen: &Screen) -> Vec<Line> {
         let by = if item.is_ours() { "" } else { NOT_OURS };
         screen.row_with_path(row, &(screen.tidy(&item.path) + by))
     });
-    let titles = [Vec::new(), columns.titles("Moved", NEWEST)];
+    let titles = [Vec::new(), columns.titles("Item", "Moved", NEWEST)];
     let head = head(all_bytes(all), screen);
     head.into_iter().chain(titles).chain(rows).collect()
 }

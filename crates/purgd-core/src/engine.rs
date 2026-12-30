@@ -5,6 +5,7 @@ mod choice;
 mod find;
 mod history;
 mod parts;
+mod remove;
 mod report;
 mod scan;
 mod trash;
@@ -19,9 +20,11 @@ pub use self::choice::{Choice, Order};
 pub use self::find::find;
 pub use self::history::{History, Run};
 pub use self::parts::{Part, Picked};
+pub use self::remove::Leaver;
 pub use self::report::{Group, Item, NoRow, Report, Rule, Stay, Sum};
 pub use self::scan::Progress;
 pub use self::trash::Trashed;
+pub use crate::apps::{App, Leaving, Tool};
 use crate::assess::Assessment;
 use crate::catalog::{Catalog, RulesError};
 use crate::clean::{self, Checks, Plan, Watch};
@@ -71,6 +74,8 @@ pub struct Found<'a> {
     hidden: Hidden,
     not_compared: BTreeSet<String>,
     downloads_in_use: BTreeMap<PathBuf, InUse>,
+    /// Only for `purgd remove`.
+    pub apps: Vec<Leaver>,
     seconds: f64,
 }
 
@@ -145,7 +150,10 @@ impl Engine {
     pub fn clean(&self, plan: &Plan, on_item: &mut dyn FnMut(&Action)) -> Result<Vec<Action>> {
         let (store, trash) = (self.store()?, Trash::new(&self.home, &self.mounts));
         let (catalog, stop) = (&self.catalog, &self.stop);
-        Ok(clean::apply(plan, catalog, &trash, &store, stop, on_item))
+        let computer = self.computer();
+        Ok(clean::apply(
+            plan, catalog, computer, &trash, &store, stop, on_item,
+        ))
     }
 }
 
@@ -203,6 +211,7 @@ impl Found<'_> {
             let is_confirmed = *was_seen || !part.needs_look;
             plan.add(&part.finding, checks, is_confirmed, inner.as_deref());
         }
+        plan.put_apps_first();
         plan
     }
 

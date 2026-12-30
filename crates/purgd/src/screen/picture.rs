@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::{Line, Screen, Span, Style, bold, green, plain, red, width_of_line};
-use crate::keys::{self, Drawn, Key, Keys, Listening};
+use crate::keys::{self, Drawn, Key, Keys, Lent, Listening};
 use crate::text::{shorten, width_of};
 
 const TICK: Duration = Duration::from_millis(85);
@@ -67,11 +67,12 @@ impl Screen {
         }
     }
 
-    /// Buttons are never shortened: people have to see what they can answer. `keys` says what the
-    /// keys do.
+    /// Buttons are never shortened: people have to see what they can answer. `more` is below the
+    /// question, and `keys` says what the keys do.
     pub fn question(
         &self,
         question: &[Span],
+        more: &str,
         buttons: &[(Style, &str)],
         at: usize,
         keys: &str,
@@ -86,6 +87,10 @@ impl Screen {
         let buttons: Vec<Line> = buttons.collect();
         let line = [&[bold("?  ")], question].concat();
         let mut lines = self.fold(line, self.width.saturating_sub(1));
+        if !more.is_empty() {
+            let more = vec![plain("   "), plain(more)];
+            lines.extend(self.fold(more, self.width.saturating_sub(1)));
+        }
         let row = buttons.concat();
         match !self.is_terminal || width_of_line(&row) < self.width {
             true => lines.push(row),
@@ -107,6 +112,30 @@ impl Screen {
         let picture =
             |sign: Span, _: &Self| vec![Vec::new(), vec![sign, plain(format!("  {name}"))]];
         self.during(stop, &picture, work)
+    }
+
+    /// While another program works that can ask for a password here. `work` gets what to call once
+    /// that must not be stopped any more. Until then, Ctrl+C stops it and sets `stop`.
+    pub fn lend<T>(
+        &mut self,
+        stop: &Arc<AtomicBool>,
+        picture: &dyn Fn(&Self) -> Vec<Line>,
+        work: impl FnOnce(&dyn Fn()) -> T,
+    ) -> T {
+        if self.is_fancy {
+            self.measure();
+            self.draw(&picture(self));
+        }
+        let _listening = self.is_real.then(|| Listening::new(stop));
+        let lent = if self.is_real { Lent::new() } else { None };
+        if lent.is_none() {
+            // Then it writes below what is there.
+            self.keep_picture();
+        }
+        let result = work(&|| lent.iter().for_each(Lent::keep_going));
+        drop(lent);
+        self.is_stopped |= stop.load(Ordering::Relaxed);
+        result
     }
 
     /// Ctrl+C sets `stop`. What comes next replaces the picture, unless it is kept. Its last sign

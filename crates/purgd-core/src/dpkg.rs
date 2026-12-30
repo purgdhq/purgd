@@ -4,8 +4,9 @@ use std::cmp::Ordering;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
-mod run;
+use crate::run;
 
 /// All packages that dpkg knows.
 pub struct Status(String);
@@ -16,6 +17,11 @@ pub(crate) struct Installed<'a> {
     /// What the user wants with it: `install`, `hold` and others.
     pub wanted: &'a str,
     pub needs: Vec<&'a str>,
+    pub section: &'a str,
+    /// The computer may not start or update without it.
+    pub is_system: bool,
+    /// What it says that it takes.
+    pub bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +41,15 @@ impl Status {
     pub(crate) fn installed(&self) -> impl Iterator<Item = Installed<'_>> {
         self.0.split("\n\n").filter_map(Installed::read)
     }
+
+    /// Every package that it has any trace of, with how much of it is there: `installed`,
+    /// `config-files` and others.
+    pub(crate) fn states(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.split("\n\n").filter_map(|text| {
+            let state = field(text, "Status")?.rsplit(' ').next()?;
+            Some((field(text, "Package")?, state))
+        })
+    }
 }
 
 fn field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -50,7 +65,15 @@ impl<'a> Installed<'a> {
         let needs = needs.flat_map(|names| names.split([',', '|']));
         let needs =
             needs.filter_map(|name| name.split([' ', '(', ':']).find(|name| !name.is_empty()));
+        let is_set = |name| field(text, name) == Some("yes");
+        let kilobytes = field(text, "Installed-Size").and_then(|size| size.parse::<u64>().ok());
         Some(Self {
+            section: field(text, "Section").unwrap_or_default(),
+            is_system: ["Essential", "Protected", "Important"]
+                .into_iter()
+                .any(is_set)
+                || field(text, "Priority") == Some("required"),
+            bytes: kilobytes.unwrap_or(0).saturating_mul(1024),
             package: Package::read(text)?,
             wanted: field(text, "Status")?.strip_suffix(" ok installed")?,
             needs: needs.collect(),
@@ -102,9 +125,17 @@ impl Read {
     }
 }
 
-/// Runs `dpkg-deb`, which only prints what is in the file.
+/// Runs `dpkg-deb`, which only prints what is in the file, as a tar archive. A `.deb` is compressed,
+/// and reading that ourselves would need several more crates. With `--field` it would first write a
+/// folder in `/tmp`, and run `tar` and `rm`.
 pub(crate) fn read(root: &Path, file: &Path, stop: &AtomicBool) -> Read {
-    let archive = match run::control_archive(&root.join("usr/bin/dpkg-deb"), file, stop) {
+    // An absolute path can't be read as an option.
+    if !file.is_absolute() {
+        return Read::Unclear;
+    }
+    let words = ["--ctrl-tarfile".as_ref(), file.as_os_str()];
+    let dpkg_deb = root.join("usr/bin/dpkg-deb");
+    let archive = match run::output(&dpkg_deb, &words, Duration::from_secs(3), stop) {
         run::Output::Whole(archive) => archive,
         run::Output::Unclear => return Read::Unclear,
         run::Output::TooSlow => return Read::TooSlow,

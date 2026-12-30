@@ -1,19 +1,19 @@
 //! What is ticked, as the plan has it: the question about it, and its move to the Trash.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use purgd_core::clean::{Plan, PlanItem, Step};
-use purgd_core::engine::{Engine, Failure, Group, Reason};
-use purgd_core::store::{Action, Status};
+use purgd_core::engine::{Engine, Failure, Group, Leaving, Reason};
+use purgd_core::store::{Action, Status, What as Kind};
 use serde_json::json;
 
 use super::List;
 use super::tree::What;
 use crate::Outcome;
 use crate::moves::{Moves, Row};
-use crate::screen::{Line, Screen, Span, Style, bold, dim, green, next, plain, red};
-use crate::text::{count, size};
+use crate::screen::{FEW, Line, NAME, Screen, Span, Style, bold, dim, green, next, plain, red};
+use crate::text::{count, names, size, width_of};
 
 /// What was ticked, once that was checked.
 pub(super) struct Going {
@@ -42,11 +42,7 @@ impl List<'_> {
         let refused = refused.filter_map(|item| Some((item.path.clone(), reason(&item.step)?)));
         let refused = refused.collect();
         let nodes: Vec<_> = plan.ready().map(|item| nodes[&*item.path]).collect();
-        // Parts of what purgd offers go as one.
-        let row_of = |i: &usize| match self.tree.outer(*i) {
-            Some(outer) if self.tree.is_offered(*i) => outer,
-            _ => *i,
-        };
+        let row_of = |i: &usize| self.tree.goes_as(*i);
         let mut sizes: HashMap<usize, u64> = HashMap::new();
         for (item, i) in plan.ready().zip(&nodes) {
             *sizes.entry(row_of(i)).or_default() += item.bytes;
@@ -54,7 +50,8 @@ impl List<'_> {
         let mut rows: Vec<_> = sizes.into_iter().collect();
         rows.sort_by(|(one, a), (other, b)| {
             let path = |i: &usize| &self.tree.finding(*i).path;
-            (b, path(one)).cmp(&(a, path(other)))
+            let is_app = |i: &usize| !self.tree.is_app(*i);
+            (is_app(one), b, path(one)).cmp(&(is_app(other), a, path(other)))
         });
         let places: HashMap<_, _> = rows
             .iter()
@@ -78,19 +75,39 @@ impl List<'_> {
         for name in &names {
             *number.entry(&**name).or_insert(0) += 1;
         }
-        let rows = rows.into_iter().zip(&names).map(|((i, bytes), name)| Row {
-            bytes,
-            name: match number[&**name] {
+        let has_app = rows.iter().any(|(i, _)| self.tree.is_app(*i));
+        let widest = names.iter().map(|name| width_of(name)).max().unwrap_or(0);
+        let rows = rows.into_iter().zip(&names).map(|((i, bytes), name)| {
+            let name = match number[&**name] {
                 1 => name.clone(),
                 _ => screen.tidy(&self.tree.finding(i).path),
-            },
+            };
+            let note = match self.app_of(i) {
+                Some(app) => format!("removed with {}", app.app.tool.name()),
+                None if has_app => "to the Trash".to_owned(),
+                None => String::new(),
+            };
+            let space = widest.saturating_sub(width_of(&name)).min(NAME);
+            let note = match note.is_empty() {
+                true => note,
+                false => " ".repeat(space) + &note,
+            };
+            Row { bytes, name, note }
         });
         rows.collect()
     }
 
     /// "Games/Witcher 3".
     fn path_name(&self, i: usize) -> String {
-        match self.tree.outer(i) {
+        if let Some(app) = self.app_of(i) {
+            // All that goes with it has to be in the question.
+            let others = app.others.iter();
+            return others.fold(app.app.name.clone(), |text, other| {
+                format!("{text}, {other}")
+            });
+        }
+        let is_part = matches!(self.tree.node(i).what, What::Part(_));
+        match self.tree.outer(i).filter(|_| is_part) {
             Some(outer) => format!("{}/{}", self.path_name(outer), self.name(i)),
             None => self.name(i),
         }
@@ -109,24 +126,32 @@ impl List<'_> {
         self.tree.found.bytes(&whole) + parts
     }
 
+    /// If this row is an app itself.
+    fn app_of(&self, i: usize) -> Option<&Leaving> {
+        let app = self.tree.finding(i).app.as_deref();
+        app.filter(|_| self.tree.is_app(i))
+    }
+
+    /// What happens to what is ticked.
+    pub(super) fn verb(&self) -> &'static str {
+        match self.tree.ticked().any(|i| self.tree.is_app(i)) {
+            true => "removes",
+            false => "cleans",
+        }
+    }
+
     /// "18 items, 14.8 GB", before anything is checked.
     pub(super) fn ticked(&self) -> String {
-        let (mut whole, mut parts, mut offered) = (Vec::new(), 0, Vec::new());
-        let mut items = 0;
+        let (mut whole, mut parts, mut rows) = (Vec::new(), 0, HashSet::new());
         for i in self.tree.ticked() {
             match self.tree.node(i).what {
                 What::Item(item) => whole.push((item, self.tree.finding(i).freed)),
                 What::Part(_) => parts += self.tree.finding(i).freed,
             }
-            match self.tree.outer(i).filter(|_| self.tree.is_offered(i)) {
-                Some(outer) => offered.push(outer),
-                None => items += 1,
-            }
+            rows.insert(self.tree.goes_as(i));
         }
-        offered.sort_unstable();
-        offered.dedup();
         let bytes = self.tree.found.bytes(&whole) + parts;
-        format!("{}, {}", count(items + offered.len(), "item"), size(bytes))
+        format!("{}, {}", count(rows.len(), "item"), size(bytes))
     }
 
     /// Only what goes, all of it.
@@ -139,9 +164,23 @@ impl List<'_> {
 
     fn below_question(&self, going: &Going, screen: &Screen) -> Vec<Line> {
         let bytes = size(self.bytes(going, |_| true));
-        let what = format!("{}, {bytes}", count(going.moves.len(), "item"));
-        let question = [plain("Move "), bold(what), plain(" to the Trash?")];
-        let buttons = [(Style::Danger, "Move to Trash"), (Style::Button, "Cancel")];
+        let apps = self.apps_in(going);
+        let (question, more, yes) = match &apps[..] {
+            [] => {
+                let what = format!("{}, {bytes}", count(going.moves.len(), "item"));
+                let question = [plain("Move "), bold(what), plain(" to the Trash?")];
+                (question, "", "Move to Trash")
+            }
+            apps => {
+                let what = format!("{}, {bytes}", names(apps, apps.len(), " and "));
+                let more = match apps.len() {
+                    1 => "The app can't be restored from the Trash. You can install it again.",
+                    _ => "The apps can't be restored from the Trash. You can install them again.",
+                };
+                ([plain("Remove "), bold(what), plain("?")], more, "Remove")
+            }
+        };
+        let buttons = [(Style::Danger, yes), (Style::Button, "Cancel")];
         let width = screen.width.saturating_sub(1);
         let mut lines = Vec::new();
         if let Some(note) = &self.note {
@@ -150,8 +189,14 @@ impl List<'_> {
         }
         lines.extend(self.notes(screen));
         let keys = "Enter confirms, Esc edits the list";
-        lines.extend(screen.question(&question, &buttons, going.button, keys));
+        lines.extend(screen.question(&question, more, &buttons, going.button, keys));
         lines
+    }
+
+    /// The names of the apps that go.
+    fn apps_in(&self, going: &Going) -> Vec<String> {
+        let apps = going.nodes.iter().filter_map(|i| self.app_of(*i));
+        apps.map(|app| app.app.name.clone()).collect()
     }
 
     /// Moves what was planned. Returns whether all of it moved.
@@ -163,21 +208,54 @@ impl List<'_> {
             self.head[..2].len() + 2 + below.len()
         };
         let gap = || vec![Vec::new()];
-        let picture = |sign: Span, screen: &Screen| {
-            let progress = vec![moves.progress(sign, "Moving to the Trash", screen)];
+        let with_rows = |below: Vec<Line>, screen: &Screen| {
             if !has_list {
-                return progress;
+                return below;
             }
             let rows = moves.moving(others(screen), screen);
-            [self.head[..2].to_vec(), gap(), rows, gap(), progress].concat()
+            [self.head[..2].to_vec(), gap(), rows, gap(), below].concat()
         };
-        let results = screen.during(&engine.stop, &picture, || {
-            let mut number = 0;
-            engine.clean(plan, &mut |action| {
-                moves.set(number, &action.result);
-                number += 1;
-            })
-        })?;
+        let mut results = Vec::new();
+        for item in plan.ready().filter(|item| item.is_app()) {
+            if screen.is_stopped {
+                break;
+            }
+            let app = item.app.iter().map(|app| &app.app);
+            let texts = app.map(|app| {
+                let text = format!("{} removes {}.", app.tool.name(), app.name);
+                let more = " If your system asks for your password, purgd never sees it.";
+                vec![dim("·  "), bold(text), dim(more)]
+            });
+            let text: Vec<Line> = texts.collect();
+            let picture = |screen: &Screen| {
+                let width = screen.width.saturating_sub(1);
+                let text = text.iter().cloned();
+                with_rows(
+                    text.flat_map(|line| screen.fold(line, width)).collect(),
+                    screen,
+                )
+            };
+            let action = screen.lend(&engine.stop, &picture, |start| engine.remove(item, start))?;
+            moves.set(results.len(), &action.result);
+            results.push(action);
+        }
+        let apps = results.len();
+        if apps < plan.ready().count() {
+            let picture = |sign: Span, screen: &Screen| {
+                with_rows(
+                    vec![moves.progress(sign, "Moving to the Trash", screen)],
+                    screen,
+                )
+            };
+            let moved = screen.during(&engine.stop, &picture, || {
+                let mut number = apps;
+                engine.clean(plan, &mut |action| {
+                    moves.set(number, &action.result);
+                    number += 1;
+                })
+            })?;
+            results.extend(moved);
+        }
         let is_done = |number: usize| {
             let result = results.get(number).map(|action| &action.result);
             matches!(result, Some(Status::Done))
@@ -199,10 +277,33 @@ impl List<'_> {
             let done = results
                 .iter()
                 .filter(|action| action.result == Status::Done);
-            screen.json(&as_json(bytes, &done.collect::<Vec<_>>(), &left));
+            let (removed, moved): (Vec<_>, Vec<_>) =
+                done.partition(|action| action.what == Kind::Remove);
+            let removed_bytes = removed.iter().map(|action| action.bytes).sum();
+            let mut all = as_json(bytes.saturating_sub(removed_bytes), &moved, &left);
+            if !self.apps_in(going).is_empty() {
+                all["removed_bytes"] = json!(removed_bytes);
+                all["removed"] = json!(removed);
+            }
+            screen.json(&all);
             return Ok(is_whole);
         }
+        let removed = going
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(number, _)| is_done(*number));
+        let removed: Vec<_> = removed.filter_map(|(_, i)| self.app_of(*i)).collect();
         let result = match items {
+            0 if !self.apps_in(going).is_empty() => {
+                let apps = names(&self.apps_in(going), FEW, " and ");
+                vec![bold(format!("{apps} stayed."))]
+            }
+            _ if !removed.is_empty() => {
+                let apps: Vec<_> = removed.iter().map(|app| app.app.name.clone()).collect();
+                let text = format!("Removed {}, {}", names(&apps, FEW, " and "), size(bytes));
+                vec![green("✓  "), bold(text)]
+            }
             0 => vec![bold("Nothing was moved.")],
             _ => {
                 let text = format!(
@@ -225,8 +326,13 @@ impl List<'_> {
         } else {
             screen.print(result);
             let failed = refused.chain(failed);
-            let failed =
-                failed.map(|(path, why)| format!("{} left as is. {why}", screen.tidy(&path)));
+            let failed = failed.map(|(path, why)| {
+                let mut ticked = self.tree.ticked();
+                let app =
+                    ticked.find(|i| self.tree.is_app(*i) && self.tree.finding(*i).path == path);
+                let name = app.map_or_else(|| screen.tidy(&path), |i| self.path_name(i));
+                format!("{name} left as is. {why}")
+            });
             screen.few(&red("✕  "), failed.collect(), "left as is.");
         }
         match not_tried.count() {
@@ -242,6 +348,17 @@ impl List<'_> {
             let text = "Some of the moved files share space with other files, so more than";
             screen.print([dim(format!("{text} {} may be freed.", size(bytes)))]);
         }
+        if !removed.is_empty() {
+            self.say_what_stayed(&removed, going, &is_done, screen);
+            if results
+                .iter()
+                .any(|a| a.what == Kind::Clean && a.result == Status::Done)
+            {
+                let title = plain("Bring the files back with");
+                screen.advise_with(next, &[title], "purgd trash");
+            }
+            return Ok(is_whole);
+        }
         let mut nodes = going.nodes.iter().enumerate();
         // They are often large, and the user moved them for the space.
         if nodes.any(|(number, i)| is_done(number) && self.tree.item(*i).group == Group::Unknown) {
@@ -251,19 +368,47 @@ impl List<'_> {
         Ok(is_whole)
     }
 
+    /// Of the apps that are gone now, what is still in the home.
+    fn say_what_stayed(
+        &self,
+        removed: &[&Leaving],
+        going: &Going,
+        is_done: &dyn Fn(usize) -> bool,
+        screen: &mut Screen,
+    ) {
+        let gone = going.nodes.iter().enumerate();
+        let gone = gone.filter(|(number, _)| is_done(*number));
+        let gone: u64 = gone.map(|(_, i)| self.tree.finding(*i).freed).sum();
+        let is_removed = |app: &Leaving| removed.iter().any(|other| std::ptr::eq(*other, app));
+        let leavers = self.tree.found.apps.iter();
+        let leavers = leavers.filter(|leaver| is_removed(&leaver.app));
+        let items = leavers.flat_map(|leaver| &leaver.items);
+        let all: u64 = items
+            .map(|item| self.tree.report.items[*item].finding.freed)
+            .sum();
+        let left = all.saturating_sub(gone);
+        if left > 0 && !screen.options.quiet {
+            let whose = if removed.len() == 1 { "Its" } else { "Their" };
+            let text = format!("   {whose} other files stayed, {}.", size(left));
+            screen.print([plain(text)]);
+        }
+    }
+
     /// For what was named or ticked and didn't go.
     fn row_of_path(&self, path: &Path, screen: &Screen) -> Row {
         let mut ticked = self.tree.ticked();
         if let Some(i) = ticked.find(|i| self.tree.finding(*i).path == path) {
             let name = self.path_name(i);
             let bytes = self.tree.finding(i).freed;
-            return Row { bytes, name };
+            let note = String::new();
+            return Row { bytes, name, note };
         }
         let mut items = self.tree.report.items.iter();
         let item = items.find(|item| item.finding.path == path);
         Row {
             bytes: item.map_or(0, |item| item.finding.freed),
             name: item.map_or_else(|| screen.tidy(path), |item| item.finding.entry.name.clone()),
+            note: String::new(),
         }
     }
 }

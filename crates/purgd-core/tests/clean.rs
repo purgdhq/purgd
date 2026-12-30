@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
 use common::{Mounted, can_mount, disk, judge, run, walk};
+use purgd_core::apps::Computer;
 use purgd_core::assess::{Rows, assess};
 use purgd_core::catalog::Catalog;
 use purgd_core::clean::{Checks, Plan, Step, Watch, apply, plan};
@@ -57,6 +58,16 @@ impl Setup {
         self.fixture.root().join(path)
     }
 
+    fn clean(&self, plan: &Plan, store: &Store, on_item: &mut dyn FnMut(&Action)) -> Vec<Action> {
+        let computer = Computer {
+            root: &self.fixture.root(),
+            home: &self.home,
+            mounts: &[],
+        };
+        let trash = Trash::new(&self.home, &[]);
+        apply(plan, &self.catalog, computer, &trash, store, &RUN, on_item)
+    }
+
     fn checks<'c>(&'c self, open: &'c OpenFiles) -> Checks<'c> {
         Checks {
             catalog: &self.catalog,
@@ -87,13 +98,12 @@ impl Setup {
     fn apply(&self, plan: &Plan) -> Vec<Result<Action, Failure>> {
         let store = Store::open(&self.path("log/purgd.db")).unwrap();
         let mut seen = Vec::new();
-        let trash = Trash::new(&self.home, &[]);
         let mut on_item = |action: &Action| {
             let is_failed = matches!(action.result, Status::Failed(_));
             assert_eq!(action.path.exists(), is_failed);
             seen.push(action.path.clone());
         };
-        let actions = apply(plan, &self.catalog, &trash, &store, &RUN, &mut on_item);
+        let actions = self.clean(plan, &store, &mut on_item);
         let paths: Vec<_> = actions.iter().map(|action| action.path.clone()).collect();
         assert_eq!(seen, paths);
         actions.into_iter().map(result).collect()
@@ -372,8 +382,7 @@ fn everything_is_checked_again_before_it_moves() {
         let plan = setup.plan("me/.cache/pip");
         change(&setup, &path);
         let store = Store::open(&setup.path("log/purgd.db")).unwrap();
-        let trash = Trash::new(&setup.home, &[]);
-        let mut actions = apply(&plan, &setup.catalog, &trash, &store, &RUN, &mut |_| {});
+        let mut actions = setup.clean(&plan, &store, &mut |_| {});
         let logged = store.actions().unwrap().remove(0);
         let of = |action: &Action| {
             (
@@ -385,7 +394,7 @@ fn everything_is_checked_again_before_it_moves() {
         assert_eq!(of(&logged), of(&actions[0]));
         let error = result(actions.remove(0)).unwrap_err();
         assert!(error.to_string().starts_with(reason), "{error}");
-        assert!(trash.list().unwrap().is_empty());
+        assert!(Trash::new(&setup.home, &[]).list().unwrap().is_empty());
         if path.join("a").exists() {
             set_mode(&path.join("a"), 0o700);
         }

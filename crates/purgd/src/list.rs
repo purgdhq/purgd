@@ -34,6 +34,8 @@ pub struct List<'v> {
     note: Option<Line>,
     /// The names are paths in a folder, so what they are is in the line below the list.
     is_folder: bool,
+    /// What the names are.
+    title: &'static str,
     /// What has no row. Not if the user named the items.
     rest: Option<Rest>,
     order: Order,
@@ -88,6 +90,7 @@ impl<'v> List<'v> {
             trash: None,
             note: None,
             is_folder,
+            title: "Item",
             rest: None,
             order: Order::Safest,
             at: 0,
@@ -116,6 +119,10 @@ impl<'v> List<'v> {
 
     pub fn with(self, note: Option<Line>, left: Vec<(PathBuf, Reason)>) -> Self {
         Self { note, left, ..self }
+    }
+
+    pub fn titled(self, title: &'static str) -> Self {
+        Self { title, ..self }
     }
 
     pub fn for_plan(self) -> Self {

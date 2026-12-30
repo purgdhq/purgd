@@ -65,14 +65,14 @@ impl Columns {
         }
     }
 
-    /// Also says how the list is sorted.
-    pub fn titles(&self, when: &str, sorted: Sorted) -> Line {
+    /// `item` is what the names are. Also says how the list is sorted.
+    pub fn titles(&self, item: &str, when: &str, sorted: Sorted) -> Line {
         let sign = |is_it: bool| if is_it { " ↓" } else { "" };
         let gap = format!("{:<3}", sign(sorted == Sorted::Size));
         let item = match sorted {
-            Sorted::Safety => "Item, safest first".to_owned(),
-            Sorted::Time(first) if self.age == 0 => format!("Item, {first}"),
-            _ => "Item".to_owned(),
+            Sorted::Safety if item == "Item" => "Item, safest first".to_owned(),
+            Sorted::Time(first) if self.age == 0 => format!("{item}, {first}"),
+            _ => item.to_owned(),
         };
         let when = match self.age {
             0 => String::new(),

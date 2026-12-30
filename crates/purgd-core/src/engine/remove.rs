@@ -1,0 +1,204 @@
+//! Apps that go, with all that belongs to them.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+
+use super::{Engine, Failure, Found, Result};
+use crate::apps::{App, Computer, Folder, Installed, Leaving};
+use crate::assess::{Finding, Source};
+use crate::catalog::{BUILT_IN, Entry};
+use crate::clean::PlanItem;
+use crate::failure::quote;
+use crate::leftovers::filled;
+use crate::platform::OpenFiles;
+use crate::store::{Action, Status, What};
+use crate::unknown::Show;
+
+/// An app in a list. Numbers are those of the items in a report.
+pub struct Leaver {
+    /// Stands for all of it. It has no tick of its own.
+    pub whole: usize,
+    /// The app itself, if it isn't gone yet, then what belongs to it.
+    pub items: Vec<usize>,
+    pub app: Arc<Leaving>,
+}
+
+impl Engine {
+    pub(super) fn computer(&self) -> Computer<'_> {
+        Computer {
+            root: &self.root,
+            home: &self.home,
+            mounts: &self.mounts,
+        }
+    }
+
+    /// For each name, the apps that it can mean. Never none.
+    pub fn apps(&self, names: &[String]) -> Result<Vec<Vec<App>>> {
+        let installed = Installed::read(self.computer());
+        let found = names.iter().map(|name| {
+            let apps = installed.apps.iter().filter(|app| app.is_called(name));
+            let mut apps: Vec<_> = apps.cloned().collect();
+            // One package can have several entries. The name is of the one that was meant.
+            apps.dedup_by_key(|app| app.id());
+            match apps.is_empty() {
+                false => Ok(apps),
+                true => Err(Failure::new(
+                    format!(
+                        "There is no app called {} that purgd can remove.",
+                        quote(name)
+                    ),
+                    "Use its name in your menu. purgd removes apps from apt and Flatpak.",
+                )),
+            }
+        });
+        found.collect()
+    }
+
+    /// These apps, and what belongs to them. Fails with a reason if one of them has to stay.
+    pub fn leaving(&self, apps: &[App]) -> Result<Found<'_>> {
+        let (computer, open) = (self.computer(), OpenFiles::current()?);
+        let installed = Installed::read(computer);
+        let (mut seen, mut counted) = (HashSet::new(), BTreeSet::new());
+        let apps = apps.iter().filter(|app| seen.insert(app.id()));
+        let leaving =
+            apps.map(|app| installed.leaving(app, computer, &open, &mut counted, &self.stop));
+        self.found_of(leaving.collect::<Result<_>>()?, &installed)
+    }
+
+    /// Apps that are gone, but left something. Can be none.
+    pub fn gone(&self) -> Result<Found<'_>> {
+        let computer = self.computer();
+        let installed = Installed::read(computer);
+        let actions = self.store()?.actions()?.into_iter().rev();
+        let removed = actions.filter(|action| action.result == Status::Done);
+        let removed = removed.filter_map(|action| action.app);
+        let gone = installed.gone(removed.collect(), computer);
+        let mut found = self.found_of(gone, &installed)?;
+        found.apps.retain(|leaver| !leaver.items.is_empty());
+        Ok(found)
+    }
+
+    fn found_of(&self, apps: Vec<Leaving>, installed: &Installed) -> Result<Found<'_>> {
+        let folders = apps.iter().map(|leaving| {
+            let folders = installed.folders(&leaving.app, self.computer(), &self.catalog);
+            let folders = folders.into_iter().map(|folder| {
+                let entry = entry_of(&folder, &leaving.app);
+                (folder.path, entry)
+            });
+            folders.collect::<Vec<_>>()
+        });
+        let folders: Vec<_> = folders.collect();
+        let entries: BTreeMap<_, _> = folders.iter().flatten().cloned().collect();
+        let paths: BTreeSet<_> = entries.keys().cloned().collect();
+        let mut found = self.look_at(paths, None, Show::OfApps(&entries), &|_| {})?;
+        for (leaving, folders) in apps.into_iter().zip(folders) {
+            let folders = folders.iter().map(|(path, _)| &**path).collect::<Vec<_>>();
+            found.add_app(Arc::new(leaving), &folders);
+        }
+        Ok(found)
+    }
+
+    /// Removes an app that is ready in the plan. Everything else of the plan is for
+    /// [`clean`](Self::clean) after that. `on_start` is called once it must not be stopped.
+    pub fn remove(&self, item: &PlanItem, on_start: &dyn Fn()) -> Result<Action> {
+        let leaving = item.app.as_ref().filter(|_| item.is_app());
+        let Some(leaving) = leaving else {
+            return Err(Failure::new("It isn't an app.", ""));
+        };
+        let store = self.store()?;
+        let mut action = Action::new(What::Remove, &item.path, 0, Status::Started);
+        action.item = Some(leaving.app.name.clone());
+        action.app = Some(leaving.app.clone());
+        // Without a log, nothing is removed.
+        let row = store.log(None, &action)?;
+        action.result = match leaving.remove(self.computer(), on_start) {
+            Ok(()) => Status::Done,
+            Err(why) => Status::Failed(why),
+        };
+        if action.result == Status::Done {
+            action.bytes = item.bytes;
+        }
+        let logged = store.log(Some(row), &action);
+        action.unlogged = logged.err().map(|error| error.to_string());
+        Ok(action)
+    }
+}
+
+/// What a folder of an app is.
+fn entry_of(folder: &Folder, app: &App) -> Entry {
+    let entry = match folder.is_cache {
+        true => &BUILT_IN.app.cache,
+        false => &BUILT_IN.app.data,
+    };
+    let why = match folder.is_by_name {
+        true => format!(
+            "It has the name of {}. Look whether it is really its own",
+            app.name
+        ),
+        false => "Only you know whether you still need it".to_owned(),
+    };
+    filled(entry, &[("<App>", &app.name), ("<why>", &why)])
+}
+
+impl Found<'_> {
+    /// Adds a row for the app and one that stands for all of it, and connects it to what the look
+    /// found in its folders.
+    fn add_app(&mut self, app: Arc<Leaving>, folders: &[&Path]) {
+        let findings = &mut self.assessment.findings;
+        let mut items = Vec::new();
+        for (i, finding) in findings.iter_mut().enumerate() {
+            if folders
+                .iter()
+                .any(|folder| finding.path.starts_with(folder))
+            {
+                finding.app = Some(app.clone());
+                items.extend((!finding.verdict.stays()).then_some(i));
+            }
+        }
+        items.sort_by(|one, other| findings[*one].place().cmp(&findings[*other].place()));
+        let App {
+            name,
+            tool,
+            package,
+            place,
+            ..
+        } = &app.app;
+        let texts = [
+            ("<App>", &**name),
+            ("<package>", package),
+            ("<tool>", tool.name()),
+        ];
+        let entry: Cow<Entry> = Cow::Owned(filled(&BUILT_IN.app.itself, &texts));
+        // One that is gone is where it left something.
+        let place = folders
+            .first()
+            .filter(|_| app.is_gone)
+            .map_or(&**place, |folder| folder);
+        let row = |bytes, newest| Finding {
+            app: Some(app.clone()),
+            in_use: app.in_use.clone(),
+            ..Finding::new(
+                Source::App,
+                entry.clone(),
+                place.to_owned(),
+                (0, 0),
+                bytes,
+                newest,
+            )
+        };
+        if !app.is_gone {
+            items.insert(0, findings.len());
+            findings.push(row(app.bytes, app.newest));
+        }
+        let bytes = items.iter().map(|i| findings[*i].freed).sum();
+        let newest = items.iter().map(|i| findings[*i].newest).max();
+        let whole = findings.len();
+        findings.push(Finding {
+            clean: None,
+            ..row(bytes, newest.unwrap_or(0))
+        });
+        self.apps.push(Leaver { whole, items, app });
+    }
+}

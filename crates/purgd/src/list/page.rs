@@ -72,7 +72,7 @@ impl List<'_> {
             true => lines.extend(self.head.iter().skip(2).cloned()),
             false => lines.truncate(2),
         }
-        let titles = columns.titles("Last changed", self.sorted_by());
+        let titles = columns.titles(self.title, "Last changed", self.sorted_by());
         lines.extend([Vec::new(), titles]);
         let mut about = self.about(self.here(), &going, screen);
         if let Some(sign) = sign {
@@ -105,7 +105,7 @@ impl List<'_> {
     pub(super) fn keys(&self, screen: &Screen) -> Vec<Line> {
         let step = self
             .is_ticked()
-            .then(|| format!("c cleans {}", self.ticked()));
+            .then(|| format!("c {} {}", self.verb(), self.ticked()));
         let mut nodes = self.tree.rows().iter().map(|i| self.tree.node(*i));
         let opens = if nodes.any(|node| node.opens) {
             " → opens,"

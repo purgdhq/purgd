@@ -9,7 +9,9 @@ use std::{fs, iter, mem, process, thread};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::retry_on_intr;
 use rustix::process::{Signal, getpgrp, kill_current_process_group};
-use rustix::termios::{LocalModes, OptionalActions, Termios, tcgetattr, tcgetpgrp, tcsetattr};
+use rustix::termios::{
+    LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcgetpgrp, tcsetattr,
+};
 use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP, SIGWINCH};
 use signal_hook::iterator::{Handle, Signals};
 use signal_hook::low_level::emulate_default_handler;
@@ -20,8 +22,14 @@ pub struct Taken {
     before: Termios,
     /// Between two pictures nobody reads keys, so Ctrl+C has to be a signal.
     is_reading: bool,
+    /// Another program asks for a password now.
+    is_lent: bool,
     pub drawn: Drawn,
 }
+
+/// The terminal while another program can use it, in a screen of its own: whatever that writes, the
+/// picture below is whole again afterwards. Ends when this is dropped.
+pub struct Lent(());
 
 /// The picture on the screen, which the next one replaces.
 #[derive(Default)]
@@ -139,6 +147,7 @@ impl Keys {
         let taken = taken.get_or_insert_with(|| Taken {
             before: now,
             is_reading: true,
+            is_lent: false,
             drawn: mem::take(drawn),
         });
         taken.is_reading = true;
@@ -202,6 +211,40 @@ impl Keys {
     }
 }
 
+impl Lent {
+    /// `None` if nobody can press keys here. The picture stays above what the program writes.
+    pub fn new() -> Option<Self> {
+        let mut taken = taken();
+        let taken = taken.as_mut()?;
+        taken.is_lent = true;
+        taken.set_signals(true);
+        let picture = taken.drawn.to_first_line() + &taken.drawn.text;
+        write(&format!("{LEND}{picture}\x1b[?7h\x1b[?25h"));
+        Some(Self(()))
+    }
+
+    /// The program must not be stopped any more, so Ctrl+C sends nothing from now on.
+    pub fn keep_going(&self) {
+        if let Some(taken) = &*taken() {
+            taken.set_signals(false);
+        }
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        if let Some(taken) = &mut *taken() {
+            taken.is_lent = false;
+            write(END_LEND);
+            taken.take();
+        }
+    }
+}
+
+/// The other screen of the terminal, and back with the cursor where it was.
+const LEND: &str = "\x1b[?1049h";
+const END_LEND: &str = "\x1b[?1049l";
+
 impl Drop for Keys {
     fn drop(&mut self) {
         if let Some(taken) = &mut *taken() {
@@ -223,10 +266,25 @@ impl Taken {
         write("\x1b[?25l\x1b[?7l");
     }
 
+    /// For another program: as before, but without Ctrl+Z, which would leave it the terminal.
+    fn set_signals(&self, can_interrupt: bool) {
+        let mut modes = self.before.clone();
+        modes.special_codes[SpecialCodeIndex::VSUSP] = 0;
+        if !can_interrupt {
+            modes.local_modes -= LocalModes::ISIG;
+        }
+        let _ = tcsetattr(stdin(), OptionalActions::Now, &modes);
+    }
+
     /// Returns the codes that remove the picture and bring the cursor back.
     pub fn give_back(&mut self) -> String {
         let _ = tcsetattr(stdin(), OptionalActions::Now, &self.before);
-        self.drawn.remove() + "\x1b[?7h\x1b[?25h"
+        let back = if mem::take(&mut self.is_lent) {
+            END_LEND
+        } else {
+            ""
+        };
+        back.to_owned() + &self.drawn.remove() + "\x1b[?7h\x1b[?25h"
     }
 }
 

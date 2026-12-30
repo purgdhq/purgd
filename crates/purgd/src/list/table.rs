@@ -47,6 +47,9 @@ impl List<'_> {
         if let What::Part(part) = &node.what {
             return part.name.clone();
         }
+        if self.tree.is_app(i) {
+            return "The app itself".to_owned();
+        }
         let path = finding.path.strip_prefix(&self.tree.found.folder);
         match path {
             Ok(path) if self.is_folder && !path.as_os_str().is_empty() => {
@@ -108,6 +111,7 @@ impl List<'_> {
         match tick {
             Tick::All => on("[✓]"),
             Tick::Some => on("[-]"),
+            Tick::None if self.tree.needs_look_inside(i) => yellow("[!]"),
             Tick::None if !self.tree.can_tick(i) => plain(""),
             Tick::None if group == Group::Review => yellow("[!]"),
             Tick::None if group == Group::Safe => dim("[ ]"),
@@ -144,6 +148,13 @@ impl List<'_> {
     /// Where it is, and what else there is to know.
     pub(super) fn about(&self, i: usize, going: &HashMap<usize, u64>, screen: &Screen) -> Line {
         let (finding, node) = (self.tree.finding(i), self.tree.node(i));
+        if let Some(app) = finding
+            .app
+            .as_ref()
+            .filter(|_| self.tree.item(i).group == Group::App)
+        {
+            return screen.about_row("", &app.about(), "");
+        }
         // There the row only has a path.
         let what = match self.is_folder && self.tree.is_offered(i) {
             true => format!("{}, ", self.tree.item(i).finding.entry.name),
@@ -172,12 +183,18 @@ impl List<'_> {
 
     /// Without keys: every item, each with its path.
     pub fn lines(&self, screen: &Screen) -> Vec<Line> {
-        let (columns, none) = (self.columns(screen), HashMap::new());
-        let rows = self.tree.top().iter().flat_map(|i| {
-            let row = self.row_at(Place::default(), *i, false, &none, &columns);
-            screen.row_with_path(row, &screen.tidy(&self.tree.finding(*i).path))
+        let (columns, going) = (self.columns(screen), self.tree.going_inside());
+        let all = self.tree.top().iter();
+        let all = all.flat_map(|i| [std::slice::from_ref(i), self.tree.of_app(*i)].concat());
+        let rows = all.flat_map(|i| {
+            let place = Place {
+                depth: self.tree.node(i).depth,
+                ..Place::default()
+            };
+            let row = self.row_at(place, i, false, &going, &columns);
+            screen.row_with_path(row, &screen.tidy(&self.tree.finding(i).path))
         });
-        let titles = columns.titles("Last changed", self.sorted_by());
+        let titles = columns.titles(self.title, "Last changed", self.sorted_by());
         [titles]
             .into_iter()
             .chain(rows)

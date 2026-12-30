@@ -14,6 +14,7 @@ use rusqlite::TransactionBehavior::Immediate;
 use rusqlite::{Connection, ErrorCode, Row, params};
 use serde::{Serialize, Serializer};
 
+use crate::apps::App;
 use crate::assess::Finding;
 use crate::engine::NoRow;
 use crate::failure::Failure;
@@ -21,7 +22,7 @@ use crate::hidden::Hidden;
 use crate::walker::{DAY, clock, now};
 
 /// Add new steps at the end and never change one that was released.
-const MIGRATIONS: [&str; 8] = [
+const MIGRATIONS: [&str; 9] = [
     include_str!("store/1.sql"),
     include_str!("store/2.sql"),
     include_str!("store/3.sql"),
@@ -30,6 +31,7 @@ const MIGRATIONS: [&str; 8] = [
     include_str!("store/6.sql"),
     include_str!("store/7.sql"),
     include_str!("store/8.sql"),
+    include_str!("store/9.sql"),
 ];
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
@@ -49,6 +51,8 @@ pub enum What {
     Clean,
     Restore,
     Delete,
+    /// Removed an app with its package tool, without the Trash.
+    Remove,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,11 +71,13 @@ pub struct Action {
     pub path: PathBuf,
     #[serde(skip)]
     pub name: Option<OsString>,
-    /// Only those of a `delete` are free again.
+    /// Only those of a `delete` or `remove` are free again.
     pub bytes: u64,
     pub result: Status,
-    /// Only for a `clean`.
+    /// Only for a `clean` or `remove`.
     pub item: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<App>,
     /// Why the log doesn't say that this was done.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unlogged: Option<String>,
@@ -87,12 +93,13 @@ impl What {
             Self::Clean => "clean",
             Self::Restore => "restore",
             Self::Delete => "delete",
+            Self::Remove => "remove",
         }
     }
 
     /// The database allows no others.
     fn from_log(text: &str) -> Self {
-        let all = [Self::Clean, Self::Restore];
+        let all = [Self::Clean, Self::Restore, Self::Remove];
         let found = all.into_iter().find(|what| what.as_str() == text);
         found.unwrap_or(Self::Delete)
     }
@@ -144,6 +151,7 @@ impl Action {
             bytes,
             result,
             item: None,
+            app: None,
             unlogged: None,
             run: 0,
         }
@@ -302,8 +310,8 @@ impl Store {
         let [result, next, command] = action.result.columns();
         let done = self.db.execute(
             "INSERT OR REPLACE INTO actions
-                (id, time, what, path, name, bytes, result, next, command, item, run)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (id, time, what, path, name, bytes, result, next, command, item, run, app)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 row,
                 action.time,
@@ -316,6 +324,10 @@ impl Store {
                 command,
                 action.item,
                 self.run,
+                action
+                    .app
+                    .as_ref()
+                    .and_then(|app| serde_json::to_string(app).ok()),
             ],
         );
         done.map_err(|error| StoreError::from(error).explained(&self.path))?;
@@ -338,7 +350,7 @@ impl Store {
     }
 
     fn read_actions(&self) -> Result<Vec<Action>> {
-        let query = "SELECT time, what, path, name, bytes, item, run, result, next, command
+        let query = "SELECT time, what, path, name, bytes, item, run, result, next, command, app
                 FROM actions ORDER BY id";
         let mut query = self.db.prepare(query)?;
         let rows = query.query_map([], |row| {
@@ -351,6 +363,9 @@ impl Store {
                 item: row.get(5)?,
                 run: row.get(6)?,
                 result: Status::from_log([row.get(7)?, row.get(8)?, row.get(9)?]),
+                app: row
+                    .get::<_, Option<String>>(10)?
+                    .and_then(|app| serde_json::from_str(&app).ok()),
                 unlogged: None,
             })
         })?;

@@ -12,7 +12,7 @@ use crate::store::{Action, Status, What};
 pub struct History {
     /// Local time, like `when` below.
     pub now: String,
-    /// Only what left the Trash.
+    /// What left the Trash, and apps that were removed.
     pub freed_bytes: u64,
     /// The last six, like `2026-12`.
     pub months: Vec<(String, u64)>,
@@ -79,7 +79,7 @@ impl Engine {
         let mut runs: Vec<Run> = Vec::new();
         for mut action in store.actions()? {
             let when = store.local_time(action.time)?;
-            if action.what == What::Delete {
+            if matches!(action.what, What::Delete | What::Remove) {
                 *months.entry(when[..7].to_owned()).or_default() += action.bytes;
             }
             if let Some(name) = action.item.take() {

@@ -121,6 +121,16 @@ pub(crate) struct BuiltIn {
     pub leftover: Leftovers,
     pub version: Vec<Tool>,
     pub downloads: Downloads,
+    pub app: OfApps,
+}
+
+/// What `purgd remove` shows.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OfApps {
+    pub itself: Entry,
+    pub data: Entry,
+    pub cache: Entry,
 }
 
 #[derive(Deserialize)]
@@ -485,6 +495,15 @@ impl Catalog {
         let all = self.rules.iter().chain(&self.built_in);
         let mut stay = all.filter(|entry| entry.verdict().stays() && !entry.is_main_folder());
         stay.find(|entry| entry.path.covers(&at).is_some() || at.can_hold(&entry.path))
+    }
+
+    /// What speaks against moving this along with its app: that it is protected, or a rule of the
+    /// user. What is only built in as something to keep was for the app.
+    pub(crate) fn kept_of_app(&self, path: &Path) -> Option<&Entry> {
+        let found = self.find(path)?;
+        let verdict = found.entry.verdict();
+        let has_to_stay = verdict == Verdict::Protected || found.is_user_rule && verdict.stays();
+        has_to_stay.then_some(found.entry)
     }
 
     fn main_folders(&self) -> impl Iterator<Item = PathBuf> {

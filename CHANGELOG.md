@@ -6,6 +6,8 @@ What changed in each version of purgd, the newest first.
 
 ### Added
 
+- **`purgd remove slack`** removes an app, and shows the settings, data and cache that belong to it. It works with apps from apt and Flatpak. If your system asks for the password, purgd never sees it.
+- **`purgd remove`** without a name finds what apps left that are gone already.
 - **70 more known places,** such as Playwright browsers, Steam's graphics cache, ccache, Deno, Bazel and more browsers.
 - **Old versions of tools:** Node.js, Rust, Python, Ruby and Java versions that a newer one replaced and no project names. They are never ticked for you.
 - **The cache of each Flatpak app,** by the name of the app.

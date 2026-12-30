@@ -11,6 +11,7 @@ mod list;
 mod moves;
 #[cfg(test)]
 mod pty_tests;
+mod remove;
 mod rules;
 mod scan;
 mod screen;
@@ -70,6 +71,8 @@ enum Command {
     },
     /// Plan, confirm, move to the Trash
     Clean(clean::CleanArgs),
+    /// An app and what belongs to it
+    Remove(remove::RemoveArgs),
     /// See, restore or delete what is in the Trash
     Trash {
         #[command(subcommand)]
@@ -162,6 +165,7 @@ fn obey(command: &Command, engine: &Engine, screen: &mut Screen) -> Outcome {
         Command::Scan { folder } => scan::scan(engine, screen, folder.as_deref()),
         Command::Explain { item } => explain::explain(engine, screen, item.as_deref()),
         Command::Clean(args) => clean::clean(engine, screen, args),
+        Command::Remove(args) => remove::remove(engine, screen, args),
         Command::Trash { command } => trash::trash(engine, screen, command.as_ref()),
         Command::History => history::history(engine, screen),
         Command::Rules { command } => rules::rules(engine, screen, command.is_some()),
@@ -204,6 +208,8 @@ Commands
   clean [item…]                choose, confirm, move to the Trash
   clean -y, --yes              move all Safe items without asking
   clean -s, --scan             scan first, instead of using your last scan
+  remove <app…>                remove apps with what belongs to them
+  remove                       what apps left that are gone already
   trash                        see, restore or delete what purgd moved
   history                      what was cleaned, and when
   rules                        your own rules: protect folders, set ages

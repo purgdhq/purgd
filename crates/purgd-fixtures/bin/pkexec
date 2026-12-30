@@ -1,0 +1,5 @@
+#!/bin/sh
+# Stands in for pkexec. `password` has what to do instead of asking for one.
+root=${0%/usr/bin/pkexec}
+[ ! -e "$root/password" ] || . "$root/password"
+exec "$@"

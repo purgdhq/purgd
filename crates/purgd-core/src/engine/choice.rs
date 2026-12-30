@@ -49,9 +49,10 @@ impl Report<'_> {
             let Item { group, finding, .. } = &self.items[*i];
             let safety = match group {
                 _ if order != Order::Safest => 0,
-                Group::Safe => 0,
-                Group::Review => 1,
-                _ => 2,
+                Group::App => 0,
+                Group::Safe => 1,
+                Group::Review => 2,
+                _ => 3,
             };
             let age = (order == Order::Oldest).then(|| Reverse(Age::of(finding.newest, now)));
             (safety, age, finding.place())

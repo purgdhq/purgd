@@ -2243,6 +2243,32 @@ comes-back = false
 condition = "Only you know whether you still need it"
 older-than-days = 30
 
+# ---- Apps that go ----
+#
+# For `purgd remove`. src/engine/remove.rs fills in what is in <>.
+
+[app.itself]
+name = "<App>"
+verdict = "review"
+what = "The app itself, <package> from <tool>"
+if-removed = "It can't be restored from the Trash. You can install it again"
+
+[app.data]
+name = "<App> settings and data"
+verdict = "review"
+what = "What <App> saved: your settings, sign-ins and files that can be only here"
+if-removed = "<App> starts like new if you install it again"
+condition = "<why>"
+in-parts = true
+
+[app.cache]
+name = "<App> cache"
+verdict = "review"
+what = "Files that <App> keeps to start and run faster"
+if-removed = "<App> makes them again if you install it again"
+comes-back = true
+condition = "<why>"
+
 # ---- Older versions of tools ----
 #
 # Found by src/leftovers/versions.rs, which fills in what is in <>. Only for tools that remove a

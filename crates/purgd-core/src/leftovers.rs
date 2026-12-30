@@ -99,12 +99,12 @@ impl Places<'_> {
 }
 
 /// These go into a command that people paste, so a shell must not read them as something else.
-fn is_plain(name: &str) -> bool {
+pub(crate) fn is_plain(name: &str) -> bool {
     let is_fine = |c: char| c.is_ascii_alphanumeric() || "._+-~".contains(c);
     name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(is_fine)
 }
 
-fn filled(entry: &Entry, texts: &[(&str, &str)]) -> Entry {
+pub(crate) fn filled(entry: &Entry, texts: &[(&str, &str)]) -> Entry {
     let fill = |text: &str| {
         let texts = texts.iter();
         texts.fold(text.to_owned(), |text, (name, value)| {
@@ -114,6 +114,8 @@ fn filled(entry: &Entry, texts: &[(&str, &str)]) -> Entry {
     let mut entry = entry.clone();
     entry.name = fill(&entry.name);
     entry.what = fill(&entry.what);
+    entry.if_removed = fill(&entry.if_removed);
+    entry.condition = entry.condition.as_deref().map(fill);
     entry.tool_command = entry.tool_command.as_deref().map(fill);
     entry
 }

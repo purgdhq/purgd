@@ -68,14 +68,23 @@ impl<'v> Tree<'v> {
         items: &[usize],
         ticked: &HashSet<usize>,
     ) -> Self {
-        let nodes = items.iter().map(|item| Node {
+        let node = |item: &usize, outer| Node {
             is_on: ticked.contains(item),
-            ..Node::new(What::Item(*item), None, found.opens(&report.items[*item]))
-        });
+            ..Node::new(What::Item(*item), outer, found.opens(&report.items[*item]))
+        };
+        let mut nodes: Vec<_> = items.iter().map(|item| node(item, None)).collect();
+        for (i, item) in items.iter().enumerate() {
+            if let Some(leaver) = found.apps.iter().find(|leaver| leaver.whole == *item) {
+                let first = nodes.len();
+                nodes.extend(leaver.items.iter().map(|item| node(item, Some((i, 0)))));
+                nodes[i].parts = Some((first..nodes.len()).collect());
+                nodes[i].opens = true;
+            }
+        }
         let mut tree = Self {
             found,
             report,
-            nodes: nodes.collect(),
+            nodes,
             top: (0..items.len()).collect(),
             rows: Vec::new(),
         };
@@ -147,6 +156,31 @@ impl<'v> Tree<'v> {
         self.item(i).group.can_go()
     }
 
+    /// Not the row that stands for all of it.
+    pub(super) fn is_app(&self, i: usize) -> bool {
+        self.item(i).group == Group::App && self.can_tick(i)
+    }
+
+    /// What belongs to the app that this row stands for.
+    pub(super) fn of_app(&self, i: usize) -> &[usize] {
+        let parts = self.nodes[i].parts.as_deref();
+        let is_whole = self.item(i).group == Group::App;
+        parts.filter(|_| is_whole).unwrap_or_default()
+    }
+
+    pub(super) fn needs_look_inside(&self, i: usize) -> bool {
+        let mut parts = self.of_app(i).iter();
+        parts.any(|part| self.item(*part).group == Group::Review)
+    }
+
+    /// The row that says what goes: parts of what purgd offers go as one.
+    pub(super) fn goes_as(&self, i: usize) -> usize {
+        match (&self.nodes[i].what, self.nodes[i].outer) {
+            (What::Part(_), Some(outer)) if self.is_offered(i) => outer,
+            _ => i,
+        }
+    }
+
     /// What this is right inside of.
     pub(super) fn outer(&self, i: usize) -> Option<usize> {
         self.nodes[i].outer
@@ -187,7 +221,7 @@ impl<'v> Tree<'v> {
     }
 
     pub(super) fn count_inside(&mut self, i: usize) {
-        if self.nodes[i].opens && self.nodes[i].inside.is_none() {
+        if self.nodes[i].opens && self.nodes[i].inside.is_none() && self.of_app(i).is_empty() {
             let path = &self.finding(i).path;
             self.nodes[i].inside = Some(self.found.count_inside(path, self.report));
         }
@@ -202,8 +236,8 @@ impl<'v> Tree<'v> {
     pub(super) fn may_tick(&self, i: usize) -> bool {
         let is_enough = match &self.nodes[i].what {
             What::Item(item) => {
-                let is_safe = self.report.items[*item].group == Group::Safe;
-                is_safe || self.confirmed([*item]).contains(item)
+                let group = self.report.items[*item].group;
+                matches!(group, Group::Safe | Group::App) || self.confirmed([*item]).contains(item)
             }
             What::Part(part) => !part.needs_look || self.nodes[i].was_seen,
         };
@@ -251,7 +285,10 @@ impl<'v> Tree<'v> {
     }
 
     pub(super) fn tick(&self, i: usize, going: &HashMap<usize, u64>) -> Tick {
-        if self.nodes[i].is_on || self.goes_with(i).is_some() {
+        let parts = self.of_app(i);
+        let is_all = |part: &usize| self.tick(*part, going) == Tick::All;
+        let is_whole = !parts.is_empty() && parts.iter().all(is_all);
+        if self.nodes[i].is_on || self.goes_with(i).is_some() || is_whole {
             Tick::All
         } else if going.contains_key(&i) {
             Tick::Some

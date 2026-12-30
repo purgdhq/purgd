@@ -80,6 +80,10 @@ impl Home {
         self.folder(".local/share")
     }
 
+    pub(crate) fn cache(&self) -> PathBuf {
+        self.folder(".cache")
+    }
+
     fn folder(&self, usual: &str) -> PathBuf {
         let mut moved = self.moved.iter();
         let folder = moved.find(|(name, _)| *name == usual);

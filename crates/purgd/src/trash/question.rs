@@ -57,7 +57,7 @@ impl Question {
             "keeps them"
         };
         let keys = format!("Enter confirms, Esc {escape}");
-        screen.question(&question, &buttons, self.button, &keys)
+        screen.question(&question, "", &buttons, self.button, &keys)
     }
 }
 
@@ -76,6 +76,7 @@ pub(super) fn rows(items: &[&Trashed], screen: &Screen) -> Vec<Row> {
                 1 => path,
                 _ => format!("{path}  {}", item.id),
             },
+            note: String::new(),
         }
     });
     rows.collect()

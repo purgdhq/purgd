@@ -15,6 +15,8 @@ use crate::text::{count, size, split, width_of, wrap};
 pub struct Row {
     pub bytes: u64,
     pub name: String,
+    /// Beside the name if there is room for all of them.
+    pub note: String,
 }
 
 pub struct Moves {
@@ -196,12 +198,22 @@ fn lines(row: &Row, sign: Span, screen: &Screen) -> Vec<Line> {
         plain(names.next().unwrap_or_default()),
     ];
     let more = names.map(|name| vec![plain(" ".repeat(START)), plain(name)]);
-    [start].into_iter().chain(more).collect()
+    let mut lines: Vec<_> = [start].into_iter().chain(more).collect();
+    let used = width_of(&row.name) + 2 + width_of(&row.note);
+    if !row.note.is_empty() && used <= room {
+        lines[0].push(dim(format!("  {}", row.note)));
+    }
+    lines
 }
 
 /// With the reason beside the name, or below if there is no room.
 fn failure(row: &Row, why: &Reason, screen: &Screen) -> Vec<Line> {
-    let mut lines = lines(row, red(" ✕ "), screen);
+    let row = Row {
+        bytes: row.bytes,
+        name: row.name.clone(),
+        note: String::new(),
+    };
+    let mut lines = lines(&row, red(" ✕ "), screen);
     let (why, room) = (why.to_string(), room_for_names(screen));
     let used = width_of(&row.name) + 2;
     if used + width_of(&why) <= room {
@@ -241,6 +253,7 @@ mod tests {
         let rows = names.iter().map(|name| Row {
             bytes: 2_000_000,
             name: (*name).to_owned(),
+            note: String::new(),
         });
         Moves::new(rows.collect(), order.to_vec())
     }

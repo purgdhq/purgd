@@ -107,6 +107,8 @@ impl Found<'_> {
         if finding.source == Source::Unknown {
             details.in_use = seen_in_use(finding);
             details.hidden_inside = self.hidden_inside(&finding.path)?;
+        } else if item.group == Group::App {
+            details.in_use = seen_in_use(finding);
         } else if !matches!(item.group, Group::Kept | Group::System) {
             let watch = Watch {
                 stop: &self.engine.stop,
@@ -115,7 +117,7 @@ impl Found<'_> {
             let used = check_unused(&finding.path, &self.open, watch).err();
             details.in_use = used.map(|reason| reason.to_string());
         }
-        if !matches!(item.group, Group::Kept | Group::System) {
+        if !matches!(item.group, Group::Kept | Group::System | Group::App) {
             details.inside = self.inside(&finding.path).unwrap_or_default();
         }
         Ok(details)

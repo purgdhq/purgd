@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for a simulation of apt-get. `apt-says` has more lines for it.
+[ "$1 $2 $3" = "-s remove --" ] || exit 2
+echo "Remv $4 [1.0]"
+cat "${0%/usr/bin/apt-get}/apt-says" 2> /dev/null
+exit 0

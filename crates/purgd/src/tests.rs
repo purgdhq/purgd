@@ -89,6 +89,12 @@ impl Demo {
         Self { engine, ..demo }
     }
 
+    pub fn with_apps() -> Self {
+        let fixture = Fixture::new().with_apps();
+        let engine = Self::engine(&fixture);
+        Self { fixture, engine }
+    }
+
     fn engine(fixture: &Fixture) -> Engine {
         Self::engine_in(fixture.root())
     }
@@ -1875,4 +1881,94 @@ fn a_check_that_is_stopped_asks_nothing() {
     };
     let plan = found.plan_with_parts(&all, &all, &[], &on_file);
     assert_eq!((plan.ready().count(), files.get()), (0, 1));
+}
+
+#[test]
+fn remove_shows_all_of_an_app_and_asks_once() {
+    let demo = Demo::with_apps();
+    // Nothing goes without a yes.
+    for keys in [&[LEAVE][..], &[CLEAN, LEAVE]] {
+        demo.show("remove slack", Some(90), keys).has(&[
+            "Slack  1 MB  Installed with apt.",
+            "[✓]  317 kB   The app itself ",
+            "[!]  643 kB ▶ Slack settings and data ",
+            "slack-desktop from apt, nothing else needs it",
+            "┃ c removes 1 item, 317 kB",
+            "Nothing was removed.",
+        ]);
+    }
+    demo.refuses(
+        "remove slack",
+        &["[✓]  317 kB   The app itself", "Add --yes"],
+    );
+    demo.refuses("remove slac", &["There is no app called slac"]);
+    demo.refuses("remove --yes", &["needs the name of an app"]);
+    assert!(!demo.fixture.root().join("removed").exists());
+
+    // The cache too, after its card was open.
+    let cache = [Key::Down, Key::Down, Key::Enter, SPACE, CLEAN, YES];
+    let shown = demo.show("remove slack", Some(90), &cache);
+    shown.has(&[
+        "?  Remove Slack, 641 kB?\n   The app can't be restored from the Trash.",
+        "Slack        removed with apt\n",
+        "Slack cache  to the Trash\n",
+        "✓  Removed Slack, 641 kB\n   Its other files stayed, 643 kB.",
+        "purgd trash",
+    ]);
+    assert!(shown.is_done && !demo.path(".cache/slack").exists());
+    assert!(demo.path(".config/Slack/storage").exists());
+    demo.plain("history").has(&["Removed for good", "Slack"]);
+    demo.plain("remove")
+        .has(&["Found 1 app that is gone", "Slack settings and data"]);
+}
+
+#[test]
+fn remove_with_yes_takes_only_the_named_apps() {
+    let demo = Demo::with_apps();
+    let (removed, is_done) = demo.json("remove slack clock --yes");
+    assert!(is_done && removed["moved"] == json!([]), "{removed}");
+    assert_eq!(removed["removed"].as_array().unwrap().len(), 2);
+    assert!(demo.path(".config/Slack/storage").exists());
+
+    let with_plugin = |yes: &str| {
+        let fixture = Fixture::new().with_apps();
+        let fixture = fixture.with_package("plugin", "", &["/a"]);
+        let fixture = fixture.text("apt-says", "Remv plugin [1.0]\n");
+        let engine = Demo::engine(&fixture);
+        let demo = Demo { fixture, engine };
+        demo.refuses(yes, &["Nothing was removed: plugin would go too."]);
+        let root = demo.fixture.root();
+        assert!(!root.join("removed").exists() && root.join("var/lib/flatpak/app").exists());
+        // The question names it.
+        let shown = demo.show("remove slack", Some(90), &[CLEAN, LEAVE]);
+        shown.has(&["these go too: plugin", "Slack, plugin  removed with apt"]);
+    };
+    with_plugin("remove clock slack --yes");
+
+    let demo = Demo::with_apps();
+    fs::write(demo.fixture.root().join("dpkg-fails"), "").unwrap();
+    let why = "Slack left as is. apt couldn't remove Slack. the disk is full";
+    demo.refuses("remove slack --yes", &["Slack stayed.", why]);
+
+    let demo = Demo::with_apps();
+    let _running = Running::holding(&demo.fixture.root().join("usr/bin/slack"));
+    demo.refuses("remove slack --yes", &["Slack stays."]);
+}
+
+#[test]
+fn a_name_that_fits_several_apps_ticks_none() {
+    let fixture = Fixture::new().with_apps();
+    let fixture = fixture
+        .with_package("clock-app", "", &["/usr/bin/clock"])
+        .with_entry("clock", "Name=Clock\nExec=clock");
+    let engine = Demo::engine(&fixture);
+    let demo = Demo { fixture, engine };
+    let both = "apt:clock-app, flatpak:org.example.Clock";
+    demo.refuses("remove clock", &[both, "purgd remove apt:clock-app"]);
+    demo.refuses("remove clock --yes", &[both]);
+    let shown = demo.show("remove clock", Some(90), &[LEAVE]);
+    shown.has(&["Tick the one that you mean."]);
+    assert!(!shown.text.contains("[✓]") && !shown.text.contains("c removes"));
+    assert!(demo.plain("remove flatpak:org.example.clock --yes").is_done);
+    assert!(!demo.fixture.root().join("removed").exists());
 }

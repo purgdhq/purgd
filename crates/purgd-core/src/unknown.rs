@@ -1,7 +1,7 @@
 //! Folders and files that no entry is about. purgd shows them because they take space, and only the
 //! user can say whether they can go. All that makes them impossible to move is decided here.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::assess::About;
@@ -95,6 +95,8 @@ pub(crate) enum Show<'p> {
     Inside(&'p Path),
     /// Only these, whatever they are.
     Itself(&'p BTreeSet<PathBuf>),
+    /// These folders of apps that go, each with what it is.
+    OfApps(&'p BTreeMap<PathBuf, Entry>),
 }
 
 /// What gets a row although no entry is about it.
@@ -105,6 +107,8 @@ pub struct Rows {
     pub(crate) in_what_stays: bool,
     /// Older versions of tools.
     pub(crate) versions: HashMap<u32, Entry>,
+    /// Folders of apps that go.
+    pub(crate) of_apps: HashMap<u32, Entry>,
 }
 
 impl Rows {
@@ -127,6 +131,15 @@ impl Rows {
                 return Self {
                     about: folders.map(About::Folder).chain(files).collect(),
                     in_what_stays: true,
+                    ..Self::default()
+                };
+            }
+            Show::OfApps(folders) => {
+                let folders = folders.iter();
+                let folders =
+                    folders.filter_map(|(path, entry)| Some((scan.find(path)?, entry.clone())));
+                return Self {
+                    of_apps: folders.collect(),
                     ..Self::default()
                 };
             }

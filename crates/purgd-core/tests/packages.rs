@@ -457,5 +457,5 @@ fn only_one_place_runs_a_program() {
         }
     }
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].ends_with("src/dpkg/run.rs"));
+    assert!(found[0].ends_with("src/run.rs"));
 }

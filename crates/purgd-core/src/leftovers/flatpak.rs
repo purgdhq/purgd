@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use super::{Inside, Places, filled, finding};
 use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Verdict, capital};
+use crate::key_file::KeyFile;
 use crate::platform::{Home, id_of};
 use crate::walker::Scan;
 
@@ -25,10 +26,6 @@ struct Part {
     folder: PathBuf,
     metadata: KeyFile,
 }
-
-/// Groups, keys and values. A group is also listed once without a key.
-#[derive(Default)]
-struct KeyFile(Vec<[String; 3]>);
 
 /// One item for each installation, as one command removes all of them.
 pub fn unused_runtimes(places: &Places, scan: &Scan, catalog: &Catalog) -> Vec<Finding<'static>> {
@@ -248,40 +245,6 @@ fn split(name: &str) -> [&str; 4] {
 }
 
 impl KeyFile {
-    fn read(path: &Path) -> io::Result<Self> {
-        if !fs::symlink_metadata(path)?.is_file() {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        let (mut keys, mut group) = (Vec::new(), "");
-        let text = fs::read_to_string(path)?;
-        for line in text.lines().map(str::trim) {
-            let title = line
-                .strip_prefix('[')
-                .and_then(|line| line.strip_suffix(']'));
-            group = title.unwrap_or(group);
-            let (key, value) = match title {
-                Some(_) => ("", ""),
-                None => match line.split_once('=') {
-                    Some(pair) => pair,
-                    None => continue,
-                },
-            };
-            keys.push([group, key.trim(), value.trim()].map(str::to_owned));
-        }
-        Ok(Self(keys))
-    }
-
-    fn get(&self, group: &str, key: &str) -> Option<&str> {
-        let mut keys = self.0.iter();
-        let found = keys.find(|[in_group, name, _]| in_group == group && name == key);
-        found.map(|[_, _, value]| &**value)
-    }
-
-    fn list(&self, group: &str, key: &str) -> impl Iterator<Item = &str> {
-        let values = self.get(group, key).unwrap_or_default().split(';');
-        values.map(str::trim).filter(|value| !value.is_empty())
-    }
-
     /// Its runtime, its SDK and all extensions that it can use.
     fn needs(&self, name: &str, all: &[&String]) -> Vec<String> {
         let [kind, _, arch, own_branch] = split(name);
@@ -295,7 +258,7 @@ impl KeyFile {
         let needed = [runtime, self.get(own, "sdk")].into_iter().flatten();
         let needed = needed.map(|name| format!("runtime/{}", name.trim_start_matches("runtime/")));
         let mut needed: Vec<_> = needed.collect();
-        for [group, key, _] in &self.0 {
+        for [group, key, _] in &self.keys {
             let Some(point) = group.strip_prefix("Extension ").filter(|_| key.is_empty()) else {
                 continue;
             };

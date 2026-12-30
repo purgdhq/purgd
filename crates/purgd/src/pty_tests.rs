@@ -10,7 +10,7 @@ use std::process::{Child, Command, ExitStatus, exit};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
-use std::{env, thread};
+use std::{env, mem, thread};
 
 use clap::Parser;
 use purgd_core::engine::Failure;
@@ -23,7 +23,7 @@ use rustix::process::{Pid, Signal, kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::stdio::dup2_stdin;
 use rustix::termios::{
-    LocalModes, OptionalActions, Termios, Winsize, tcgetattr, tcsetattr, tcsetwinsize,
+    LocalModes, OptionalActions, Termios, Winsize, tcgetattr, tcsetattr, tcsetwinsize, ttyname,
 };
 
 use crate::keys::Key;
@@ -158,6 +158,9 @@ struct Terminal {
     unread: Vec<u8>,
     /// Not in the middle of a picture. The bytes of one can come in several parts.
     is_whole: bool,
+    /// What is below while another screen is shown.
+    below: Vec<Vec<char>>,
+    below_at: (usize, usize),
     /// How many of our own marks came back, see `Session::read_all`.
     marks: usize,
     /// What was on the screen each time before a picture was replaced, and after lines went away.
@@ -228,6 +231,11 @@ impl Terminal {
                 self.pictures.push(self.text());
             }
             ("?25", 'h' | 'l') => self.has_cursor = end == 'h',
+            ("?1049", 'h') => {
+                (self.below, self.below_at) = (self.rows.clone(), self.at);
+                self.rows.iter_mut().for_each(Vec::clear);
+            }
+            ("?1049", 'l') => (self.rows, self.at) = (mem::take(&mut self.below), self.below_at),
             ("?7", 'h' | 'l') => self.is_wrapping = end == 'h',
             ("", 'K') => self.rows[*y].truncate(*x),
             (_, 'm') => {}
@@ -295,6 +303,8 @@ impl Session {
                 unread: Vec::new(),
                 is_whole: true,
                 marks: 0,
+                below: Vec::new(),
+                below_at: (0, 0),
                 pictures: Vec::new(),
             },
         }
@@ -1691,4 +1701,61 @@ fn space_on_an_unknown_folder_opens_its_card_and_ticks_nothing() {
     session.press("q");
     session.end();
     assert!(demo.path("Games/a").exists());
+}
+
+/// purgd at the point where the system asks for the password, in the window that it writes to.
+fn at_the_password(demo: &Demo) -> Session {
+    let mut session = Session::purgd(demo, "remove slack", 100, 30);
+    session.wait_for("c removes 1 item");
+    let terminal = ttyname(&session.theirs, Vec::new()).unwrap();
+    let terminal = terminal.into_string().unwrap();
+    let ask = format!("echo 'Password:' > {terminal}\nread -r answer < {terminal}\n");
+    let ask = ask + "[ \"$answer\" = right ] || exit 126\n";
+    fs::write(demo.fixture.root().join("password"), ask).unwrap();
+    session.press("c");
+    session.wait_for("Remove Slack, 317 kB?");
+    session.press("\x1b[D\r");
+    session.wait_for("Password:");
+    session
+}
+
+#[test]
+fn the_picture_is_whole_after_the_system_asked_for_the_password() {
+    // Root is never asked.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    for (answer, end) in [
+        ("right\n", "✓  Removed Slack, 317 kB"),
+        ("wrong\n", "Slack stayed."),
+    ] {
+        let demo = Demo::with_apps();
+        let mut session = at_the_password(&demo);
+        let modes = tcgetattr(&session.theirs).unwrap().local_modes;
+        assert!(modes.contains(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG));
+        let text = session.terminal.text();
+        assert!(text.contains("purgd never sees it.\nPassword:"), "{text}");
+        session.press(answer);
+        let (_, left) = session.end();
+        let left = left.join("\n");
+        assert!(left.contains(end) && !left.contains("Password"), "{left}");
+        assert_eq!(
+            left.matches("removed with apt").count(),
+            usize::from(answer == "right\n")
+        );
+    }
+}
+
+#[test]
+fn a_signal_at_the_password_leaves_the_terminal_as_it_was() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let demo = Demo::with_apps();
+    let session = at_the_password(&demo);
+    session.send(Signal::TERM);
+    let (status, left) = session.end();
+    assert_eq!(status.signal(), Some(Signal::TERM.as_raw()));
+    assert!(!left.concat().contains("Password"), "{left:#?}");
+    assert!(!demo.fixture.root().join("removed").exists());
 }

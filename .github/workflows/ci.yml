@@ -24,6 +24,10 @@ jobs:
         run: cargo test -p purgd-core --test clean a_drive_mounted_inside_since_the_scan_is_not_taken_along -- --exact --nocapture
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
+      - name: Copy on another drive, as root
+        run: cargo test -p purgd-core --test copies one_on_another_drive_is_not_enough -- --exact --nocapture
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
       - name: Signals as process 1, as root
         shell: bash
         run: |

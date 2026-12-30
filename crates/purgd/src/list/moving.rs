@@ -31,6 +31,37 @@ impl Going {
     }
 }
 
+/// What became of it.
+struct Gone<'l> {
+    going: &'l Going,
+    /// Shorter than what was planned if it was stopped.
+    results: Vec<Action>,
+    /// What didn't go although it was tried or named.
+    refused: Vec<(PathBuf, Reason)>,
+    failed: Vec<(PathBuf, Reason)>,
+    /// The apps that were removed.
+    apps: Vec<&'l Leaving>,
+    /// Free again, also from the apps.
+    bytes: u64,
+}
+
+impl Gone<'_> {
+    fn is_done(&self, number: usize) -> bool {
+        let result = self.results.get(number).map(|action| &action.result);
+        matches!(result, Some(Status::Done))
+    }
+
+    fn not_tried(&self) -> impl Iterator<Item = &PlanItem> {
+        self.going.plan.ready().skip(self.results.len())
+    }
+
+    /// Whether all of it went.
+    fn is_whole(&self) -> bool {
+        let mut results = self.results.iter();
+        self.refused.is_empty() && results.all(|action| action.result == Status::Done)
+    }
+}
+
 impl List<'_> {
     /// Also says what of it can't go.
     pub(super) fn going(&self, plan: Plan, screen: &Screen) -> (Going, Vec<(PathBuf, Reason)>) {
@@ -216,21 +247,51 @@ impl List<'_> {
     /// Moves what was planned. Returns whether all of it moved.
     pub(super) fn clean(&self, going: &Going, engine: &Engine, screen: &mut Screen) -> Outcome {
         let has_list = screen.has_room_for_more();
-        let (plan, moves) = (&going.plan, &going.moves);
-        let others = |screen: &Screen| {
-            let below = self.below_question(going, screen);
-            self.head[..2].len() + 2 + below.len()
-        };
-        let gap = || vec![Vec::new()];
-        let with_rows = |below: Vec<Line>, screen: &Screen| {
-            if !has_list {
-                return below;
-            }
-            let rows = moves.moving(others(screen), screen);
-            [self.head[..2].to_vec(), gap(), rows, gap(), below].concat()
-        };
+        let mut results = self.remove_apps(going, has_list, engine, screen)?;
+        if results.len() < going.plan.ready().count() {
+            results.extend(self.move_files(going, has_list, results.len(), engine, screen)?);
+        }
+        let gone = self.gone(going, results);
+        if screen.options.json {
+            screen.json(&self.gone_as_json(&gone));
+            return Ok(gone.is_whole());
+        }
+        self.say_result(&gone, has_list, screen);
+        self.say_what_is_left(&gone, screen);
+        Ok(gone.is_whole())
+    }
+
+    /// The lines around the rows while it runs.
+    fn around(&self, going: &Going, screen: &Screen) -> usize {
+        self.head[..2].len() + 2 + self.below_question(going, screen).len()
+    }
+
+    /// The picture while it runs. Without a list, it is only what is below the rows.
+    fn with_rows(
+        &self,
+        going: &Going,
+        has_list: bool,
+        below: Vec<Line>,
+        screen: &Screen,
+    ) -> Vec<Line> {
+        if !has_list {
+            return below;
+        }
+        let rows = going.moves.moving(self.around(going, screen), screen);
+        let gap = vec![Vec::new()];
+        [self.head[..2].to_vec(), gap.clone(), rows, gap, below].concat()
+    }
+
+    /// One after the other, as each can ask for the password.
+    fn remove_apps(
+        &self,
+        going: &Going,
+        has_list: bool,
+        engine: &Engine,
+        screen: &mut Screen,
+    ) -> Result<Vec<Action>, Failure> {
         let mut results = Vec::new();
-        for item in plan.ready().filter(|item| item.is_app()) {
+        for item in going.plan.ready().filter(|item| item.is_app()) {
             if screen.is_stopped {
                 break;
             }
@@ -243,113 +304,123 @@ impl List<'_> {
             let text: Vec<Line> = texts.collect();
             let picture = |screen: &Screen| {
                 let width = screen.width.saturating_sub(1);
-                let text = text.iter().cloned();
-                with_rows(
-                    text.flat_map(|line| screen.fold(line, width)).collect(),
-                    screen,
-                )
+                let lines = text.iter().cloned();
+                let lines = lines.flat_map(|line| screen.fold(line, width)).collect();
+                self.with_rows(going, has_list, lines, screen)
             };
             let action = screen.lend(&engine.stop, &picture, |start| engine.remove(item, start))?;
-            moves.set(results.len(), &action.result);
+            going.moves.set(results.len(), &action.result);
             results.push(action);
         }
-        let apps = results.len();
-        if apps < plan.ready().count() {
-            let picture = |sign: Span, screen: &Screen| {
-                with_rows(
-                    vec![moves.progress(sign, "Moving to the Trash", screen)],
-                    screen,
-                )
-            };
-            let moved = screen.during(&engine.stop, &picture, || {
-                let mut number = apps;
-                engine.clean(plan, &mut |action| {
-                    moves.set(number, &action.result);
-                    number += 1;
-                })
-            })?;
-            results.extend(moved);
-        }
-        let is_done = |number: usize| {
-            let result = results.get(number).map(|action| &action.result);
-            matches!(result, Some(Status::Done))
+        Ok(results)
+    }
+
+    /// What is after the `apps` in the plan.
+    fn move_files(
+        &self,
+        going: &Going,
+        has_list: bool,
+        apps: usize,
+        engine: &Engine,
+        screen: &mut Screen,
+    ) -> Result<Vec<Action>, Failure> {
+        let moves = &going.moves;
+        let picture = |sign: Span, screen: &Screen| {
+            let progress = moves.progress(sign, "Moving to the Trash", screen);
+            self.with_rows(going, has_list, vec![progress], screen)
         };
-        let (bytes, items) = (self.bytes(going, is_done), moves.moved(is_done));
-        let refused = self.left.iter().chain(&self.refused).cloned();
+        screen.during(&engine.stop, &picture, || {
+            let mut number = apps;
+            engine.clean(&going.plan, &mut |action| {
+                moves.set(number, &action.result);
+                number += 1;
+            })
+        })
+    }
+
+    fn gone<'l>(&'l self, going: &'l Going, results: Vec<Action>) -> Gone<'l> {
         let failed = results.iter().filter_map(|action| match &action.result {
             Status::Failed(why) => Some((action.path.clone(), why.clone().into())),
             _ => None,
         });
-        let is_whole = self.left.is_empty()
-            && self.refused.is_empty()
-            && results.iter().all(|action| action.result == Status::Done);
-        let not_tried = plan.ready().skip(results.len());
-        if screen.options.json {
-            let stopped = || Reason::from(Failure::new("Stopped.", ""));
-            let not_tried = not_tried.map(|item| (item.path.clone(), stopped()));
-            let left: Vec<_> = refused.chain(failed).chain(not_tried).collect();
-            let done = results
-                .iter()
-                .filter(|action| action.result == Status::Done);
-            let (removed, moved): (Vec<_>, Vec<_>) =
-                done.partition(|action| action.what == Kind::Remove);
-            let removed_bytes = removed.iter().map(|action| action.bytes).sum();
-            let mut all = as_json(bytes.saturating_sub(removed_bytes), &moved, &left);
-            if !self.apps_in(going).is_empty() {
-                all["removed_bytes"] = json!(removed_bytes);
-                all["removed"] = json!(removed);
-            }
-            screen.json(&all);
-            return Ok(is_whole);
-        }
-        let removed = going
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(number, _)| is_done(*number));
-        let removed: Vec<_> = removed.filter_map(|(_, i)| self.app_of(*i)).collect();
-        let result = match items {
-            0 if !self.apps_in(going).is_empty() => {
-                let apps = names(&self.apps_in(going), FEW, " and ");
-                vec![bold(format!("{apps} stayed."))]
-            }
-            _ if !removed.is_empty() => {
-                let apps: Vec<_> = removed.iter().map(|app| app.app.name.clone()).collect();
-                let text = format!("Removed {}, {}", names(&apps, FEW, " and "), size(bytes));
-                vec![green("✓  "), bold(text)]
-            }
-            0 => vec![bold("Nothing was moved.")],
-            _ => {
-                let text = format!(
-                    "Moved {}, {} to the Trash",
-                    size(bytes),
-                    count(items, "item")
-                );
-                vec![green("✓  "), bold(text)]
-            }
+        let mut gone = Gone {
+            going,
+            refused: self.left.iter().chain(&self.refused).cloned().collect(),
+            failed: failed.collect(),
+            results,
+            apps: Vec::new(),
+            bytes: 0,
         };
+        gone.bytes = self.bytes(going, |number| gone.is_done(number));
+        let done = going.nodes.iter().enumerate();
+        let done = done.filter(|(number, _)| gone.is_done(*number));
+        gone.apps = done.filter_map(|(_, i)| self.app_of(*i)).collect();
+        gone
+    }
+
+    fn gone_as_json(&self, gone: &Gone) -> serde_json::Value {
+        let stopped = || Reason::from(Failure::new("Stopped.", ""));
+        let not_tried = gone.not_tried().map(|item| (item.path.clone(), stopped()));
+        let left = gone.refused.iter().chain(&gone.failed).cloned();
+        let left: Vec<_> = left.chain(not_tried).collect();
+        let done = gone.results.iter();
+        let done = done.filter(|action| action.result == Status::Done);
+        let (removed, moved): (Vec<_>, Vec<_>) =
+            done.partition(|action| action.what == Kind::Remove);
+        let removed_bytes = removed.iter().map(|action| action.bytes).sum();
+        let mut all = as_json(gone.bytes.saturating_sub(removed_bytes), &moved, &left);
+        if !self.apps_in(gone.going).is_empty() {
+            all["removed_bytes"] = json!(removed_bytes);
+            all["removed"] = json!(removed);
+        }
+        all
+    }
+
+    /// "Moved 14.8 GB, 18 items to the Trash".
+    fn result(&self, gone: &Gone) -> Line {
+        let bytes = size(gone.bytes);
+        let items = gone.going.moves.moved(|number| gone.is_done(number));
+        let apps = self.apps_in(gone.going);
+        let text = match items {
+            0 if !apps.is_empty() => {
+                return vec![bold(format!("{} stayed.", names(&apps, FEW, " and ")))];
+            }
+            _ if !gone.apps.is_empty() => {
+                let apps: Vec<_> = gone.apps.iter().map(|app| app.app.name.clone()).collect();
+                format!("Removed {}, {bytes}", names(&apps, FEW, " and "))
+            }
+            0 => return vec![bold("Nothing was moved.")],
+            _ => format!("Moved {bytes}, {} to the Trash", count(items, "item")),
+        };
+        vec![green("✓  "), bold(text)]
+    }
+
+    /// What went, and why the rest didn't.
+    fn say_result(&self, gone: &Gone, has_list: bool, screen: &mut Screen) {
+        let result = self.result(gone);
+        let refused = gone.refused.iter().cloned();
         if has_list {
             let refused = refused.map(|(path, why)| (self.row_of_path(&path, screen), why));
-            let rows = moves.ended(refused.collect(), others(screen), screen);
-            let rows = if rows.is_empty() {
-                rows
-            } else {
-                [rows, gap()].concat()
-            };
-            screen.record(&[self.head[..2].to_vec(), gap(), rows, vec![result]].concat());
+            let around = self.around(gone.going, screen);
+            let mut rows = gone.going.moves.ended(refused.collect(), around, screen);
+            if !rows.is_empty() {
+                rows.push(Vec::new());
+            }
+            let head = [self.head[..2].to_vec(), vec![Vec::new()]].concat();
+            screen.record(&[head, rows, vec![result]].concat());
         } else {
             screen.print(result);
-            let failed = refused.chain(failed);
-            let failed = failed.map(|(path, why)| {
+            let stayed = refused.chain(gone.failed.iter().cloned());
+            let stayed = stayed.map(|(path, why)| {
                 let mut ticked = self.tree.ticked();
                 let app =
                     ticked.find(|i| self.tree.is_app(*i) && self.tree.finding(*i).path == path);
                 let name = app.map_or_else(|| screen.tidy(&path), |i| self.path_name(i, screen));
                 format!("{name} left as is. {why}")
             });
-            screen.few(&red("✕  "), failed.collect(), "left as is.");
+            screen.few(&red("✕  "), stayed.collect(), "left as is.");
         }
-        match not_tried.count() {
+        match gone.not_tried().count() {
             0 => {}
             1 => screen.warn("Stopped. 1 item stays where it was."),
             left => screen.warn(format!(
@@ -357,60 +428,55 @@ impl List<'_> {
                 count(left, "item")
             )),
         }
-        screen.warn_unlogged(&results);
-        if items > 0 && plan.may_free_more && !screen.options.quiet {
+        screen.warn_unlogged(&gone.results);
+    }
+
+    /// What is still there, and what the user can do about it.
+    fn say_what_is_left(&self, gone: &Gone, screen: &mut Screen) {
+        let is_quiet = screen.options.quiet;
+        let mut done = (0..gone.results.len()).filter(|number| gone.is_done(*number));
+        if done.clone().next().is_some() && gone.going.plan.may_free_more && !is_quiet {
             let text = "Some of the moved files share space with other files, so more than";
-            screen.print([dim(format!("{text} {} may be freed.", size(bytes)))]);
+            let bytes = size(gone.bytes);
+            screen.print([dim(format!("{text} {bytes} may be freed."))]);
         }
-        if !removed.is_empty() {
-            self.say_what_stayed(&removed, going, &is_done, screen);
-            let is_quiet = screen.options.quiet;
-            for action in results.iter().filter(|_| !is_quiet) {
-                if let (Some(copy), Some(app)) = (action.copy, &action.app) {
-                    let text = format!("   snap kept a copy of the data of {}. ", app.name);
-                    let command = format!("sudo snap restore {copy}");
-                    screen.print([plain(text + "To get it back: "), bold(command)]);
-                }
-            }
-            if results
-                .iter()
-                .any(|a| a.what == Kind::Clean && a.result == Status::Done)
-            {
-                let title = plain("Bring the files back with");
+        if gone.apps.is_empty() {
+            // They are often large, and the user moved them for the space.
+            if done.any(|number| self.tree.group(gone.going.nodes[number]) == Group::Unknown) {
+                let title = plain("To free the space, empty the Trash with");
                 screen.advise_with(next, &[title], "purgd trash");
             }
-            return Ok(is_whole);
+            return;
         }
-        let mut nodes = going.nodes.iter().enumerate();
-        // They are often large, and the user moved them for the space.
-        if nodes.any(|(number, i)| is_done(number) && self.tree.group(*i) == Group::Unknown) {
-            let title = plain("To free the space, empty the Trash with");
+        self.say_what_stayed(gone, screen);
+        for action in gone.results.iter().filter(|_| !is_quiet) {
+            if let (Some(copy), Some(app)) = (action.copy, &action.app) {
+                let text = format!("   snap kept a copy of the data of {}. ", app.name);
+                let command = format!("sudo snap restore {copy}");
+                screen.print([plain(text + "To get it back: "), bold(command)]);
+            }
+        }
+        if done.any(|number| gone.results[number].what == Kind::Clean) {
+            let title = plain("Bring the files back with");
             screen.advise_with(next, &[title], "purgd trash");
         }
-        Ok(is_whole)
     }
 
     /// Of the apps that are gone now, what is still in the home.
-    fn say_what_stayed(
-        &self,
-        removed: &[&Leaving],
-        going: &Going,
-        is_done: &dyn Fn(usize) -> bool,
-        screen: &mut Screen,
-    ) {
-        let gone = going.nodes.iter().enumerate();
-        let gone = gone.filter(|(number, _)| is_done(*number));
-        let gone: u64 = gone.map(|(_, i)| self.tree.finding(*i).freed).sum();
-        let is_removed = |app: &Leaving| removed.iter().any(|other| std::ptr::eq(*other, app));
+    fn say_what_stayed(&self, gone: &Gone, screen: &mut Screen) {
+        let nodes = gone.going.nodes.iter().enumerate();
+        let nodes = nodes.filter(|(number, _)| gone.is_done(*number));
+        let moved: u64 = nodes.map(|(_, i)| self.tree.finding(*i).freed).sum();
+        let is_removed = |app: &Leaving| gone.apps.iter().any(|other| std::ptr::eq(*other, app));
         let leavers = self.tree.found.apps.iter();
         let leavers = leavers.filter(|leaver| is_removed(&leaver.app));
         let items = leavers.flat_map(|leaver| &leaver.items);
         let all: u64 = items
             .map(|item| self.tree.report.items[*item].finding.freed)
             .sum();
-        let left = all.saturating_sub(gone);
+        let left = all.saturating_sub(moved);
         if left > 0 && !screen.options.quiet {
-            let whose = if removed.len() == 1 { "Its" } else { "Their" };
+            let whose = if gone.apps.len() == 1 { "Its" } else { "Their" };
             let text = format!("   {whose} other files stayed, {}.", size(left));
             screen.print([plain(text)]);
         }

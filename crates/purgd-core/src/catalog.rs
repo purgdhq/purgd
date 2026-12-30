@@ -128,6 +128,7 @@ pub(crate) struct BuiltIn {
 #[serde(deny_unknown_fields)]
 pub(crate) struct OfApps {
     pub itself: Entry,
+    pub gone: Entry,
     pub file: Entry,
     pub menu: Entry,
     pub data: Entry,

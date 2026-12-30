@@ -200,20 +200,22 @@ impl Found<'_> {
             ("<package>", package),
             ("<tool>", tool.name()),
         ];
-        let itself = match app.is_file() {
-            true => &BUILT_IN.app.file,
-            false => &BUILT_IN.app.itself,
+        let itself = match (app.is_gone, app.is_file()) {
+            (true, _) => &BUILT_IN.app.gone,
+            (false, true) => &BUILT_IN.app.file,
+            (false, false) => &BUILT_IN.app.itself,
         };
         let mut entry = filled(itself, &texts);
         if app.data.is_some() {
             entry.if_removed += ". Its data goes too and can't be restored";
         }
         let entry: Cow<Entry> = Cow::Owned(entry);
-        // One that is gone is where it left something.
-        let place = folders
-            .first()
-            .filter(|_| app.is_gone)
-            .map_or(&**place, |folder| folder);
+        // One that is gone is where it left something, if that is one place.
+        let place = match (app.is_gone, folders) {
+            (false, _) => place,
+            (true, [only]) => *only,
+            (true, _) => Path::new(""),
+        };
         let row = |bytes, newest| Finding {
             app: Some(app.clone()),
             in_use: app.in_use.clone(),

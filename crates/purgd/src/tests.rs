@@ -2082,6 +2082,15 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     demo.plain("history").has(&["Removed for good", "Slack"]);
     demo.plain("remove")
         .has(&["Found 1 app that is gone", "Slack settings and data"]);
+    // The card says what is true now. The path is only there if it is one.
+    demo.show("remove", Some(90), &[YES, LEAVE]).has(&[
+        "What Slack left. slack-desktop from apt was removed already.",
+        "It goes to the Trash, and you can restore it from there.",
+        "~/.config/Slack\n",
+    ]);
+    demo.add(".cache/slack/a", 3_000_000);
+    let shown = demo.show("remove", Some(90), &[YES, LEAVE]);
+    assert!(!shown.text.contains("Path "), "{}", shown.text);
 }
 
 /// Safety rule 3: what an app left is ticked at once, but not what has to stay.

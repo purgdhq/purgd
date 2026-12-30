@@ -1,5 +1,6 @@
 //! Thin on purpose: everything that matters happens in `purgd_core::engine`.
 
+mod card;
 mod clean;
 mod explain;
 mod hidden;

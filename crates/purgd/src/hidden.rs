@@ -3,7 +3,8 @@ use purgd_core::hidden::{Disk, Hidden};
 use serde_json::json;
 
 use crate::Outcome;
-use crate::explain::{fact, head, more, section, stays_row};
+use crate::card::{fact, head, more};
+use crate::explain::{section, stays_row};
 use crate::scan::{SMALL, last_scan};
 use crate::screen::{FEW, Line, Screen, dim, next, plain};
 use crate::text::{count, names, size};

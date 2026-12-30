@@ -2,7 +2,7 @@
 
 use super::tree::Tick;
 use super::{List, View};
-use crate::explain::card;
+use crate::card::card;
 use crate::scan::beside_scan;
 use crate::screen::{FEW, Line, Screen, Span, dim, label, plain, width_of_line, yellow};
 

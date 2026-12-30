@@ -250,10 +250,11 @@ fn links_programs_and_what_is_open_stay() {
     write(&fixture, "Documents/empty", b"");
     write(&fixture, "Downloads/six", &vec![6; SIZE]);
     write(&fixture, "Documents/six", &vec![6; SIZE + 1]);
-    // Can be the app itself, which its menu entry starts.
-    let app = write(&fixture, "Downloads/app", &text(b"app"));
-    write(&fixture, "Documents/app", &text(b"app"));
-    fs::set_permissions(app, Permissions::from_mode(0o755)).unwrap();
+    // A program and a script, also without the right to run.
+    for (name, start) in [("app", &b"\x7fELF"[..]), ("script", b"#!/bin/sh")] {
+        write(&fixture, &format!("Downloads/{name}"), &text(start));
+        write(&fixture, &format!("Documents/{name}"), &text(start));
+    }
     write(&fixture, "Downloads/menu", &text(b"menu"));
     write(&fixture, "Documents/menu", &text(b"menu"));
     let entry = ".local/share/applications/menu.desktop";
@@ -533,6 +534,18 @@ fn in_one_folder_a_number_and_then_the_age_decide() {
         expected.sort();
         assert_eq!(copies(&engine(&fixture)), expected);
     }
+}
+
+/// As from a USB stick, which knows no rights.
+#[test]
+fn a_photo_that_may_be_run_is_no_program() {
+    let fixture = Fixture::new();
+    for folder in ["Pictures", "Downloads"] {
+        let photo = write(&fixture, &format!("{folder}/a.jpg"), &text(b"\xff\xd8\xff"));
+        fs::set_permissions(photo, Permissions::from_mode(0o755)).unwrap();
+    }
+    let expected = [pair("Downloads/a.jpg", "Pictures/a.jpg")];
+    assert_eq!(copies(&engine(&fixture)), expected);
 }
 
 #[test]

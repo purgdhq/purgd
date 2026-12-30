@@ -566,9 +566,7 @@ impl Found {
             let mut programs = BUILT_IN.copies.programs.iter();
             self.has_program = programs.any(|program| is_like(&name, program));
         }
-        // One that can be started can be the app itself.
-        let is_program = meta.mode() & 0o111 != 0;
-        if meta.len() > 0 && meta.nlink() == 1 && !is_program && !is_hidden(name) {
+        if meta.len() > 0 && meta.nlink() == 1 && !is_hidden(name) {
             self.noted.push((meta.len(), name.to_owned()));
         }
     }

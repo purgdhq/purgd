@@ -27,6 +27,8 @@ use crate::walker::NotedFile;
 /// The largest are compared first, as those matter most. What is left then was not compared.
 pub(crate) const MOST_TIME: Duration = Duration::from_secs(3);
 const PART: u64 = 4096;
+/// How programs and scripts start. Every file from a USB stick may be run, so that says nothing.
+const PROGRAMS: [&[u8]; 2] = [b"\x7fELF", b"#!"];
 /// So many files in the same two folders are no accident, such as in a backup.
 const WHOLE_FOLDER: usize = 3;
 
@@ -224,9 +226,9 @@ impl<M: FnOnce() -> Option<String>, I: FnOnce() -> Vec<Image>> Finder<'_, M, I> 
             for file in files {
                 let parts = [(last / 2, PART), (last, PART)];
                 let is_late = self.is_late();
-                match read_parts(&file.path, &parts).ok().filter(|_| !is_late) {
-                    Some((text, _)) => same.entry(text).or_default().push(file),
-                    None => self.leave_out(file.folder),
+                match read_parts(&file.path, &parts) {
+                    Ok(Some((text, _))) if !is_late => same.entry(text).or_default().push(file),
+                    _ => self.leave_out(file.folder),
                 }
             }
             copies.extend(same.into_values().flat_map(|files| self.all_but_one(files)));
@@ -259,10 +261,11 @@ impl<M: FnOnce() -> Option<String>, I: FnOnce() -> Vec<Image>> Finder<'_, M, I> 
             }
         });
         let rank = rank.unwrap_or_else(|()| place(&path, catalog))?;
-        let Ok((text, meta)) = read_parts(&path, &[(0, length)]) else {
+        let Ok(read) = read_parts(&path, &[(0, length)]) else {
             self.leave_out(file.folder);
             return None;
         };
+        let (text, meta) = read?;
         let is_fine = meta.len() == file.length
             && (meta.dev(), meta.uid()) == (self.home.dev(), self.home.uid())
             && !open.in_use.contains_key(&id_of(&meta));
@@ -333,17 +336,21 @@ impl<M: FnOnce() -> Option<String>, I: FnOnce() -> Vec<Image>> Finder<'_, M, I> 
     }
 }
 
-/// A number for the text of these parts, each with where it starts and how long it is.
-fn read_parts(path: &Path, parts: &[(u64, u64)]) -> io::Result<(u64, Metadata)> {
+/// A number for the text of these parts, each with where it starts and how long it is. `None` for
+/// a program, as something can need it where it is.
+fn read_parts(path: &Path, parts: &[(u64, u64)]) -> io::Result<Option<(u64, Metadata)>> {
     let (file, meta) = open_in_place(path)?;
     let mut hasher = DefaultHasher::new();
     let mut text = [0; 3 * PART as usize];
     for (start, length) in parts {
         let text = &mut text[..*length as usize];
         file.read_exact_at(text, *start)?;
+        if *start == 0 && PROGRAMS.iter().any(|program| text.starts_with(program)) {
+            return Ok(None);
+        }
         text.hash(&mut hasher);
     }
-    Ok((hasher.finish(), meta))
+    Ok(Some((hasher.finish(), meta)))
 }
 
 /// Whoever has a whole folder twice probably wants that.

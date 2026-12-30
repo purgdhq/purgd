@@ -4,7 +4,7 @@ use purgd_core::engine::Trashed;
 
 use super::Next;
 use crate::keys::Key;
-use crate::screen::rows::{Columns, START};
+use crate::screen::rows::{Columns, Place, arrows};
 use crate::screen::{Line, Screen, Span, bold, dim, label, plain};
 use crate::text::{count, size, width_of};
 
@@ -47,10 +47,9 @@ impl List {
     pub(super) fn picture(&self, screen: &Screen) -> Vec<Line> {
         let columns = columns(&self.all, screen);
         let mut lines = head(all_bytes(&self.all), screen);
-        lines.extend([Vec::new(), columns.titles("Moved")]);
+        lines.extend([Vec::new(), columns.titles("Moved", None)]);
         let below = self.below(screen);
-        let has_count = self.all.len() > 1;
-        let room = screen.room(lines.len() + usize::from(has_count) + below.len());
+        let room = screen.room(lines.len() + 1 + below.len());
         let first = screen.first_row(self.at, self.all.len(), room);
         let rows = self.all.iter().zip(&self.is_on).enumerate();
         let rows = rows.skip(first).take(room).map(|(i, (item, is_on))| {
@@ -58,14 +57,7 @@ impl List {
             row(item, i == self.at, mark, &columns)
         });
         lines.extend(rows);
-        if has_count {
-            let all = self.all.len();
-            let how_many = match room < all {
-                true => format!("{room} of {all}"),
-                false => count(all, "item"),
-            };
-            lines.push(vec![dim(" ".repeat(START) + &how_many)]);
-        }
+        lines.push(arrows(first > 0, first + room < self.all.len()));
         lines.extend(below);
         lines
     }
@@ -79,9 +71,9 @@ impl List {
             true => Err("Tick it, then r restores it"),
             false => Ok(format!("r restores {}", sum(&ticked))),
         };
-        let keys = screen.about_keys("↑↓ move, Space ticks, d deletes for good, q leaves");
-        let about = vec![Vec::new(), about, Vec::new(), screen.first_step(step)];
-        [about, keys].concat()
+        let keys = "↑↓ move, Space ticks, d deletes for good, q leaves";
+        let about = vec![Vec::new(), about, Vec::new()];
+        [about, screen.below_list(keys, step)].concat()
     }
 }
 
@@ -127,7 +119,8 @@ fn columns(all: &[Trashed], screen: &Screen) -> Columns {
 }
 
 fn row(item: &Trashed, is_here: bool, mark: Span, columns: &Columns) -> Line {
-    columns.row(is_here, mark, item.bytes, &name(item), item.moved)
+    let place = Place::default();
+    columns.row(is_here, mark, item.bytes, place, &name(item), item.moved)
 }
 
 /// Without keys: each with where it was.
@@ -138,7 +131,7 @@ pub(super) fn table(all: &[Trashed], screen: &Screen) -> Vec<Line> {
         let by = if item.is_ours() { "" } else { NOT_OURS };
         screen.row_with_path(row, &(screen.tidy(&item.path) + by))
     });
-    let titles = [Vec::new(), columns.titles("Moved")];
+    let titles = [Vec::new(), columns.titles("Moved", None)];
     let head = head(all_bytes(all), screen);
     head.into_iter().chain(titles).chain(rows).collect()
 }

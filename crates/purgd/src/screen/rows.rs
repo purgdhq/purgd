@@ -1,20 +1,32 @@
 //! The rows of a list that the user moves in: a box, the size, the name and when.
 
+use purgd_core::engine::Order;
+
 use super::{Line, NAME, Screen, Span, bold, dim, plain};
 use crate::text::{ago, shorten, size, width_of};
 
 /// Where the names start.
-pub const START: usize = 16;
+pub const START: usize = 17;
+/// Between a size and a name. The sign of an open folder is in the middle of it.
+pub const GAP: &str = "   ";
 /// Room for names, so that short ones don't bring the last column close.
 const SHORTEST: usize = 28;
-/// "12 months ago".
-const AGE: usize = 13;
+/// "Last changed ↓", which is wider than "12 months ago".
+const AGE: usize = 14;
 
 /// How wide the names and the times are. The same for every state of a list, so that nothing moves
 /// to the side.
 pub struct Columns {
     name: usize,
     age: usize,
+}
+
+/// Where a row is in a list whose folders open.
+#[derive(Clone, Copy, Default)]
+pub struct Place {
+    /// How many folders of the list it is in.
+    pub depth: usize,
+    pub is_open: bool,
 }
 
 impl Columns {
@@ -37,10 +49,23 @@ impl Columns {
         }
     }
 
-    pub fn titles(&self, when: &str) -> Line {
-        let (size, item) = (dim("Size").right(8), dim("Item").left(self.name));
-        let when = if self.age > 0 { when } else { "" };
-        vec![plain(" ".repeat(6)), size, plain("  "), item, dim(when)]
+    /// Also says how the list is sorted, if that can change.
+    pub fn titles(&self, when: &str, order: Option<Order>) -> Line {
+        let sign = |is_it: bool| if is_it { " ↓" } else { "" };
+        let gap = format!("{:<3}", sign(order == Some(Order::Largest)));
+        let item = match order {
+            Some(Order::Safest) => "Item, safest first",
+            // Without a column for it.
+            Some(Order::Oldest) if self.age == 0 => "Item, oldest first",
+            _ => "Item",
+        };
+        let when = match self.age {
+            0 => String::new(),
+            _ => format!("{when}{}", sign(order == Some(Order::Oldest))),
+        };
+        let start = plain(" ".repeat(6));
+        let item = dim(item).left(self.name);
+        vec![start, dim("Size").right(8), dim(gap), item, dim(when)]
     }
 
     pub fn row(
@@ -48,21 +73,47 @@ impl Columns {
         is_here: bool,
         mark: Span,
         bytes: u64,
+        place: Place,
         name: &str,
         time: Option<i64>,
     ) -> Line {
-        let name = shorten(name, self.name.saturating_sub(2));
+        let room = self.name.saturating_sub(2);
+        // In a narrow window the deepest ones stand no further in, so that their names have room.
+        let depth = place.depth.min(room.saturating_sub(SHORTEST / 2) / 2);
+        let mut guides = GAP.to_owned() + &"│ ".repeat(depth);
+        if place.is_open {
+            // Right before the name, where the guide of the folder around it would be.
+            guides = guides.chars().take(GAP.len() + 2 * depth - 2).collect();
+            guides += "▼ ";
+        }
+        let name = shorten(name, room - 2 * depth);
+        let name = if place.is_open {
+            bold(name)
+        } else {
+            plain(name)
+        };
         let age = time.map_or("unknown".to_owned(), ago);
         let age = if self.age > 0 { age } else { String::new() };
         vec![
             bold(if is_here { " › " } else { "   " }),
             mark.left(3),
             plain(size(bytes)).right(8),
-            plain("  "),
-            plain(name).left(self.name),
+            dim(guides),
+            name.left(self.name - 2 * depth),
             dim(age).left(self.age),
         ]
     }
+}
+
+/// Below a list that has more than what is shown.
+pub fn arrows(is_more_above: bool, is_more_below: bool) -> Line {
+    let text = match (is_more_above, is_more_below) {
+        (true, true) => "↑ ↓",
+        (true, false) => "↑",
+        (false, true) => "↓",
+        (false, false) => return Vec::new(),
+    };
+    vec![plain(" ".repeat(START)), dim(text)]
 }
 
 impl Screen {
@@ -107,8 +158,18 @@ impl Screen {
         vec![plain("   "), dim(text)]
     }
 
-    /// The green line of a list: what the next key does. Dim if there is nothing to do yet.
-    pub fn first_step(&self, step: Result<String, &str>) -> Line {
+    /// Below a list: what the keys do, and last in green what the next one does.
+    pub fn below_list(&self, keys: &str, step: Result<String, &str>) -> Vec<Line> {
+        let mut lines = self.about_keys(keys);
+        if self.is_tall() {
+            lines.push(Vec::new());
+        }
+        lines.push(self.first_step(step));
+        lines
+    }
+
+    /// Dim if there is nothing to do yet.
+    fn first_step(&self, step: Result<String, &str>) -> Line {
         let bar = if self.is_fancy { "┃ " } else { "" };
         match step {
             Ok(text) => vec![super::next(format!("{bar}{text}"))],

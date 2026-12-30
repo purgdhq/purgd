@@ -15,24 +15,26 @@ use rusqlite::{Connection, ErrorCode, Row, params};
 use serde::{Serialize, Serializer};
 
 use crate::assess::Finding;
+use crate::engine::Order;
 use crate::failure::Failure;
 use crate::hidden::Hidden;
 use crate::walker::{DAY, now};
 
 /// Add new steps at the end and never change one that was released.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("store/1.sql"),
     include_str!("store/2.sql"),
     include_str!("store/3.sql"),
     include_str!("store/4.sql"),
     include_str!("store/5.sql"),
     include_str!("store/6.sql"),
+    include_str!("store/7.sql"),
 ];
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
 
-/// The database: the log of what was done, what the user looked at, the totals of scans, and where
-/// the items of the newest scans are.
+/// The database: the log of what was done, what the user looked at, how they sort, the totals of
+/// scans, and where the items of the newest scans are.
 pub struct Store {
     db: Connection,
     path: PathBuf,
@@ -368,6 +370,23 @@ impl Store {
         let path = path.as_os_str().as_bytes();
         self.db
             .execute("DELETE FROM reviewed WHERE path = ?", [path])?;
+        Ok(())
+    }
+
+    /// How the list was sorted last. `None` if the user never chose.
+    pub(crate) fn order(&self) -> Result<Option<Order>> {
+        let query = "SELECT sorted_by FROM list_order";
+        let mut query = self.db.prepare(query)?;
+        let mut rows = query.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows
+            .next()
+            .transpose()?
+            .and_then(|text| Order::from_store(&text)))
+    }
+
+    pub(crate) fn save_order(&self, order: Order) -> Result<()> {
+        let query = "INSERT OR REPLACE INTO list_order (id, sorted_by) VALUES (1, ?)";
+        self.db.execute(query, [order.as_str()])?;
         Ok(())
     }
 

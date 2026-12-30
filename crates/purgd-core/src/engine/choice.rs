@@ -23,6 +23,22 @@ pub enum Order {
     Oldest,
 }
 
+impl Order {
+    /// In the database.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Largest => "largest",
+            Self::Safest => "safest",
+            Self::Oldest => "oldest",
+        }
+    }
+
+    pub(crate) fn from_store(text: &str) -> Option<Self> {
+        let all = [Self::Largest, Self::Safest, Self::Oldest];
+        all.into_iter().find(|order| order.as_str() == text)
+    }
+}
+
 impl Report<'_> {
     /// What a list shows: all that can go, and what takes much space, whether it can go or not.
     pub fn rows(&self, order: Order) -> Vec<usize> {

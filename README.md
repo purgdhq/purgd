@@ -107,7 +107,7 @@ Every item gets one verdict.
 
 | Verdict | Meaning | Cleaned by `-y`? |
 |---|---|---|
-| **Safe** | Recreated automatically, such as package caches. Any condition, like "only when the app isn't running", is one purgd checks itself. | Yes |
+| **Safe** | Recreated automatically, such as package caches. If an app has something open in it, it stays. | Yes |
 | **Needs a look** | Only you can judge, such as build output or old downloads. It is never ticked for you, and most items have to be opened first. | Never |
 | **Unknown** | What purgd doesn't know, such as your own folders. It can go to the Trash only after you opened its card and ticked it yourself. Main folders such as Documents never go whole. | Never |
 | **Keep** | What has to stay, such as installed apps and their settings. | Never |

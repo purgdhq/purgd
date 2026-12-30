@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::assess::About;
 use crate::catalog::{Catalog, Entry};
-use crate::clean::NEVER_WHOLE;
+use crate::clean::{NEVER_WHOLE, OUTSIDE};
 use crate::walker::Scan;
 
 /// Why something can't go, whatever the user does.
@@ -54,8 +54,7 @@ impl Lock {
 /// What the path alone says. A clean asks this too, right before it moves something.
 pub(crate) fn lock(path: &Path, catalog: &Catalog) -> Option<Lock> {
     let Ok(inside) = path.strip_prefix(&catalog.home) else {
-        let why = "It's outside your home folder, and purgd can't clean there yet.";
-        return Some(Lock::for_all("it is outside your home folder", why));
+        return Some(Lock::for_all("it is outside your home folder", OUTSIDE));
     };
     let is_hidden = |name: &OsStr| name.as_encoded_bytes().starts_with(b".");
     let mut places = catalog.app_places.iter();

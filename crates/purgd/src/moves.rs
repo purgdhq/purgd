@@ -2,13 +2,14 @@
 //! the question stay in their places while it happens.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use purgd_core::engine::Reason;
 use purgd_core::store::Status;
 
-use crate::screen::rows::START;
+use crate::screen::rows::{GAP, START, arrows};
 use crate::screen::{FEW, Line, Screen, Span, bar, bold, dim, green, plain, red};
 use crate::text::{count, size, split, width_of, wrap};
 
@@ -94,7 +95,7 @@ impl Moves {
             .iter()
             .map(|row| lines(row, plain(""), screen))
             .collect();
-        let more = |shown| format!("{shown} of {}, ↑↓ for more", rows.len());
+        let more = |shown: Range<usize>| arrows(shown.start > 0, shown.end < rows.len());
         let (start, lines) = fit(
             &rows,
             self.first.load(Ordering::Relaxed),
@@ -119,7 +120,7 @@ impl Moves {
             });
         let rows: Vec<_> = rows.collect();
         fit(&rows, 0, screen.room(others), &|shown| {
-            smaller(rows.len() - shown)
+            smaller(rows.len() - shown.len())
         })
         .1
     }
@@ -149,7 +150,7 @@ impl Moves {
             true => Vec::new(),
             false => {
                 fit(&done, 0, screen.room(others), &|shown| {
-                    smaller(done.len() - shown)
+                    smaller(done.len() - shown.len())
                 })
                 .1
             }
@@ -177,8 +178,8 @@ fn below_names(text: String) -> Line {
     vec![plain(" ".repeat(START)), dim(text)]
 }
 
-fn smaller(hidden: usize) -> String {
-    format!("and {}", count(hidden, "smaller one"))
+fn smaller(hidden: usize) -> Line {
+    below_names(format!("and {}", count(hidden, "smaller one")))
 }
 
 /// A name is never shortened here, since people have to see all that goes.
@@ -192,7 +193,7 @@ fn lines(row: &Row, sign: Span, screen: &Screen) -> Vec<Line> {
         plain("   "),
         sign.left(3),
         plain(size(row.bytes)).right(8),
-        plain("  "),
+        plain(GAP),
         plain(names.next().unwrap_or_default()),
     ];
     let more = names.map(|name| vec![plain(" ".repeat(START)), plain(name)]);
@@ -214,12 +215,12 @@ fn failure(row: &Row, why: &Reason, screen: &Screen) -> Vec<Line> {
 }
 
 /// The rows that fit, from the one `first` on or an earlier one, so that no room stays empty. If
-/// some don't, what to say below about how many are `shown`.
+/// some don't, `say` is the line below about which ones are shown.
 fn fit(
     rows: &[Vec<Line>],
     first: usize,
     room: usize,
-    say: &dyn Fn(usize) -> String,
+    say: &dyn Fn(Range<usize>) -> Line,
 ) -> (usize, Vec<Line>) {
     if rows.iter().map(Vec::len).sum::<usize>() <= room {
         return (0, rows.concat());
@@ -237,7 +238,7 @@ fn fit(
     let first = first.min(last);
     let shown = fitting(&mut rows[first..].iter());
     let mut lines = rows[first..first + shown].concat();
-    lines.push(below_names(say(shown)));
+    lines.push(say(first..first + shown));
     (first, lines)
 }
 
@@ -277,10 +278,10 @@ mod tests {
         moves.set(2, &Status::Done);
         assert_eq!(moves.finished(), 2);
         let rows = texts(moves.moving(0, &screen(60)));
-        assert_eq!(rows, ["    ✓     2 MB  one", "    ✕     2 MB  two"]);
+        assert_eq!(rows, ["    ✓     2 MB   one", "    ✕     2 MB   two"]);
         // What failed comes first, and says why.
         let rows = texts(moves.ended(Vec::new(), 0, &screen(60)));
-        assert_eq!(rows, ["    ✕     2 MB  two  No.", "    ✓     2 MB  one"]);
+        assert_eq!(rows, ["    ✕     2 MB   two  No.", "    ✓     2 MB   one"]);
     }
 
     #[test]
@@ -292,7 +293,11 @@ mod tests {
         let mut seen = String::new();
         for _ in 0..9 {
             let rows = texts(moves.asked(18, &screen));
-            assert!(rows.len() <= 5 && rows.last().unwrap().ends_with("of 5, ↑↓ for more"));
+            let arrows = rows.last().unwrap().trim_start();
+            assert!(
+                rows.len() <= 5 && ["↓", "↑ ↓", "↑"].contains(&arrows),
+                "{rows:?}"
+            );
             seen += &rows.iter().map(|row| row.trim_start()).collect::<String>();
             moves.scroll(true);
         }

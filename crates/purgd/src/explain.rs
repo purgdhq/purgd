@@ -285,7 +285,17 @@ fn about(group: Group, finding: &Finding, details: &Details, screen: &Screen) ->
         ]);
     } else if let (Group::Safe, Some(condition)) = (group, &entry.condition) {
         let condition = condition.strip_prefix("Only when ").unwrap_or(condition);
-        about.push(fact("Only when", sentence(condition)));
+        // Names such as uv keep their spelling.
+        let condition = match condition.split_once(' ') {
+            Some(("no", rest)) => format!("No {rest}"),
+            Some(("the", rest)) => format!("The {rest}"),
+            _ => condition.to_owned(),
+        };
+        let check = "purgd checks that nothing in it is open.";
+        about.push(fact(
+            "Safe when",
+            format!("{} {check}", sentence(&condition)),
+        ));
     }
     about
 }

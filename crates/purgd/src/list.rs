@@ -29,6 +29,8 @@ pub struct List<'v> {
     tree: Tree<'v>,
     /// Above the list. Only the first two lines stay when the list goes.
     head: Vec<Line>,
+    /// How much is in the Trash, if this comes from a scan.
+    trash: Option<Line>,
     /// Above the question.
     note: Option<Line>,
     /// The names are paths in a folder, so what they are is in the line below the list.
@@ -64,6 +66,7 @@ pub enum End {
 enum Press {
     Leave,
     ScanAgain,
+    Sort,
     /// These can take a while.
     Explain,
     Open,
@@ -83,6 +86,7 @@ impl<'v> List<'v> {
         let mut list = Self {
             tree: Tree::new(found, report, items, ticked),
             head: Vec::new(),
+            trash: None,
             note: None,
             is_folder,
             rest: None,
@@ -99,6 +103,15 @@ impl<'v> List<'v> {
 
     pub fn below(self, head: Vec<Line>) -> Self {
         Self { head, ..self }
+    }
+
+    pub fn with_trash(self, trash: Option<Line>) -> Self {
+        Self { trash, ..self }
+    }
+
+    pub fn sorted(mut self, order: Order) -> Self {
+        self.sort(order);
+        self
     }
 
     /// Says how much has no row.
@@ -118,6 +131,23 @@ impl<'v> List<'v> {
 
     fn here(&self) -> usize {
         self.tree.rows()[self.at]
+    }
+
+    fn sort(&mut self, order: Order) {
+        self.order = order;
+        self.tree.sort(order);
+        self.at = 0;
+        self.look_here();
+    }
+
+    /// Opens or closes `i`, which is then the row that the user is on.
+    fn turn_open(&mut self, i: usize, is_open: bool) {
+        match is_open {
+            true => self.tree.open(i),
+            false => self.tree.close(i),
+        }
+        let mut rows = self.tree.rows().iter();
+        self.at = rows.position(|row| *row == i).unwrap_or(0);
     }
 
     /// For the line below the list.
@@ -150,6 +180,15 @@ impl<'v> List<'v> {
             match press.take() {
                 None | Some(Press::Leave) => return Ok(End::Left),
                 Some(Press::ScanAgain) => return Ok(End::ScanAgain),
+                Some(Press::Sort) => {
+                    self.sort(match self.order {
+                        Order::Largest => Order::Safest,
+                        Order::Safest => Order::Oldest,
+                        Order::Oldest => Order::Largest,
+                    });
+                    // Only for the next time. Without it they sort once more.
+                    let _ = engine.save_order(self.order);
+                }
                 Some(Press::Explain) => self.explain(engine, screen),
                 Some(Press::Open) => self.open_row(engine, screen),
                 Some(Press::Check) => self.check(true, engine, screen)?,
@@ -208,8 +247,7 @@ impl<'v> List<'v> {
                     self.tree.outer(i)
                 };
                 let open = open?;
-                self.tree.open(open, false);
-                self.at = self.tree.rows().iter().position(|row| *row == open)?;
+                self.turn_open(open, false);
             }
             Key::Enter => return Some(Press::Explain),
             Key::Char(' ') if self.tree.goes_with(i).is_some() || self.tree.may_tick(i) => {
@@ -220,15 +258,7 @@ impl<'v> List<'v> {
                 return self.open_or_wait(i);
             }
             Key::Char(' ') => return Some(Press::Explain),
-            Key::Char('s') => {
-                self.order = match self.order {
-                    Order::Largest => Order::Safest,
-                    Order::Safest => Order::Oldest,
-                    Order::Oldest => Order::Largest,
-                };
-                self.tree.sort(self.order);
-                self.at = 0;
-            }
+            Key::Char('s') => return Some(Press::Sort),
             _ => {}
         }
         self.look_here();
@@ -239,7 +269,9 @@ impl<'v> List<'v> {
         if self.tree.needs_parts(i) {
             return Some(Press::Open);
         }
-        self.tree.open(i, self.tree.node(i).opens);
+        if self.tree.node(i).opens {
+            self.turn_open(i, true);
+        }
         None
     }
 
@@ -256,7 +288,7 @@ impl<'v> List<'v> {
         match parts {
             Ok(parts) => {
                 self.tree.add_parts(i, parts);
-                self.tree.open(i, true);
+                self.turn_open(i, true);
             }
             Err(why) => self.view = View::Card(Err(why)),
         }
@@ -311,15 +343,13 @@ impl<'v> List<'v> {
             let files = dim(count(files.load(Ordering::Relaxed), "file"));
             let progress = in_progress(sign, "Checking what can go", &[vec![files]], screen);
             match has_list {
-                // Without its empty lines, as many as the keys had.
-                true => list.page(
-                    None,
-                    progress
-                        .into_iter()
-                        .filter(|line| !line.is_empty())
-                        .collect(),
-                    screen,
-                ),
+                true => {
+                    // As many lines as the keys had, so that the rows stay where they are.
+                    let progress = progress.into_iter().filter(|line| !line.is_empty());
+                    let mut below: Vec<_> = progress.collect();
+                    below.resize(list.keys(screen).len(), Vec::new());
+                    list.page(None, below, screen)
+                }
                 false if screen.has_room_for_more() => [list.head(screen), progress].concat(),
                 false => progress,
             }

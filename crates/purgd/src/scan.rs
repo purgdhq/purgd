@@ -211,7 +211,9 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
             return Ok(true);
         }
         if screen.options.quiet {
-            screen.print_all(sums(&report, screen));
+            let trash = in_trash(&report);
+            let trash = trash.map(|text| [vec![plain(BESIDE)], text].concat());
+            screen.print_all(sums(&report).into_iter().chain(trash).collect());
             return Ok(true);
         }
         let bytes = size(report.scanned_bytes);
@@ -220,14 +222,19 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
             None => bytes,
         };
         let mut head = vec![Vec::new(), took(&what, report.seconds)];
-        let sums = sums(&report, screen);
+        let sums = sums(&report);
         if !sums.is_empty() {
             head.extend([vec![Vec::new()], sums].concat());
         }
         let choice = report.choose(&[], true);
         let (items, ticked) = (&choice.items, &choice.ticked);
         let mut list = List::new(&found, &report, items, ticked, folder.is_some());
-        list = list.below(head.clone()).with_rest();
+        let trash = in_trash(&report);
+        list = list.below(head.clone()).with_trash(trash.clone());
+        list = list.with_rest().sorted(engine.order());
+        if let Some(trash) = trash {
+            head.splice(1..2, beside_scan(head[1].clone(), &trash, screen));
+        }
         let can_pick = screen.can_ask && engine.rules_error().is_none() && !items.is_empty();
         if !can_pick {
             screen.print_all(head);
@@ -343,7 +350,7 @@ pub fn all_tidy(found: &Found, report: &Report) -> Line {
 }
 
 /// Only the groups with something in them.
-fn sums(report: &Report, screen: &Screen) -> Vec<Line> {
+fn sums(report: &Report) -> Vec<Line> {
     let groups = [
         (green("Safe to clean"), report.safe),
         (yellow("Needs a look"), report.review),
@@ -356,19 +363,33 @@ fn sums(report: &Report, screen: &Screen) -> Vec<Line> {
     let mut lines: Vec<_> = lines.collect();
     if report.unknown.items > 0 {
         let bytes = bold(size(report.unknown.bytes)).right(8);
-        let mut line = vec![plain("   "), plain("Unknown").left(16), bytes];
-        let used = line.iter().map(Span::width).sum();
-        let decide =
-            ["   purgd can't tell, you decide", "   you decide"].map(|text| vec![dim(text)]);
-        line.extend(screen.first_that_fits(&decide, used));
-        lines.push(line);
-    }
-    if report.trash_bytes >= SMALL {
-        let trash = size(report.trash_bytes);
-        let text = format!("   {trash} is in the Trash. To free it: purgd trash");
-        lines.push(vec![dim(text)]);
+        let decide = dim("   you decide");
+        lines.push(vec![plain("   "), plain("Unknown").left(16), bytes, decide]);
     }
     lines
+}
+
+fn in_trash(report: &Report) -> Option<Line> {
+    let trash = size(report.trash_bytes);
+    let text = format!("{trash} is in the Trash: purgd trash");
+    (report.trash_bytes >= SMALL).then(|| vec![dim(text)])
+}
+
+/// Between the line of a scan and what is beside it. As wide as what is below it is in.
+const BESIDE: &str = "   ";
+
+/// The line of a scan with the Trash, or both below each other if there is no room.
+pub fn beside_scan(scan: Line, trash: &Line, screen: &Screen) -> Vec<Line> {
+    let used = scan.iter().map(Span::width).sum();
+    let beside = [vec![plain(BESIDE)], trash.clone()].concat();
+    let fits = screen.is_piped()
+        || !screen
+            .first_that_fits(std::slice::from_ref(&beside), used)
+            .is_empty();
+    match fits {
+        true => vec![[scan, beside].concat()],
+        false => vec![scan, beside],
+    }
 }
 
 #[cfg(test)]

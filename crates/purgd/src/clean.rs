@@ -59,7 +59,8 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         let left = left.map(|(item, why)| (report.items[item].finding.path.clone(), why));
         let mut list = List::new(found, &report, items, ticked, subject.is_folder)
             .below(head(engine, &subject))
-            .with(note.clone(), left.collect());
+            .with(note.clone(), left.collect())
+            .sorted(engine.order());
         if !is_asked {
             return list.clean_now(engine, screen);
         }

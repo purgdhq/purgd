@@ -821,6 +821,43 @@ fn a_list_stays_where_it_is_while_its_keys_change() {
     });
 }
 
+/// The arrows say where there is more, and take one line from the first row to the last.
+#[test]
+fn a_list_that_scrolls_ends_with_its_hint_in_every_window() {
+    for (columns, rows) in [(80, 24), (45, 16)] {
+        let demo = long_demo();
+        let mut session = Session::purgd(&demo, "scan", columns, rows);
+        session.wait_for("c cleans");
+        let arrow = |session: &Session| {
+            let lines = shown(&session.terminal);
+            let last = lines.iter().rfind(|line| !line.trim().is_empty());
+            let text = lines.join("\n");
+            assert!(last.unwrap().starts_with("┃ c cleans "), "{text}");
+            assert!(lines.len() <= rows.into(), "{text}");
+            let is_arrow = |line: &&str| ["↑", "↓", "↑ ↓"].contains(line);
+            let mut places = lines.iter().map(|line| line.trim()).enumerate();
+            places
+                .find(|(_, line)| is_arrow(line))
+                .map(|(i, line)| (i, line.to_owned()))
+        };
+        let (place, first) = arrow(&session).unwrap();
+        assert_eq!(first, "↓");
+        let mut seen = vec![first];
+        while seen.last().unwrap() != "↑" {
+            assert!(seen.len() < 60, "{seen:?}");
+            session.press("\x1b[B");
+            session.wait_for_pictures(1);
+            let (now, arrows) = arrow(&session).unwrap();
+            assert_eq!(now, place, "{}", session.terminal.text());
+            seen.push(arrows);
+        }
+        seen.dedup();
+        assert_eq!(seen, ["↓", "↑ ↓", "↑"]);
+        session.press("q");
+        session.end();
+    }
+}
+
 #[test]
 fn a_copy_is_compared_when_it_is_opened() {
     let demo = copy_demo();
@@ -1401,13 +1438,9 @@ fn a_long_delete_list_shows_all_before_the_yes() {
         session.press("\x1b[B");
         session.wait_for_pictures(1);
         let text = session.terminal.text();
-        let has_all = [
-            "24 items",
-            "This can't be undone.",
-            "[ Keep them ]",
-            " of 24, ↑↓",
-        ];
+        let has_all = ["24 items", "This can't be undone.", "[ Keep them ]"];
         assert!(has_all.iter().all(|part| text.contains(part)), "{text}");
+        assert!(text.contains("↑\n") || text.contains("↓\n"), "{text}");
         seen += &text;
     }
     session.press("\x1b[D\r");

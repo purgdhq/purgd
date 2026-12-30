@@ -219,6 +219,7 @@ fn plan_item(finding: &Finding, step: Step) -> PlanItem {
 
 pub(crate) const NEVER_WHOLE: &str =
     "purgd never cleans all of it, as only you know what you need in there.";
+pub(crate) const OUTSIDE: &str = "It's outside your home folder, and purgd can't clean there yet.";
 pub(crate) const CANNOT_READ: &str =
     "purgd can't read all of it, so it can't tell whether it is in use.";
 
@@ -240,7 +241,7 @@ fn next_step(finding: &Finding, checks: Checks, is_confirmed: bool) -> Step {
         let next = "Remove what you don't need yourself.";
         return Step::Refused(Failure::new(NEVER_WHOLE, next).into());
     } else if !finding.path.starts_with(&catalog.home) {
-        "It's outside your home folder, and purgd can't clean there yet."
+        OUTSIDE
     } else if finding.size_incomplete {
         CANNOT_READ
     } else if let Err(reason) = check_unused(&finding.path, open, watch) {

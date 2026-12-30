@@ -12,7 +12,7 @@ use serde::Serialize;
 use super::{Found, Group, Item, Part, Reason, Result};
 use crate::assess::{Finding, Source};
 use crate::catalog::Clean;
-use crate::clean::{CANNOT_READ, NEVER_WHOLE, Watch, check_unused};
+use crate::clean::{CANNOT_READ, NEVER_WHOLE, OUTSIDE, Watch, check_unused};
 use crate::platform::on_disk;
 
 /// What takes a look at the disk to know.
@@ -113,8 +113,21 @@ impl Found<'_> {
     }
 
     fn why_not(&self, item: &Item) -> Option<String> {
-        item.cannot_move?;
         let finding = item.finding;
+        match (item.group, &finding.entry.tool_command) {
+            (Group::Kept, _) if finding.source == Source::UserRule => {
+                return Some("Your own rule says that it has to stay.".to_owned());
+            }
+            (Group::Kept, _) => {
+                return Some("It has to stay, so purgd never cleans it.".to_owned());
+            }
+            (Group::System, Some(command)) => {
+                let why = "purgd can't clean this itself, but";
+                return Some(format!("{why} \"{command}\" can."));
+            }
+            (Group::System, None) => return Some(OUTSIDE.to_owned()),
+            _ => item.cannot_move?,
+        };
         if item.group == Group::Unknown {
             return self.lock(finding).map(|lock| lock.why);
         }

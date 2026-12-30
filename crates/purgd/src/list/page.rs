@@ -1,13 +1,11 @@
 //! What is on the screen: the list with its keys, one item, or the question.
 
-use purgd_core::engine::Order;
-
 use super::tree::Tick;
 use super::{List, View};
 use crate::explain::card;
-use crate::screen::rows::START;
+use crate::scan::beside_scan;
+use crate::screen::rows::arrows;
 use crate::screen::{FEW, Line, Screen, Span, dim, label, plain, yellow};
-use crate::text::count;
 
 impl List<'_> {
     pub(super) fn picture(&self, screen: &Screen) -> Vec<Line> {
@@ -55,16 +53,29 @@ impl List<'_> {
         head
     }
 
+    /// The first lines, with the Trash beside the scan or below it.
+    fn head_with_trash(&self, screen: &Screen) -> Vec<Line> {
+        let mut head = self.head(screen);
+        if let Some(trash) = &self.trash
+            && let Some(scan) = head.pop()
+        {
+            head.extend(beside_scan(scan, trash, screen));
+        }
+        head
+    }
+
     /// The list, with what is `below` it. A `sign` shows that something happens to the row that the
     /// user is on.
     pub(super) fn page(&self, sign: Option<Span>, below: Vec<Line>, screen: &Screen) -> Vec<Line> {
         let (rows, columns) = (self.tree.rows(), self.columns(screen));
         let going = self.tree.going_inside();
-        let mut lines = self.head(screen);
-        if screen.is_tall() {
-            lines.extend(self.head.iter().skip(2).cloned());
+        let mut lines = self.head_with_trash(screen);
+        match screen.is_tall() {
+            true => lines.extend(self.head.iter().skip(2).cloned()),
+            false => lines.truncate(2),
         }
-        lines.extend([Vec::new(), columns.titles("Last changed")]);
+        let titles = columns.titles("Last changed", Some(self.order));
+        lines.extend([Vec::new(), titles]);
         let mut about = self.about(self.here(), &going, screen);
         if let Some(sign) = sign {
             about.splice(..1, [sign, plain("  ")]);
@@ -75,10 +86,9 @@ impl List<'_> {
             below,
         ]
         .concat();
-        let has_count = rows.len() > 1;
         let rest = self.rest(screen);
         let all = rows.len() + usize::from(rest.is_some());
-        let room = screen.room(lines.len() + end.len() + usize::from(has_count));
+        let room = screen.room(lines.len() + end.len() + 1);
         // The last line belongs to the last row.
         let at = if self.at + 1 == rows.len() {
             all - 1
@@ -92,19 +102,7 @@ impl List<'_> {
             lines.push(self.row(*i, place == self.at, &going, &columns));
         }
         lines.extend(rest.filter(|_| is_end));
-        if has_count {
-            let how_many = match shown.len() < rows.len() {
-                true => format!("{} of {}", shown.len(), rows.len()),
-                false => count(rows.len(), "item"),
-            };
-            let order = match self.order {
-                Order::Largest => "largest first",
-                Order::Safest => "safest first",
-                Order::Oldest => "oldest first",
-            };
-            let text = format!("{}{how_many}, {order}", " ".repeat(START));
-            lines.push(vec![dim(text)]);
-        }
+        lines.push(arrows(first > 0, !is_end));
         [lines, end].concat()
     }
 
@@ -125,7 +123,7 @@ impl List<'_> {
             ""
         };
         let keys = format!("↑↓ move,{opens} Space ticks, Enter explains,{sorts} q leaves");
-        [vec![screen.first_step(step)], screen.about_keys(&keys)].concat()
+        screen.below_list(&keys, step)
     }
 
     /// What stays although it was ticked, or can't be opened, with an empty line after it.

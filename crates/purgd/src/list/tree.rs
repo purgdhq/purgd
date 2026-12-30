@@ -166,8 +166,19 @@ impl<'v> Tree<'v> {
         self.nodes[i].parts = Some((first..self.nodes.len()).collect());
     }
 
-    pub(super) fn open(&mut self, i: usize, is_open: bool) {
-        self.nodes[i].is_open = is_open;
+    /// Closes every other, except those that it is in.
+    pub(super) fn open(&mut self, i: usize) {
+        self.nodes.iter_mut().for_each(|node| node.is_open = false);
+        let mut next = Some(i);
+        while let Some(i) = next {
+            self.nodes[i].is_open = true;
+            next = self.nodes[i].outer;
+        }
+        self.lay_out();
+    }
+
+    pub(super) fn close(&mut self, i: usize) {
+        self.nodes[i].is_open = false;
         self.lay_out();
     }
 

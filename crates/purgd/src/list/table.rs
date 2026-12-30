@@ -7,8 +7,8 @@ use purgd_core::engine::Group;
 use super::List;
 use super::tree::{Tick, What};
 use crate::scan::SMALL;
-use crate::screen::rows::Columns;
-use crate::screen::{Line, Screen, Span, bold, dim, green, plain, yellow};
+use crate::screen::rows::{Columns, GAP, Place};
+use crate::screen::{Line, Screen, Span, bold, dim, green, plain, red, yellow};
 use crate::text::{count, size, width_of};
 
 impl List<'_> {
@@ -47,13 +47,18 @@ impl List<'_> {
         going: &HashMap<usize, u64>,
         columns: &Columns,
     ) -> Line {
-        let finding = self.tree.finding(i);
-        let name = "  ".repeat(self.tree.node(i).depth) + &self.name(i);
+        let (finding, node) = (self.tree.finding(i), self.tree.node(i));
         let mark = self.mark(i, is_here, self.tree.tick(i, going));
-        columns.row(is_here, mark, finding.freed, &name, Some(finding.newest))
+        let place = Place {
+            depth: node.depth,
+            is_open: node.is_open,
+        };
+        let (bytes, time) = (finding.freed, Some(finding.newest));
+        columns.row(is_here, mark, bytes, place, &self.name(i), time)
     }
 
-    /// Green only ever means safe. What purgd doesn't offer has no box until the user is there.
+    /// Green only ever means safe, and red that it can't be ticked. What purgd doesn't know has no
+    /// box until the user is there.
     fn mark(&self, i: usize, is_here: bool, tick: Tick) -> Span {
         let group = self.tree.item(i).group;
         let on = match group {
@@ -64,10 +69,9 @@ impl List<'_> {
         match tick {
             Tick::All => on("[✓]"),
             Tick::Some => on("[-]"),
+            Tick::None if !self.tree.can_tick(i) => red(" ● "),
             Tick::None if group == Group::Review => yellow("[!]"),
-            Tick::None if self.tree.can_tick(i) && (is_here || self.tree.is_offered(i)) => {
-                dim("[ ]")
-            }
+            Tick::None if is_here || self.tree.is_offered(i) => dim("[ ]"),
             Tick::None => plain(""),
         }
     }
@@ -83,7 +87,7 @@ impl List<'_> {
         Some(vec![
             plain(" ".repeat(6)),
             bytes.right(8),
-            plain("  "),
+            plain(GAP),
             dim(format!("{} smaller", rest.items)),
         ])
     }
@@ -124,7 +128,7 @@ impl List<'_> {
             let row = self.row(*i, false, &none, &columns);
             screen.row_with_path(row, &screen.tidy(&self.tree.finding(*i).path))
         });
-        let titles = columns.titles("Last changed");
+        let titles = columns.titles("Last changed", Some(self.order));
         [titles]
             .into_iter()
             .chain(rows)

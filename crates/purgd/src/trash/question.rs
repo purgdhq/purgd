@@ -31,15 +31,13 @@ impl Question {
 
     pub(super) fn press(&mut self, key: Key) -> Option<Answer> {
         match key {
-            Key::Escape | Key::Char('n') => return Some(Answer::No),
-            Key::Char('q') => return Some(Answer::Leave),
-            _ if turn(&mut self.button, 2, key) => {
-                let is_yes = self.button == 0;
-                return Some(if is_yes { Answer::Yes } else { Answer::No });
+            Key::Escape | Key::Char('n') => Some(Answer::No),
+            Key::Char('q') => Some(Answer::Leave),
+            _ => {
+                let is_yes = turn(&mut self.button, key)?;
+                Some(if is_yes { Answer::Yes } else { Answer::No })
             }
-            _ => {}
         }
-        None
     }
 
     /// Below the rows.

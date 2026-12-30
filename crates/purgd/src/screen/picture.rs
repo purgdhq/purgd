@@ -228,15 +228,15 @@ impl Screen {
     }
 }
 
-/// Returns whether one was pressed.
-pub fn turn(at: &mut usize, buttons: usize, key: Key) -> bool {
+/// Of two buttons. Once one was pressed, returns whether it was the first.
+pub fn turn(at: &mut usize, key: Key) -> Option<bool> {
     match key {
-        Key::Left => *at = at.saturating_sub(1),
-        Key::Right => *at = (*at + 1).min(buttons - 1),
-        Key::Char('\t') => *at = (*at + 1) % buttons,
+        Key::Left => *at = 0,
+        Key::Right => *at = 1,
+        Key::Char('\t') => *at = 1 - *at,
         _ => {}
     }
-    key == Key::Enter
+    (key == Key::Enter).then_some(*at == 0)
 }
 
 fn clip(line: &[Span], width: usize) -> Line {

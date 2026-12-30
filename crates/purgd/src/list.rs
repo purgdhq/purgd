@@ -223,10 +223,8 @@ impl<'v> List<'v> {
             (View::Question(going), Key::Up | Key::Down) => going.moves.scroll(key == Key::Down),
             (View::Question(_), Key::Escape) => self.view = View::List,
             (View::Question(going), _) => {
-                if turn(&mut going.button, 2, key) {
-                    let is_yes = going.button == 0;
-                    return Some(if is_yes { Press::Move } else { Press::Leave });
-                }
+                let is_yes = turn(&mut going.button, key)?;
+                return Some(if is_yes { Press::Move } else { Press::Leave });
             }
         }
         None

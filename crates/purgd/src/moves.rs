@@ -220,7 +220,7 @@ fn below_names(text: String) -> Line {
 /// In front of a row that didn't move yet.
 fn waiting(row: &Row) -> Span {
     match row.needs_look {
-        true => yellow("!"),
+        true => yellow(" ! "),
         false => plain(""),
     }
 }
@@ -372,7 +372,7 @@ mod tests {
                 let heading = "   purgd doesn't know these, so make sure you check them:";
                 let at = rows.iter().position(|row| row == heading).unwrap();
                 assert_eq!(rows[at - 1], "");
-                let is_all = rows[at + 1..].len() == 2 && rows[at + 1].starts_with("   !  ");
+                let is_all = rows[at + 1..].len() == 2 && rows[at + 1].starts_with("    ! ");
                 assert_eq!(is_all, is_in_view, "{rows:?}");
                 seen += &rows.concat();
                 moves.scroll(true);

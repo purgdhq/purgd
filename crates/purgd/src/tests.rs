@@ -1680,7 +1680,7 @@ fn downloads_opens_and_only_ticked_files_go() {
         "[-]    3 MB ▼ Downloads ",
         "[✓]    2 MB   │ a.iso ",
         "   purgd doesn't know this one, so make sure you check it:\n",
-        "\n   !      2 MB   ~/Downloads/a.iso\n\n?  ",
+        "\n    !     2 MB   ~/Downloads/a.iso\n\n?  ",
         "Move 1 item, 2 MB to",
         "✓     2 MB   ~/Downloads/a.iso\n",
         "✓  Moved 2 MB, 1 item to the Trash",
@@ -1759,7 +1759,7 @@ fn an_unknown_folder_only_goes_with_a_tick_and_ends_the_question() {
     }
     let shown = demo.show("scan", Some(100), &[SORT, SPACE, CLEAN, LEAVE]);
     let text = "          2 MB   pip cache\n\n   \
-        purgd doesn't know this one, so make sure you check it:\n   !     38 MB   ~/Games\n\n?  ";
+        purgd doesn't know this one, so make sure you check it:\n    !    38 MB   ~/Games\n\n?  ";
     shown.has(&[text]);
     assert!(!shown.text.contains("▼"), "{}", shown.text);
     let keys = [YES, Key::Escape, SPACE, CLEAN, YES];
@@ -2057,8 +2057,8 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     for keys in [&[LEAVE][..], &cancel, &[Key::Escape, CLEAN, LEAVE]] {
         demo.show("remove slack", Some(90), keys).has(&[
             "   Slack  9 MB  Installed with apt.\n\n        317 kB   Slack ",
-            "\n   !      6 MB   Slack settings and data  to the Trash\n",
-            "\n   !      3 MB   Slack cache              to the Trash\n\n",
+            "\n    !     6 MB   Slack settings and data  to the Trash\n",
+            "\n    !     3 MB   Slack cache              to the Trash\n\n",
             "?  Remove everything, 9 MB, or keep its data?\n   The app can't be restored",
             "\n  [ Keep its data ]    Remove everything      Cancel",
             "Nothing was removed.",

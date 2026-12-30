@@ -2,15 +2,17 @@
 //! that nobody can swap a folder for a symlink halfway. A move is always a rename, never a
 //! copy, so it only works on the filesystem that the Trash is on.
 
+mod error;
 mod info;
+mod remove;
 
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, OsStr, OsString};
-use std::fs::{self, DirBuilder, File, Permissions};
+use std::ffi::{CString, OsStr, OsString};
+use std::fs::{DirBuilder, File};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{self as unix, AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags};
@@ -18,10 +20,11 @@ use rustix::fs::{ResolveFlags, Stat};
 use rustix::io::Errno;
 
 use crate::apps::App;
-use crate::failure::Failure;
 use crate::platform::{BLOCK, FileId, Home, Mount};
 use crate::store::{Action, Status, Store, StoreError, What};
 use crate::walker::{Scan, Walk};
+pub use error::TrashError;
+use remove::remove;
 
 /// For looking things up in a folder, which needs no right to list it.
 const LOOK_UP: OFlags = OFlags::PATH.union(OFlags::DIRECTORY);
@@ -53,26 +56,6 @@ pub struct TrashItem {
     /// `None` if only the information about it is left.
     pub id: Option<FileId>,
     pub is_folder: bool,
-}
-
-#[derive(Debug)]
-pub enum TrashError {
-    BadPath,
-    InTrash,
-    Symlink,
-    OtherDrive,
-    NoTrash(Errno),
-    Exists,
-    NoParent,
-    NoOrigin,
-    Changed,
-    ChangedSinceScan,
-    Gone,
-    Denied,
-    OldKernel,
-    Other(Errno),
-    /// Nothing was done.
-    Log(StoreError),
 }
 
 type Result<T, E = TrashError> = std::result::Result<T, E>;
@@ -331,72 +314,6 @@ fn logged(
     Ok(action)
 }
 
-/// A folder that is being emptied.
-struct Level {
-    name: CString,
-    id: FileId,
-    disk: u64,
-    left: Vec<CString>,
-}
-
-/// Only the innermost folder is open: there can be more folders in each other than files that a
-/// program may open.
-fn remove(files: &OwnedFd, name: &OsStr, freed: &mut u64) -> Result<()> {
-    let mut inside = files.try_clone().map_err(errno)?;
-    let mut levels = vec![Level {
-        name: CString::default(),
-        id: id_of(&unix::fstat(files)?),
-        disk: 0,
-        left: vec![CString::new(name.as_bytes()).map_err(|_| TrashError::BadPath)?],
-    }];
-    while let Some(level) = levels.last_mut() {
-        if let Some(name) = level.left.pop() {
-            let stat = unix::statat(&inside, &name, AtFlags::SYMLINK_NOFOLLOW)?;
-            if is_folder(&stat) {
-                inside = open_to_empty(&inside, &name, &stat)?;
-                levels.push(Level {
-                    name,
-                    id: id_of(&unix::fstat(&inside)?),
-                    disk: disk(&stat),
-                    left: list_folder(&inside)?,
-                });
-                continue;
-            }
-            unix::unlinkat(&inside, &name, AtFlags::empty())?;
-            // A file with other names stays.
-            if stat.st_nlink == 1 {
-                *freed += disk(&stat);
-            }
-        } else if let (Some(empty), Some(around)) = (levels.pop(), levels.last()) {
-            inside = open_around(&inside, around.id)?;
-            unix::unlinkat(&inside, &empty.name, AtFlags::REMOVEDIR)?;
-            *freed += empty.disk;
-        }
-    }
-    Ok(())
-}
-
-fn open_to_empty(folder: &OwnedFd, name: &CStr, stat: &Stat) -> Result<OwnedFd, Errno> {
-    let path = Path::new(OsStr::from_bytes(name.to_bytes()));
-    if !Mode::from_raw_mode(stat.st_mode).contains(Mode::RWXU) {
-        // Some caches make their folders read-only. This way it can't follow a
-        // symlink; if it fails, so does the next step.
-        let locked = open(folder, path, LOOK_UP, INSIDE)?;
-        let locked = format!("/proc/self/fd/{}", locked.as_raw_fd());
-        let _ = fs::set_permissions(locked, Permissions::from_mode(0o700));
-    }
-    open(folder, path, LIST, INSIDE)
-}
-
-/// Only if it is the folder we came from: someone can have moved the one inside elsewhere.
-fn open_around(inside: &OwnedFd, id: FileId) -> Result<OwnedFd> {
-    let around = unix::openat(inside, "..", LOOK_UP | OFlags::CLOEXEC, Mode::empty())?;
-    match id_of(&unix::fstat(&around)?) == id {
-        true => Ok(around),
-        false => Err(TrashError::Changed),
-    }
-}
-
 /// Renames, but never replaces anything.
 fn rename_new(from: &OwnedFd, name: &OsStr, to: &OwnedFd, new: &OsStr) -> Result<(), Errno> {
     match unix::renameat_with(from, name, to, new, RenameFlags::NOREPLACE) {
@@ -469,82 +386,11 @@ fn errno(error: io::Error) -> Errno {
     Errno::from_io_error(&error).unwrap_or(Errno::IO)
 }
 
-impl From<Errno> for TrashError {
-    fn from(error: Errno) -> Self {
-        match error {
-            Errno::LOOP => Self::Symlink,
-            Errno::XDEV => Self::OtherDrive,
-            Errno::EXIST => Self::Exists,
-            Errno::NOENT => Self::Gone,
-            Errno::ACCESS | Errno::PERM => Self::Denied,
-            Errno::NOSYS => Self::OldKernel,
-            _ => Self::Other(error),
-        }
-    }
-}
-
-impl From<&TrashError> for Failure {
-    fn from(error: &TrashError) -> Self {
-        let (error, next) = match error {
-            TrashError::BadPath => ("Not a full path to a file or folder.", ""),
-            TrashError::InTrash => ("It's in the Trash, or the Trash is in it.", ""),
-            TrashError::Symlink => (
-                "It is or goes through a symlink.",
-                "Use the real path instead.",
-            ),
-            TrashError::OtherDrive => (
-                "It's on another drive; purgd only moves to the Trash on your home drive.",
-                "",
-            ),
-            TrashError::Exists => (
-                "A file already exists there; rename it or move it first.",
-                "",
-            ),
-            TrashError::NoParent => ("The folder it was in is gone.", "Create that first."),
-            TrashError::NoOrigin => (
-                "The Trash doesn't say where it was.",
-                "Move it out yourself.",
-            ),
-            TrashError::Changed => ("It's something else now.", "List the Trash again."),
-            TrashError::ChangedSinceScan => ("It's something else now.", "Scan again."),
-            TrashError::Gone => ("It no longer exists.", ""),
-            TrashError::Denied => (
-                "You may not change it.",
-                "Check who owns it and its folder.",
-            ),
-            TrashError::OldKernel => ("purgd needs Linux 5.6 or newer to clean safely.", ""),
-            TrashError::NoTrash(error) => {
-                let error = format!("Your Trash can't be used: {error}.");
-                return Self::new(error, "Check its permissions.");
-            }
-            TrashError::Other(error) => {
-                return Self::new(format!("It can't be changed: {error}."), "");
-            }
-            TrashError::Log(error) => {
-                let next = error.to_string();
-                return Self::new("Not done, as it can't be logged.", next);
-            }
-        };
-        Self::new(error, next)
-    }
-}
-
-impl From<TrashError> for Failure {
-    fn from(error: TrashError) -> Self {
-        Self::from(&error)
-    }
-}
-
-impl std::fmt::Display for TrashError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        Failure::from(self).fmt(f)
-    }
-}
-
-impl std::error::Error for TrashError {}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::os::unix::ffi::OsStrExt;
+
     use super::*;
 
     /// Few computers with ZFS run the tests, so this is called directly.
@@ -569,19 +415,5 @@ mod tests {
         rename("folder", "other").unwrap();
         assert!(b.join("new").is_file() && b.join("other").is_dir());
         assert!(!a.join("new").exists() && !a.join("folder").exists());
-    }
-
-    #[test]
-    fn a_folder_moved_elsewhere_is_not_a_way_out() {
-        let fixture = purgd_fixtures::Fixture::new()
-            .dir("item/inside")
-            .dir("elsewhere");
-        let path = |name: &str| fixture.root().join(name);
-        let open = |name: &str| open(CWD, &path(name), LOOK_UP, NO_SYMLINKS).unwrap();
-        let (item, inside) = (open("item"), open("item/inside"));
-        let id = id_of(&unix::fstat(&item).unwrap());
-        assert!(open_around(&inside, id).is_ok());
-        fs::rename(path("item/inside"), path("elsewhere/inside")).unwrap();
-        assert!(matches!(open_around(&inside, id), Err(TrashError::Changed)));
     }
 }

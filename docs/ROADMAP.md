@@ -6,7 +6,7 @@ What comes next. [Ideas are welcome](https://github.com/purgdhq/purgd/issues/new
 
 - **Remove an app** and all it leaves behind, in one go, with `purgd remove <app>`.
 - **Updates:** purgd tells you when there is a new version, and `purgd update` installs it.
-- **Find copies** anywhere in your home folder. One always stays.
+- **Find duplicates** in your folders. purgd always keeps one.
 - **Old versions of tools,** such as Node.js or Rust versions that a newer one replaced.
 - **More known places.**
 

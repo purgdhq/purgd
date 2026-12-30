@@ -312,6 +312,13 @@ fn flatpak_apps_keep_their_data_in_one_place() {
     let engine = common::engine(&fixture);
     let found = leaving(&engine, &["clock"]).unwrap();
     assert_eq!(rows(&found, &fixture), expected[..1]);
+
+    // Nobody can tell whether it is in a third place.
+    let fixture = slack();
+    write(&fixture.root().join("etc/flatpak"), "not a folder");
+    let engine = common::engine(&fixture);
+    let found = leaving(&engine, &["clock"]).unwrap();
+    assert_eq!(rows(&found, &fixture), expected[..1]);
 }
 
 #[test]

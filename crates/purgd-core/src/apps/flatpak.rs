@@ -82,7 +82,7 @@ pub(super) fn is_elsewhere(app: &App, computer: Computer) -> bool {
         ..app.clone()
     };
     let more = computer.root.join("etc/flatpak/installations.d");
-    is_there(&other, computer) || fs::symlink_metadata(more).is_ok()
+    is_there(&other, computer) || !is_missing(&more)
 }
 
 /// What an app keeps in the home, if it is sure that only this one does.

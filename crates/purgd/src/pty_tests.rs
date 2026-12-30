@@ -944,7 +944,7 @@ fn after_a_yes_the_rows_stay_and_say_what_happened() {
     // npm stays.
     session.press(ESCAPE);
     session.wait_for("Enter explains");
-    session.press("\x1b[B\x1b[B c");
+    session.press(" c");
     session.wait_for("Move 23 items");
     replace(&demo, "f15");
     let before = shown(&session.terminal);
@@ -1671,6 +1671,8 @@ fn space_on_an_unknown_folder_opens_its_card_and_ticks_nothing() {
     assert!(demo.plain("explain ~/Games").is_done);
     let mut session = Session::purgd(&demo, "scan", 100, 40);
     session.wait_for("c cleans 4 items");
+    session.press("s");
+    session.wait_for("Size ↓");
     let row = |session: &Session| {
         let lines = shown(&session.terminal);
         let row = lines.into_iter().find(|line| line.contains("▶ Games "));

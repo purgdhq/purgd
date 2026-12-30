@@ -11,7 +11,7 @@ A disk cleaner for Linux that explains before it cleans.
 [![CI](https://github.com/purgdhq/purgd/actions/workflows/ci.yml/badge.svg)](https://github.com/purgdhq/purgd/actions/workflows/ci.yml)
 [![License: GPL v3+](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 
-<img src="docs/images/scan.png" alt="purgd scan: what is safe to clean, what needs a look, what purgd doesn't know, and one list of it all, the largest first" width="820">
+<img src="docs/images/scan.png" alt="purgd scan: what is safe to clean, what needs a look, what purgd doesn't know, and one list of it all, what is safe first" width="820">
 
 [Website](https://purgdhq.github.io/) &nbsp; [Docs](https://purgdhq.github.io/docs/) &nbsp; [What’s new](https://purgdhq.github.io/whats-new/)
 

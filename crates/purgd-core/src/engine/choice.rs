@@ -1,8 +1,11 @@
 //! What a clean is about, before anything is checked.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 
 use super::{Group, Item, Report};
+use crate::age::Age;
+use crate::walker::now;
 
 /// Items are indexes in [`Report::items`].
 pub struct Choice {
@@ -14,29 +17,14 @@ pub struct Choice {
     pub is_all: bool,
 }
 
+/// Within each, the largest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
-    Largest,
     /// What is safe, then what needs a look, then the others.
     Safest,
-    /// By when it was last changed.
+    Largest,
+    /// By when it was last changed, as roughly as a list says it.
     Oldest,
-}
-
-impl Order {
-    /// In the database.
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Largest => "largest",
-            Self::Safest => "safest",
-            Self::Oldest => "oldest",
-        }
-    }
-
-    pub(crate) fn from_store(text: &str) -> Option<Self> {
-        let all = [Self::Largest, Self::Safest, Self::Oldest];
-        all.into_iter().find(|order| order.as_str() == text)
-    }
 }
 
 impl Report<'_> {
@@ -56,18 +44,17 @@ impl Report<'_> {
     }
 
     pub fn sort(&self, items: &mut [usize], order: Order) {
+        let now = now();
         items.sort_by_key(|i| {
             let Item { group, finding, .. } = &self.items[*i];
-            let first = match order {
-                Order::Largest => 0,
-                Order::Safest => match group {
-                    Group::Safe => 0,
-                    Group::Review => 1,
-                    _ => 2,
-                },
-                Order::Oldest => finding.newest,
+            let safety = match group {
+                _ if order != Order::Safest => 0,
+                Group::Safe => 0,
+                Group::Review => 1,
+                _ => 2,
             };
-            (first, finding.place())
+            let age = (order == Order::Oldest).then(|| Reverse(Age::of(finding.newest, now)));
+            (safety, age, finding.place())
         });
     }
 

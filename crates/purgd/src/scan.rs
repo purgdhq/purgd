@@ -229,8 +229,10 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
         let (items, ticked) = (&choice.items, &choice.ticked);
         let mut list = List::new(&found, &report, items, ticked, folder.is_some());
         let trash = in_trash(&report);
-        list = list.below(head.clone()).with_trash(trash.clone());
-        list = list.with_rest().sorted(engine.order());
+        list = list
+            .below(head.clone())
+            .with_trash(trash.clone())
+            .with_rest();
         if let Some(trash) = trash {
             head.splice(1..2, beside_scan(head[1].clone(), &trash, screen));
         }

@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use purgd_core::walker::DAY;
+use purgd_core::age::Age;
 
 pub fn size(bytes: u64) -> String {
     let mut value = bytes as f64 / 1000.0;
@@ -37,14 +37,14 @@ pub fn count(number: usize, what: &str) -> String {
 
 pub fn ago(time: i64) -> String {
     let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-    match (now.as_secs() as i64 - time) / DAY {
-        ..=0 => "today".to_owned(),
-        1 => "yesterday".to_owned(),
-        days @ 2..=6 => format!("{days} days ago"),
-        7..=13 => "last week".to_owned(),
-        days @ 14..=59 => format!("{} weeks ago", days / 7),
-        days @ 60..=729 => format!("{} months ago", days / 30),
-        days => format!("{} years ago", days / 365),
+    match Age::of(time, now.as_secs() as i64) {
+        Age::Today => "today".to_owned(),
+        Age::Yesterday => "yesterday".to_owned(),
+        Age::Days(days) => format!("{days} days ago"),
+        Age::LastWeek => "last week".to_owned(),
+        Age::Weeks(weeks) => format!("{weeks} weeks ago"),
+        Age::Months(months) => format!("{months} months ago"),
+        Age::Years(years) => format!("{years} years ago"),
     }
 }
 

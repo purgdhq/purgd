@@ -1,6 +1,7 @@
 //! All safety checks live here, once. The CLI and the app only call into it.
 #![deny(unsafe_code)]
 
+pub mod age;
 pub mod assess;
 pub mod catalog;
 pub mod clean;

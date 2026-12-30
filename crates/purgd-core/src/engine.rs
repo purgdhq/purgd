@@ -106,16 +106,6 @@ impl Engine {
         Store::open(&self.home.data().join("purgd/purgd.db"))
     }
 
-    /// How the user sorted the list last. Without a database it starts with the largest.
-    pub fn order(&self) -> Order {
-        let order = self.store().ok().and_then(|store| store.order().ok());
-        order.flatten().unwrap_or(Order::Largest)
-    }
-
-    pub fn save_order(&self, order: Order) -> Result<()> {
-        Ok(self.store()?.save_order(order)?)
-    }
-
     /// The Trash also has to work on a full disk, as deleting makes room. Then this can be one that
     /// is only in memory, and the second value is `false`.
     fn store_or_memory(&self) -> Result<(Store, bool), StoreError> {

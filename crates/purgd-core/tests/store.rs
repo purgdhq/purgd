@@ -5,7 +5,7 @@ use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use purgd_core::engine::{Engine, Order};
+use purgd_core::engine::Engine;
 use purgd_core::store::{Store, StoreError, What};
 use purgd_fixtures::Fixture;
 use rusqlite::Connection;
@@ -86,7 +86,7 @@ fn full_scans_of_an_older_purgd_go_and_the_log_stays() {
     let tables = found.0.trim_end_matches(",sqlite_sequence");
     assert_eq!(
         (tables, found.1),
-        ("actions,list_order,places,reviewed,saved_scans,scans", 1)
+        ("actions,places,reviewed,saved_scans,scans", 1)
     );
     let small = fs::metadata(&path).unwrap().len();
     assert!(small < large / 10, "{large} to {small}");
@@ -161,19 +161,6 @@ fn history_names_the_largest_first() {
     let runs = engine.history().unwrap().runs;
     assert_eq!((runs.len(), runs[0].bytes), (1, 70));
     assert_eq!(runs[0].items, ["a", "b", "c", "d", "e"]);
-}
-
-#[test]
-fn the_order_of_the_list_is_kept_and_starts_with_the_largest() {
-    let (_fixture, path, engine) = with_engine();
-    assert_eq!(engine.order(), Order::Largest);
-    for order in [Order::Safest, Order::Oldest] {
-        engine.save_order(order).unwrap();
-        assert_eq!(engine.order(), order);
-    }
-    fs::write(path, "x".repeat(5000)).unwrap();
-    assert_eq!(engine.order(), Order::Largest);
-    assert!(engine.save_order(Order::Safest).is_err());
 }
 
 /// The rows are as 0.1.1 wrote them, with both sentences in one text.

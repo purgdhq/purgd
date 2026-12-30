@@ -26,6 +26,8 @@ use crate::{Cli, explain, fail, obey};
 
 const YES: Key = Key::Enter;
 const SPACE: Key = Key::Char(' ');
+/// From safest first to largest first.
+const SORT: Key = Key::Char('s');
 const CLEAN: Key = Key::Char('c');
 const LEAVE: Key = Key::Char('q');
 
@@ -454,7 +456,7 @@ fn a_whole_clean() {
         assert!(demo.path(".npm/_cacache/a").exists());
     }
     // Without npm. What needs a look isn't ticked, and only what goes is in the question.
-    let keys = [Key::Escape, Key::Down, Key::Down, SPACE, CLEAN, YES];
+    let keys = [Key::Escape, SPACE, CLEAN, YES];
     let shown = demo.show("clean", Some(100), &keys);
     let last = shown.text.rfind("Enter confirms").unwrap();
     let question = &shown.text[shown.text[..last].rfind("From your scan").unwrap()..last];
@@ -1573,7 +1575,7 @@ fn an_unknown_folder_only_goes_after_its_own_card_and_tick() {
         // Ticked and unticked again.
         vec![SPACE, SPACE, SPACE, CLEAN, LEAVE],
     ] {
-        let shown = demo.show("scan", Some(100), &keys);
+        let shown = demo.show("scan", Some(100), &[&[SORT], &keys[..]].concat());
         shown.has(&["Move 4 items, 7 MB to", "●  Unknown", "Space ticks it"]);
         assert!(!shown.text.contains("MB   Games/"), "{}", shown.text);
     }
@@ -1604,7 +1606,7 @@ fn a_tick_on_a_folder_is_only_about_the_folder() {
     let demo = games();
     let (down, right) = (Key::Down, Key::Right);
     // What is inside goes along. Without one of them, no other keeps a tick.
-    let keys = [SPACE, SPACE, right, down, SPACE, CLEAN, LEAVE];
+    let keys = [SORT, SPACE, SPACE, right, down, SPACE, CLEAN, LEAVE];
     let shown = demo.show("scan", Some(100), &keys);
     shown.has(&[
         "[✓]   38 MB ▶ Games ",
@@ -1615,7 +1617,8 @@ fn a_tick_on_a_folder_is_only_about_the_folder() {
     let after = &shown.text[shown.text.rfind("[ ]   30 MB   ▶ World ").unwrap()..];
     assert!(!after.contains("[✓]    8 MB"), "{after}");
     // Ticked alone and then as a whole, it counts once.
-    let keys = [right, down, SPACE, SPACE, Key::Up, SPACE, SPACE, CLEAN, YES];
+    let keys = [SORT, right, down, SPACE, SPACE, Key::Up, SPACE, SPACE];
+    let keys = [&keys[..], &[CLEAN, YES]].concat();
     demo.show("scan", Some(100), &keys).has(&[
         "[-]   38 MB ▼ Games ",
         "~/Games, 8 MB stays\n",
@@ -1627,42 +1630,29 @@ fn a_tick_on_a_folder_is_only_about_the_folder() {
 }
 
 #[test]
-fn s_sorts_and_ticks_stay_and_the_order_is_kept() {
+fn s_sorts_and_ticks_stay_and_a_new_list_starts_with_what_is_safe() {
     let demo = games();
-    let sort = Key::Char('s');
     let (largest, safest) = ("Size ↓ Item ", "Item, safest first ");
-    let oldest = "Last changed ↓";
     // The row that the user is on, below these titles.
     let first = |shown: &Shown, titles: &str| {
         let text = &shown.text[shown.text.rfind(titles).unwrap()..];
         let row = text.lines().find(|line| line.starts_with(" › "));
         row.unwrap()[5..].trim_end().to_owned()
     };
-    let keys = [SPACE, SPACE, Key::Down, sort, sort, sort, LEAVE];
+    let keys = [SORT, SPACE, SPACE, Key::Down, SORT, SORT, SORT, LEAVE];
     let shown = demo.show("scan", Some(100), &keys);
     assert!(first(&shown, safest).contains("[✓]    3 MB   npm cache"));
     // Back at the largest, which is still ticked.
     assert!(first(&shown, largest).contains("[✓]   38 MB ▶ Games"));
-    shown.has(&[oldest]);
+    shown.has(&["Last changed ↓"]);
 
-    demo.show("scan", Some(100), &[sort, LEAVE]);
-    for words in ["scan", "clean"] {
-        let shown = demo.show(
-            words,
-            Some(100),
-            &[Key::Escape, LEAVE][usize::from(words == "scan")..],
-        );
+    for (words, keys) in [("scan", &[LEAVE][..]), ("clean", &[Key::Escape, LEAVE])] {
+        let shown = demo.show(words, Some(100), keys);
         assert!(first(&shown, safest).contains("npm cache"), "{words}");
         assert!(!shown.text.contains(largest), "{}", shown.text);
     }
-    demo.show("clean", Some(100), &[Key::Escape, sort, LEAVE]);
-    demo.show("scan", Some(40), &[LEAVE])
+    demo.show("scan", Some(40), &[SORT, SORT, LEAVE])
         .has(&["Item, oldest first"]);
-    // Scripts always get the same order.
-    let same = |demo: &Demo| demo.json("scan").0["items"].clone();
-    let before = same(&demo);
-    demo.show("scan", Some(100), &[sort, LEAVE]);
-    assert_eq!(same(&demo), before);
 }
 
 #[test]
@@ -1674,12 +1664,11 @@ fn a_folder_in_the_trash_opens_only_to_look_and_s_sorts_it() {
     demo.add("f11/a", 1_000_000);
     demo.engine.now = || SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
     assert!(demo.plain("clean --yes f11").is_done);
-    let sort = Key::Char('s');
     // Item 10 is the largest, so it is the first after s.
     let shown = demo.show(
         "trash",
         Some(100),
-        &[sort, Key::Right, Key::Down, SPACE, LEAVE],
+        &[SORT, Key::Right, Key::Down, SPACE, LEAVE],
     );
     shown.has(&["Moved ↓", "Size ↓", "[ ]    3 MB ▶ Item 10 "]);
     let last = &shown.text[shown.text.rfind("Size ↓").unwrap()..];
@@ -1695,7 +1684,7 @@ fn a_folder_in_the_trash_opens_only_to_look_and_s_sorts_it() {
     // Nothing in it can be ticked, so there is nothing to restore.
     assert!(!last.contains("[✓]") && !last.contains('┃'), "{last}");
     // From inside it closes too, and then a tick is for all of it.
-    let keys = [sort, Key::Right, Key::Down, Key::Left, SPACE, LEAVE];
+    let keys = [SORT, Key::Right, Key::Down, Key::Left, SPACE, LEAVE];
     demo.show("trash", Some(100), &keys)
         .has(&[" › [✓]    3 MB ▶ Item 10 ", "┃ r restores 1 item, 3 MB"]);
 }
@@ -1752,7 +1741,7 @@ fn only_one_folder_is_open_next_to_those_that_it_is_in() {
     let (down, right) = (Key::Down, Key::Right);
     let nested = [right, down, right];
     let rows = |keys: &[Key]| {
-        let keys = [keys, &[LEAVE]].concat();
+        let keys = [&[SORT], keys, &[LEAVE]].concat();
         rows_of(&demo.show("scan", Some(100), &keys))
     };
     let open = rows(&nested);
@@ -1846,7 +1835,7 @@ fn names_with_codes_never_reach_the_terminal() {
     let demo = Demo::new();
     let name = "Bad\u{1b}[2J\u{202e}\nname";
     demo.add(&format!("Games/{name}/a"), 30_000_000);
-    let keys = [Key::Right, Key::Down, SPACE, SPACE, CLEAN, YES];
+    let keys = [SORT, Key::Right, Key::Down, SPACE, SPACE, CLEAN, YES];
     let shown = demo.show("scan", Some(100), &keys);
     shown.has(&[
         "    Bad?[2J??name",

@@ -9,9 +9,9 @@ use serde::Serialize;
 
 use super::find::slug;
 use super::{Engine, Inside, Result};
+use crate::age::Age;
 use crate::store::{Action, Status, What};
 use crate::trash::{Trash, TrashError, TrashItem};
-use crate::walker::DAY;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Trashed {
@@ -82,9 +82,11 @@ impl Engine {
             }
         }
         let now = (self.now)();
-        let day = |time| (time - now) / DAY;
         // Equal ones keep the order from above.
-        list.sort_by_key(|item| Reverse((item.moved.map(day), item.bytes)));
+        list.sort_by_key(|item| {
+            let age = item.moved.map(|time| Age::of(time, now));
+            (age.is_none(), age, Reverse(item.bytes))
+        });
         Ok(list)
     }
 

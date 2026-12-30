@@ -341,7 +341,7 @@ pub(crate) fn last_change(meta: &Metadata) -> i64 {
 }
 
 /// In seconds.
-pub const DAY: i64 = 24 * 60 * 60;
+pub(crate) const DAY: i64 = 24 * 60 * 60;
 
 pub(crate) fn now() -> i64 {
     clock() / 1_000_000_000

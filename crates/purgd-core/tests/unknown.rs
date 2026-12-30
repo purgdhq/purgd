@@ -728,9 +728,10 @@ fn the_order_follows_what_was_asked() {
     let fixture = Fixture::new()
         .file("me/new/a", 9 * PART, day(1))
         .file("me/old/a", 5 * PART, day(900))
-        .file("me/.npm/_cacache/a", 3 * PART, day(20))
+        // The same words in the list as for the next one, so the larger one is first.
+        .file("me/.npm/_cacache/a", 3 * PART, day(33))
         .file("me/dev/Cargo.toml", 0, day(300))
-        .file("me/dev/target/a", 4 * PART, day(30));
+        .file("me/dev/target/a", 4 * PART, day(29));
     for folder in ["new", "old", ".npm/_cacache", "dev/target"] {
         let path = home(&fixture).join(folder);
         let time = fs::metadata(path.join("a")).unwrap().modified().unwrap();

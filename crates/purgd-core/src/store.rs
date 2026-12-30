@@ -15,7 +15,7 @@ use rusqlite::{Connection, ErrorCode, Row, params};
 use serde::{Serialize, Serializer};
 
 use crate::assess::Finding;
-use crate::engine::{NoRow, Order};
+use crate::engine::NoRow;
 use crate::failure::Failure;
 use crate::hidden::Hidden;
 use crate::walker::{DAY, clock, now};
@@ -377,23 +377,6 @@ impl Store {
     pub(crate) fn remove_reviewed(&self, path: &Path) -> Result<()> {
         let query = "DELETE FROM reviewed WHERE path = ?";
         self.db.execute(query, [bytes(path)])?;
-        Ok(())
-    }
-
-    /// How the list was sorted last. `None` if the user never chose.
-    pub(crate) fn order(&self) -> Result<Option<Order>> {
-        let query = "SELECT sorted_by FROM list_order";
-        let mut query = self.db.prepare(query)?;
-        let mut rows = query.query_map([], |row| row.get::<_, String>(0))?;
-        Ok(rows
-            .next()
-            .transpose()?
-            .and_then(|text| Order::from_store(&text)))
-    }
-
-    pub(crate) fn save_order(&self, order: Order) -> Result<()> {
-        let query = "INSERT OR REPLACE INTO list_order (id, sorted_by) VALUES (1, ?)";
-        self.db.execute(query, [order.as_str()])?;
         Ok(())
     }
 

@@ -89,14 +89,14 @@ impl<'v> List<'v> {
             note: None,
             is_folder,
             rest: None,
-            order: Order::Largest,
+            order: Order::Safest,
             at: 0,
             view: View::List,
             refused: Vec::new(),
             left: Vec::new(),
             is_plan: false,
         };
-        list.look_here();
+        list.sort(Order::Safest);
         list
     }
 
@@ -106,11 +106,6 @@ impl<'v> List<'v> {
 
     pub fn with_trash(self, trash: Option<Line>) -> Self {
         Self { trash, ..self }
-    }
-
-    pub fn sorted(mut self, order: Order) -> Self {
-        self.sort(order);
-        self
     }
 
     /// Says how much has no row.
@@ -181,12 +176,10 @@ impl<'v> List<'v> {
                 Some(Press::ScanAgain) => return Ok(End::ScanAgain),
                 Some(Press::Sort) => {
                     self.sort(match self.order {
-                        Order::Largest => Order::Safest,
-                        Order::Safest => Order::Oldest,
-                        Order::Oldest => Order::Largest,
+                        Order::Safest => Order::Largest,
+                        Order::Largest => Order::Oldest,
+                        Order::Oldest => Order::Safest,
                     });
-                    // Only for the next time. Without it they sort once more.
-                    let _ = engine.save_order(self.order);
                 }
                 Some(Press::Explain) => self.explain(engine, screen),
                 Some(Press::Open) => self.open_row(engine, screen),

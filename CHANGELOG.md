@@ -8,7 +8,7 @@ What changed in each version of purgd, the newest first.
 
 - **Remove apps** with `purgd remove slack`, and see what else belongs to them. For apt, dnf, pacman, Flatpak, Snap and AppImages.
 - **Find what removed apps left** with `purgd remove`.
-- **Find copies** in Documents, Pictures, Videos, Music, Desktop and Downloads. One always stays.
+- **Find duplicates** in Documents, Pictures, Videos, Music, Desktop and Downloads. purgd always keeps one.
 - **Update** with `purgd update`. purgd tells you when there is a new version.
 - **Old versions of tools,** such as Node.js, Rust and Python.
 - **The cache of each Flatpak app.**

@@ -191,7 +191,7 @@ pub fn progress(percent: u64, bytes: u64, all: u64) -> Vec<Line> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::Output;
+    use crate::tests::{Output, text_of};
 
     /// What stays beside a name is whole, and starts in the same place for every number.
     #[test]
@@ -199,8 +199,8 @@ mod tests {
         let show = |state: State, columns| {
             let screen = Screen::new(Box::new(Output::default()), columns, true);
             let lines = scanning(state, Some(45_100_000_000), green("⠋"), &screen);
-            let text: String = lines[1].iter().map(|span| &*span.1).collect();
-            text.chars()
+            text_of(&lines[1])
+                .chars()
                 .skip(3)
                 .collect::<String>()
                 .trim_end()

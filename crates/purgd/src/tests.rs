@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::keys::Key;
 use crate::screen::picture::SPINNER;
-use crate::screen::{Screen, label, plain};
+use crate::screen::{Screen, Span, label, plain};
 use crate::text::{names, shorten, size, width_of};
 use crate::{Cli, explain, fail, obey, update};
 
@@ -77,7 +77,11 @@ impl Demo {
             .file("me/dev/old-app/target/a", 4_000_000, now)
             .file("me/Downloads/a.iso", 1_500_000, now)
             .file("me/Documents/a", 9_000_000, now);
-        let engine = Self::engine(&fixture);
+        Self::of(fixture)
+    }
+
+    pub fn of(fixture: Fixture) -> Self {
+        let engine = Self::engine_in(fixture.root());
         Self { fixture, engine }
     }
 
@@ -85,18 +89,11 @@ impl Demo {
         let demo = Self::new();
         fs::create_dir_all(demo.path(".config/purgd")).unwrap();
         fs::write(demo.path(".config/purgd/rules.toml"), rules).unwrap();
-        let engine = Self::engine(&demo.fixture);
-        Self { engine, ..demo }
+        Self::of(demo.fixture)
     }
 
     pub fn with_apps() -> Self {
-        let fixture = Fixture::new().with_apps();
-        let engine = Self::engine(&fixture);
-        Self { fixture, engine }
-    }
-
-    fn engine(fixture: &Fixture) -> Engine {
-        Self::engine_in(fixture.root())
+        Self::of(Fixture::new().with_apps())
     }
 
     pub fn engine_in(root: PathBuf) -> Engine {
@@ -183,6 +180,10 @@ impl Shown {
         }
         self
     }
+}
+
+pub fn text_of(line: &[Span]) -> String {
+    line.iter().map(|span| &*span.1).collect()
 }
 
 pub fn without_codes(text: &str) -> String {
@@ -1035,7 +1036,7 @@ fn history_never_says_not_moved_when_it_is_not_known() {
     for (is_known, what) in [(false, "!  Not known"), (true, "!  Not moved")] {
         run.is_known = is_known;
         let lines = crate::history::row(&run, &history, &screen);
-        let text: String = lines.iter().flatten().map(|span| &*span.1).collect();
+        let text = text_of(&lines.concat());
         assert!(text.contains(what), "{text}");
     }
 }
@@ -1314,10 +1315,8 @@ fn the_chart_of_the_history_fits_the_window() {
             .collect();
         let screen = Screen::new(Box::new(Output::default()), columns, true);
         let lines = crate::history::chart(&history, &screen).into_iter();
-        let lines = lines.map(|line| line.iter().map(|span| &*span.1).collect::<String>());
-        lines
-            .map(|line| line.trim_end().to_owned())
-            .collect::<Vec<_>>()
+        let lines = lines.map(|line| text_of(&line).trim_end().to_owned());
+        lines.collect::<Vec<_>>()
     };
     let some = [
         0,
@@ -1859,8 +1858,7 @@ fn what_can_never_be_ticked_says_why() {
         [[entry]]\npath = '~/outer/mine'\nprotect = true\n";
     fs::create_dir_all(fixture.root().join("me/.config/purgd")).unwrap();
     fs::write(fixture.root().join("me/.config/purgd/rules.toml"), rules).unwrap();
-    let engine = Demo::engine(&fixture);
-    let demo = Demo { fixture, engine };
+    let demo = Demo::of(fixture);
     let found = demo.engine.scan(&|_| {}).unwrap();
     let report = found.report();
     let mut groups = BTreeSet::new();
@@ -1994,8 +1992,7 @@ fn an_app_image_is_moved_and_not_removed_with_a_tool() {
     let start = "\x7fELF\x02\x01\x01\0AI\x02";
     let fixture = Fixture::new().with_apps();
     let fixture = fixture.text("me/Applications/Cider.AppImage", start);
-    let engine = Demo::engine(&fixture);
-    let demo = Demo { fixture, engine };
+    let demo = Demo::of(fixture);
     let shown = demo.show("remove cider", Some(90), &[CLEAN, YES]);
     shown.has(&[
         "  An AppImage.",
@@ -2029,8 +2026,7 @@ fn remove_with_yes_takes_only_the_named_apps() {
         let fixture = Fixture::new().with_apps();
         let fixture = fixture.with_package("plugin", "", &["/a"]);
         let fixture = fixture.text("apt-says", "Remv plugin [1.0]\n");
-        let engine = Demo::engine(&fixture);
-        let demo = Demo { fixture, engine };
+        let demo = Demo::of(fixture);
         demo.refuses(yes, &["Nothing was removed: plugin would go too."]);
         let root = demo.fixture.root();
         assert!(!root.join("removed").exists() && root.join("var/lib/flatpak/app").exists());
@@ -2062,11 +2058,7 @@ fn the_question_says_that_a_snap_loses_its_data() {
             .with_apps()
             .with_snap("notes", "Notes", "strict")
     };
-    let demo = |fixture: Fixture| {
-        let engine = Demo::engine(&fixture);
-        Demo { fixture, engine }
-    };
-    let with_data = demo(snap());
+    let with_data = Demo::of(snap());
     with_data.add("snap/notes/common/a", 6_000_000);
     let why = "Notes stays: its data would go too, 6 MB.";
     with_data.refuses("remove notes --yes", &[why, "purgd remove snap:notes"]);
@@ -2082,7 +2074,7 @@ fn the_question_says_that_a_snap_loses_its_data() {
             "snap kept a copy of the data of Notes. To get it back: sudo snap restore 7",
         ]);
     // What only root can read is data too, and no size is all of it then.
-    let locked = |fixture: Fixture| demo(fixture.unreadable_dir("var/snap/notes/common"));
+    let locked = |fixture: Fixture| Demo::of(fixture.unreadable_dir("var/snap/notes/common"));
     let unseen = locked(snap());
     unseen.refuses(
         "remove notes --yes",
@@ -2097,9 +2089,9 @@ fn the_question_says_that_a_snap_loses_its_data() {
     unseen.refuses("remove notes", &["its data goes too, at least 6 MB"]);
 
     let people = "you:x:1001:1001::/people/you:/bin/sh\n";
-    let with_others = demo(snap().text("etc/passwd", people).dir("people/you"));
+    let with_others = Demo::of(snap().text("etc/passwd", people).dir("people/you"));
     with_others.refuses("remove notes --yes", &["other people on this computer"]);
-    assert!(demo(snap()).plain("remove notes --yes").is_done);
+    assert!(Demo::of(snap()).plain("remove notes --yes").is_done);
 }
 
 #[test]
@@ -2108,8 +2100,7 @@ fn a_name_that_fits_several_apps_ticks_none() {
     let fixture = fixture
         .with_package("clock-app", "", &["/usr/bin/clock"])
         .with_entry("clock", "Name=Clock\nExec=clock");
-    let engine = Demo::engine(&fixture);
-    let demo = Demo { fixture, engine };
+    let demo = Demo::of(fixture);
     let both = "apt:clock-app, flatpak:org.example.Clock";
     demo.refuses("remove clock", &[both, "purgd remove apt:clock-app"]);
     demo.refuses("remove clock --yes", &[both]);
@@ -2124,10 +2115,7 @@ fn a_name_that_fits_several_apps_ticks_none() {
 fn a_new_version_is_told_below_the_hint() {
     let release = "https://github.com/purgdhq/purgd/releases/tag/v99.0.1";
     let fixture = Fixture::new().with_tool("curl").text("release", release);
-    let demo = Demo {
-        engine: Demo::engine(&fixture),
-        fixture,
-    };
+    let demo = Demo::of(fixture);
     demo.add(".npm/_cacache/a", 3_000_000);
     demo.engine.look_for_update().unwrap();
     let version = demo.engine.news().unwrap();
@@ -2179,9 +2167,9 @@ fn an_update_says_what_to_do_if_purgd_cannot_do_it() {
     let demo = |release: &str, program: &str| {
         let fixture = Fixture::new().with_tool("curl").text("release", release);
         let fixture = fixture.text(program, "").text("me/.cargo/.crates.toml", "");
-        let mut engine = Demo::engine(&fixture);
-        engine.program = fixture.root().join(program);
-        Demo { fixture, engine }
+        let mut demo = Demo::of(fixture);
+        demo.engine.program = demo.fixture.root().join(program);
+        demo
     };
     let new = link("tag/v99.0.1");
     let own = "me/.local/bin/purgd";

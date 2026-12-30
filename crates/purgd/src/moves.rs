@@ -247,7 +247,7 @@ mod tests {
     use purgd_core::engine::Failure;
 
     use super::*;
-    use crate::tests::Output;
+    use crate::tests::{Output, text_of};
 
     fn moves(names: &[&str], order: &[usize]) -> Moves {
         let rows = names.iter().map(|name| Row {
@@ -263,11 +263,10 @@ mod tests {
     }
 
     fn texts(lines: Vec<Line>) -> Vec<String> {
-        let text = |line: Line| line.iter().map(|span| &*span.1).collect::<String>();
-        let lines = lines
-            .into_iter()
-            .map(|line| text(line).trim_end().to_owned());
-        lines.collect()
+        let lines = lines.iter();
+        lines
+            .map(|line| text_of(line).trim_end().to_owned())
+            .collect()
     }
 
     #[test]

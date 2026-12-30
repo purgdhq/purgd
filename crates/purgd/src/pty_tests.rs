@@ -785,7 +785,7 @@ fn a_list_stays_where_it_is_while_its_keys_change() {
         });
         let list = |terminal: &Terminal| {
             let lines = shown(terminal).into_iter().enumerate();
-            let rows = lines.filter(|(_, line)| line.contains(" MB  ") || line.contains(" kB  "));
+            let rows = lines.filter(|(_, line)| is_row(line));
             let place =
                 |(i, line): (usize, String)| (i, line.chars().skip(6).take(18).collect::<String>());
             rows.map(place).collect::<Vec<_>>()
@@ -1046,9 +1046,7 @@ fn after_a_yes_the_rows_stay_and_say_what_happened() {
     assert_eq!(all, (22, 1, 0), "{text}");
     assert!(!text.contains("npm"), "{text}");
     // What failed is the first, with its reason beside it.
-    let row = after
-        .iter()
-        .find(|line| line.contains(" kB  ") || line.contains(" MB  "));
+    let row = after.iter().find(|line| is_row(line));
     let row = row.unwrap();
     assert!(row.contains("✕") && row.contains("Item 15  "), "{text}");
 }
@@ -1073,12 +1071,11 @@ fn a_long_clean_keeps_the_largest_in_view_and_counts_all() {
             session.let_go(gate.as_ref().unwrap());
         }
         let gate = gate.unwrap();
-        let is_row = |line: &&String| line.contains(" MB  ") || line.contains(" kB  ");
         for done in 0..24 {
             session.wait_for(&progress(done));
             let picture = shown(&session.terminal);
             let text = picture.join("\n");
-            let rows: Vec<_> = picture.iter().filter(is_row).collect();
+            let rows: Vec<_> = picture.iter().filter(|line| is_row(line)).collect();
             assert!(rows[0].contains("npm cache"), "{text}");
             let last = rows[rows.len() - 1];
             assert!(rows.len() < 24 && last.ends_with('↓'), "{text}");
@@ -1247,6 +1244,11 @@ fn ctrl_c_halfway_shows_what_moved_and_what_did_not() {
 }
 
 /// How many items are in the Trash.
+/// Whether it is one of a list, with a size.
+fn is_row(line: &str) -> bool {
+    line.contains(" MB  ") || line.contains(" kB  ")
+}
+
 fn moved(demo: &Demo) -> usize {
     let files = fs::read_dir(demo.path(".local/share/Trash/files"));
     files.map_or(0, |files| files.count())
@@ -1372,8 +1374,7 @@ fn low_windows_and_quiet_only_get_the_short_result() {
 fn warnings_and_errors_take_the_place_of_a_picture() {
     let now = SystemTime::now();
     let fixture = Fixture::new().file("me/.npm/_cacache/a", 3_000_000, now);
-    let engine = Demo::engine_in(fixture.root());
-    let demo = Demo { fixture, engine };
+    let demo = Demo::of(fixture);
     // Nothing can be saved or moved.
     fs::write(demo.path(".local"), "").unwrap();
     let mut session = Session::purgd(&demo, "scan", 100, 30);
@@ -1672,10 +1673,9 @@ fn the_whole_path_is_there_before_deleting_for_good() {
         let mut session = Session::purgd(&demo, "trash delete", columns, 40);
         session.wait_for("Keep them");
         let lines = shown(&session.terminal);
-        let is_row = |line: &&String| line.contains(" MB  ") || line.contains(" kB  ");
         let start = lines
             .iter()
-            .position(|line| is_row(&line) && line.contains("long-folder"));
+            .position(|line| is_row(line) && line.contains("long-folder"));
         let (first, more) = lines[start.unwrap()..].split_first().unwrap();
         let more = more
             .iter()

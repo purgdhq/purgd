@@ -98,8 +98,7 @@ fn release(version: &str, code: u8) -> Demo {
     let mut command = Command::new("sh");
     command.args(["-ec", build]).current_dir(fixture.root());
     assert!(command.status().unwrap().success());
-    let engine = Demo::engine_in(fixture.root());
-    Demo { fixture, engine }
+    Demo::of(fixture)
 }
 
 fn files_in(demo: &Demo) -> Vec<String> {

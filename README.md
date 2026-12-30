@@ -69,9 +69,27 @@ Apps, system files and private folders such as `~/.ssh` always stay.
 | `purgd clean` | Cleans from your last scan, after you say yes |
 | `purgd trash` | Restores what purgd moved, or deletes it for good |
 | `purgd history` | Shows what was cleaned, and when |
-| `purgd rules` | Shows [your own rules](https://purgdhq.github.io/docs/#rules) |
+| `purgd rules` | Shows [your own rules](#your-own-rules) |
 
 `purgd <command> --help` shows the options. For scripts, `purgd clean -y` moves only what is Safe without asking, and `--json` works with every command.
+
+## Your own rules
+
+Write them in `~/.config/purgd/rules.toml`, then run `purgd rules check`.
+
+```toml
+# Never touch this folder.
+[[entry]]
+path = "~/dev/my-app"
+protect = true
+
+# Safe to clean after 30 days without a change.
+[[entry]]
+name = "Old exports"
+path = "~/exports"
+verdict = "safe"
+older-than-days = 30
+```
 
 ## Safety
 

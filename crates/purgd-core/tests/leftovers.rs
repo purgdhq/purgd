@@ -69,7 +69,7 @@ fn only_snap_versions_older_than_the_active_one_are_offered() {
     );
     assert_eq!(
         (found.verdict, found.clean),
-        (Verdict::Safe, Some(Clean::Tool))
+        (Verdict::Review, Some(Clean::Tool))
     );
     assert_eq!(found.entry.name, "Older Firefox snap");
     assert!(!found.entry.what.contains('<'));

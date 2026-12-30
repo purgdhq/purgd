@@ -333,7 +333,7 @@ fn a_broken_file_leaves_the_built_in_catalog() {
 fn protect_beats_the_user_and_the_user_beats_the_built_in() {
     let safe = "~/.cache/pip ~/Downloads ~/.cargo ~/.local/share/zed".split(' ');
     let safe: String = safe.map(|path| rule(path, "verdict = 'safe'")).collect();
-    let protect = ["~/.cache", "~/go/pkg/mod/mine"].map(|path| rule(path, "protect = true"));
+    let protect = ["~/.cache", "~/.npm/_npx/mine"].map(|path| rule(path, "protect = true"));
     let rules = safe + &protect.concat() + &rule("~/.npm/_cacache", "verdict = 'review'");
     let catalog = with_rules(&rules).unwrap();
     for (path, verdict) in [
@@ -347,8 +347,8 @@ fn protect_beats_the_user_and_the_user_beats_the_built_in() {
         assert_eq!(found.entry.verdict(), verdict, "{path}");
         assert!(found.is_user_rule, "{path}");
     }
-    assert_eq!(verdict(&catalog, "~/go/pkg/mod"), Verdict::Safe);
-    assert!(holds_protected(&catalog, "~/go/pkg/mod"));
+    assert_eq!(verdict(&catalog, "~/.npm/_npx"), Verdict::Safe);
+    assert!(holds_protected(&catalog, "~/.npm/_npx"));
 }
 
 #[test]
@@ -461,7 +461,10 @@ fn what_the_user_chose_or_made_needs_a_look() {
         ~/.codex/.tmp ~/.cache/codex-runtimes ~/.gradle/wrapper/dists ~/.m2/wrapper/dists \
         ~/.local/share/pnpm/store ~/.var/app/net.lutris.Lutris/cache/lutris \
         ~/.var/app/org.telegram.desktop/cache \
-        ~/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata/temp_data";
+        ~/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata/temp_data \
+        ~/.cargo/git ~/go/pkg/mod \
+        ~/.gradle/caches ~/.cache/coursier/v1 ~/.cache/deno/remote ~/.cache/composer \
+        ~/.composer/cache ~/.cache/node/corepack ~/.config/Slack/Cache ~/.config/Slack/CachedData";
     for path in paths.split_whitespace() {
         for path in [path, &format!("{path}/a")] {
             assert_eq!(verdict(&catalog, path), Verdict::Review, "{path}");

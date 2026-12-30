@@ -155,13 +155,14 @@ condition = "Only you know whether you still work on this project"
 [[entry]]
 name = "APT package files"
 path = "/var/cache/apt/archives"
-verdict = "safe"
-what = "Packages that apt downloaded and has already installed"
-if-removed = "apt downloads a package again if you reinstall it"
+verdict = "review"
+what = "Packages that apt downloaded, including older versions"
+if-removed = "You can't go back to an older version that apt can no longer download"
 comes-back = true
 clean = "tool"
 tool-command = "sudo apt-get clean"
 families = ["apt"]
+condition = "Only you know whether you want to go back to an older version"
 
 [[entry]]
 name = "APT package lists"
@@ -175,24 +176,26 @@ families = ["apt"]
 [[entry]]
 name = "DNF cache"
 path = "/var/cache/dnf"
-verdict = "safe"
-what = "Packages and package lists that dnf downloaded"
-if-removed = "dnf downloads them again when needed"
+verdict = "review"
+what = "Package lists, and packages if dnf is set to keep them"
+if-removed = "dnf downloads the lists again. You can't go back to an older version that dnf can no longer download"
 comes-back = true
 clean = "tool"
 tool-command = "sudo dnf clean all"
 families = ["dnf"]
+condition = "Only you know whether you want to go back to an older version"
 
 [[entry]]
 name = "DNF 5 cache"
 path = "/var/cache/libdnf5"
-verdict = "safe"
-what = "Packages and package lists that dnf downloaded"
-if-removed = "dnf downloads them again when needed"
+verdict = "review"
+what = "Package lists, and packages if dnf is set to keep them"
+if-removed = "dnf downloads the lists again. You can't go back to an older version that dnf can no longer download"
 comes-back = true
 clean = "tool"
 tool-command = "sudo dnf clean all"
 families = ["dnf"]
+condition = "Only you know whether you want to go back to an older version"
 
 [[entry]]
 name = "Pacman package files"
@@ -547,19 +550,20 @@ condition = "Only when no Rust project is building"
 [[entry]]
 name = "Cargo packages from Git"
 path = "~/.cargo/git"
-verdict = "safe-if"
+verdict = "review"
 what = "Rust packages that Cargo downloaded from Git"
-if-removed = "Downloaded again on the next build. Until then you can't build without internet"
+if-removed = "Downloaded again on the next build, if the repository is still there"
 comes-back = true
-condition = "Only when no Rust project is building"
+condition = "Only you know whether everything in there can still be downloaded"
 
 [[entry]]
 name = "Go modules"
 path = "~/go/pkg/mod"
-verdict = "safe"
+verdict = "review"
 what = "Go packages that your projects use"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, if the module is still there"
 comes-back = true
+condition = "Only you know whether everything in there can still be downloaded"
 
 [[entry]]
 name = "Go build cache"
@@ -572,11 +576,11 @@ comes-back = true
 [[entry]]
 name = "Gradle cache"
 path = "~/.gradle/caches"
-verdict = "safe-if"
+verdict = "review"
 what = "Packages and build output of Gradle projects"
-if-removed = "Downloaded and built again on the next build"
+if-removed = "Downloaded and built again on the next build, if the packages are still there"
 comes-back = true
-condition = "Only when Gradle isn't running"
+condition = "Only you know whether everything in there can still be downloaded"
 
 [[entry]]
 name = "Maven packages"
@@ -777,10 +781,11 @@ comes-back = true
 [[entry]]
 name = "Corepack downloads"
 path = "~/.cache/node/corepack"
-verdict = "safe"
-what = "Versions of Yarn and pnpm that Corepack downloaded"
-if-removed = "Downloaded again when needed"
+verdict = "review"
+what = "Versions of Yarn and pnpm that Corepack downloaded, and which of them you chose for everywhere"
+if-removed = "Downloaded again when needed. Your choice of a version is gone"
 comes-back = true
+condition = "Only you know whether you chose a version of your own"
 
 [[entry]]
 name = "Node.js headers"
@@ -810,10 +815,11 @@ comes-back = true
 [[entry]]
 name = "Deno modules"
 path = "~/.cache/deno/remote"
-verdict = "safe"
-what = "Code that Deno downloaded"
-if-removed = "Downloaded again when needed"
+verdict = "review"
+what = "Code that Deno downloaded from the web"
+if-removed = "Downloaded again when needed, if the website still has it"
 comes-back = true
+condition = "Only you know whether everything in there can still be downloaded"
 
 [[entry]]
 name = "Deno build cache"
@@ -868,18 +874,20 @@ in-parts = true
 [[entry]]
 name = "Composer cache"
 path = "~/.cache/composer"
-verdict = "safe"
+verdict = "review"
 what = "PHP packages that Composer downloaded"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, if the repository is still there"
 comes-back = true
+condition = "Only you know whether everything in there can still be downloaded"
 
 [[entry]]
 name = "Composer cache"
 path = "~/.composer/cache"
-verdict = "safe"
+verdict = "review"
 what = "PHP packages that Composer downloaded"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, if the repository is still there"
 comes-back = true
+condition = "Only you know whether everything in there can still be downloaded"
 
 [[entry]]
 name = "Bundler cache"
@@ -935,11 +943,11 @@ condition = "Only you know whether you changed settings in there"
 [[entry]]
 name = "Coursier cache"
 path = "~/.cache/coursier/v1"
-verdict = "safe-if"
+verdict = "review"
 what = "Scala and Java packages that Coursier downloaded"
-if-removed = "Downloaded again when needed"
+if-removed = "Downloaded again when needed, if the packages are still there"
 comes-back = true
-condition = "Only when no program that uses Coursier is running"
+condition = "Only you know whether everything in there can still be downloaded"
 
 [[entry]]
 name = "Bazel build output"
@@ -1467,11 +1475,11 @@ condition = "Only you know whether there is something in there that you still ne
 [[entry]]
 name = "App web cache"
 path = "~/.config/*/Cache"
-verdict = "safe-if"
+verdict = "review"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Only when the app isn't running"
+condition = "Only you know whether the app keeps more than a cache there"
 
 [[entry]]
 name = "App code cache"
@@ -1539,11 +1547,11 @@ condition = "Only when the app isn't running"
 [[entry]]
 name = "App code cache"
 path = "~/.config/*/CachedData"
-verdict = "safe-if"
+verdict = "review"
 what = "Files that an app keeps to start and run faster"
 if-removed = "The app starts slower once"
 comes-back = true
-condition = "Only when the app isn't running"
+condition = "Only you know whether the app keeps more than a cache there"
 
 [[entry]]
 name = "App web cache"
@@ -1557,11 +1565,11 @@ condition = "Only you know whether the app keeps more than a cache there"
 [[entry]]
 name = "App code cache"
 path = "~/.config/*/Service Worker/ScriptCache"
-verdict = "safe-if"
-what = "Files that an app keeps to start and run faster"
-if-removed = "The app starts slower once"
+verdict = "review"
+what = "Code that an app saved to work without internet"
+if-removed = "The app downloads it again. Until then it may not start without internet"
 comes-back = true
-condition = "Only when the app isn't running"
+condition = "Only you know whether you use the app without internet"
 
 [[entry]]
 name = "App crash reports"
@@ -2146,7 +2154,8 @@ comes-back = false
 
 [leftover.snap]
 name = "Older <App> snap"
-verdict = "safe"
+verdict = "review"
+condition = "Only you know whether you still need the app data saved with it"
 what = "An older version of <App>. Each update keeps one, so that you can go back"
 if-removed = "You can't go back to it, or to the app data saved with it. snapd may keep a copy for up to 30 days"
 comes-back = false

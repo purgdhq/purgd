@@ -40,7 +40,8 @@ pub struct Moves {
 enum State {
     /// With how much of it has to move until it is done.
     Waiting(usize),
-    Done,
+    /// With what was really freed, if that was measured.
+    Done(Option<u64>),
     Failed(Reason),
 }
 
@@ -75,9 +76,14 @@ impl Moves {
         *state = match (result, &*state) {
             (Status::Failed(why), _) => State::Failed(why.clone().into()),
             (_, State::Waiting(left)) if *left > 1 => State::Waiting(left - 1),
-            (_, State::Waiting(_)) => State::Done,
+            (_, State::Waiting(_)) => State::Done(None),
             (_, state) => state.clone(),
         };
+    }
+
+    /// This was done, and freed so much.
+    pub fn set_freed(&self, number: usize, bytes: u64) {
+        self.states.lock().unwrap()[self.order[number]] = State::Done(Some(bytes));
     }
 
     /// How many rows moved, at least in part, if this says so for each place in the order.
@@ -126,7 +132,7 @@ impl Moves {
             .zip(&states)
             .map(|(row, state)| match state {
                 State::Waiting(_) => lines(row, waiting(row), screen),
-                State::Done => lines(row, green(" ✓ "), screen),
+                State::Done(freed) => done(row, *freed, screen),
                 State::Failed(_) => lines(row, red(" ✕ "), screen),
             });
         self.fit(&rows.collect::<Vec<_>>(), 0, others, screen).1
@@ -179,14 +185,14 @@ impl Moves {
     /// The last picture: what `also` failed and what failed now with the reasons, then what moved.
     pub fn ended(&self, also: Vec<(Row, Reason)>, others: usize, screen: &Screen) -> Vec<Line> {
         let states = self.states.lock().unwrap().clone();
-        let (mut failed, mut done) = (Vec::new(), Vec::new());
+        let (mut failed, mut all_done) = (Vec::new(), Vec::new());
         for (row, why) in &also {
             failed.push(failure(row, why, screen));
         }
         for (row, state) in self.rows.iter().zip(&states) {
             match state {
                 State::Waiting(_) => {}
-                State::Done => done.push(lines(row, green(" ✓ "), screen)),
+                State::Done(freed) => all_done.push(done(row, *freed, screen)),
                 State::Failed(why) => failed.push(failure(row, why, screen)),
             }
         }
@@ -198,12 +204,12 @@ impl Moves {
         }
         let others = others + failed.len();
         let room = screen.room(others);
-        let (shown, mut lines) = fit(&done, 0, room);
+        let (shown, mut lines) = fit(&all_done, 0, room);
         if !shown.has_end() {
             // Nobody can scroll there any more, so words say that there is more.
-            let (shown, some) = fit(&done, 0, room.saturating_sub(1));
+            let (shown, some) = fit(&all_done, 0, room.saturating_sub(1));
             lines = some;
-            let hidden = done.len() - shown.rows.len();
+            let hidden = all_done.len() - shown.rows.len();
             lines.push(below_names(format!("and {hidden} more")));
         }
         [failed, lines].concat()
@@ -278,6 +284,16 @@ fn lines(row: &Row, sign: Span, screen: &Screen) -> Vec<Line> {
         lines[0].push(dim(format!("  {}", row.note)));
     }
     lines
+}
+
+fn done(row: &Row, freed: Option<u64>, screen: &Screen) -> Vec<Line> {
+    let row = Row {
+        bytes: freed.unwrap_or(row.bytes),
+        name: row.name.clone(),
+        note: row.note.clone(),
+        needs_look: false,
+    };
+    lines(&row, green(" ✓ "), screen)
 }
 
 /// With the reason beside the name, or below if there is no room.

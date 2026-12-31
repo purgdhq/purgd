@@ -21,7 +21,7 @@ pub(crate) mod versions;
 pub(crate) use flatpak::name_apps;
 pub use flatpak::unused_runtimes;
 pub use kernels::old_kernels;
-pub(crate) use system::all as of_the_system;
+pub(crate) use system::{SNAPD, all as of_the_system, places_of};
 
 pub struct Places<'a> {
     pub root: &'a Path,

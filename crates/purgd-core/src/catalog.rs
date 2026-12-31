@@ -54,9 +54,12 @@ pub enum Clean {
     NeverWhole,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+/// In the order in which they are cleaned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum System {
+    /// First, as it doesn't always need the password.
+    Flatpak,
     Apt,
     Dnf,
     Pacman,
@@ -64,7 +67,6 @@ pub enum System {
     Crashes,
     Kernel,
     Snap,
-    Flatpak,
 }
 
 /// One known location: where it is, what it is and what may happen to it. A user's rule is one too.

@@ -2364,7 +2364,7 @@ clean = { system = "pacman" }
 name = "System log"
 verdict = "review"
 condition = "Only you know whether you need older messages to look into a problem"
-what = "Older messages from the system and its services, about this much. The newest 500 MB stay"
+what = "Older messages from the system and its services. The newest 500 MB stay"
 if-removed = "The older messages can't be read any more"
 comes-back = false
 clean = { system = "log" }

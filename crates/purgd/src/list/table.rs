@@ -101,7 +101,7 @@ impl List<'_> {
             (What::Kept(kept), _) => &kept.command,
             (_, Some(Holds::Apps | Holds::InUse)) => "",
             _ if self.tree.finding(i).needs_password() => "password",
-            _ if self.tree.finding(i).is_of_system() => "",
+            _ if self.tree.finding(i).system().is_some() => "",
             (_, Some(Holds::Copies)) => &format!("{} copies", self.tree.members(i).len()),
             _ if self.tree.is_in_use(i) => return Last::Text(used_by(self.tree.finding(i))),
             _ if self.tree.held_by(i) == Some(Holds::Copies) => {

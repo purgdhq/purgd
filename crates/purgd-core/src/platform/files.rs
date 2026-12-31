@@ -1,10 +1,11 @@
 //! Which file it is, and how much space it takes.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, DirEntry, Metadata};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Device and inode as `stat` reports them. Two paths to one file have the same.
 pub type FileId = (u64, u64);
@@ -72,6 +73,22 @@ pub(crate) fn modified(path: &Path) -> i64 {
 /// What is in a folder. For where one that can't be read is as good as an empty one.
 pub(crate) fn entries(folder: &Path) -> impl Iterator<Item = DirEntry> + use<> {
     fs::read_dir(folder).into_iter().flatten().flatten()
+}
+
+/// The space that these take with all in them, each file once. Without what can't be read.
+pub(crate) fn space_of(mut paths: Vec<PathBuf>) -> u64 {
+    let (mut seen, mut bytes) = (HashSet::new(), 0);
+    while let Some(path) = paths.pop() {
+        let meta = fs::symlink_metadata(&path).ok();
+        let Some(meta) = meta.filter(|meta| seen.insert(id_of(meta))) else {
+            continue;
+        };
+        bytes += on_disk(&meta);
+        if meta.is_dir() {
+            paths.extend(entries(&path).map(|entry| entry.path()));
+        }
+    }
+    bytes
 }
 
 /// The names of the folders in it, without links.

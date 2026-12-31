@@ -16,6 +16,7 @@ pub mod leftovers;
 mod names;
 pub mod platform;
 mod run;
+mod snapd;
 pub use run::end_agent;
 pub mod store;
 pub mod trash;

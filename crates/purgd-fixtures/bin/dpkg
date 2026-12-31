@@ -1,7 +1,7 @@
 #!/bin/sh
 # Stands in for dpkg. `removed` gets the names, and `dpkg-fails` lets it fail.
 root=${0%/usr/bin/dpkg}
-[ "$1 $2" = "--remove --" ] || exit 2
+case "$1 $2" in "--remove --" | "--purge --") ;; *) exit 2 ;; esac
 shift 2
 echo "$@" >> "$root/removed"
 if [ -e "$root/dpkg-fails" ]; then
@@ -12,6 +12,10 @@ if [ -e "$root/dpkg-fails" ]; then
     exit 2
 fi
 for name; do
+    case $name in linux-image-*)
+        version=${name#linux-image-}
+        rm -r "$root/boot/vmlinuz-$version" "$root/usr/lib/modules/$version" ;;
+    esac
     sed -i "/^Package: $name\$/,/^\$/s/^Status: .*/Status: deinstall ok config-files/" \
         "$root/var/lib/dpkg/status"
 done

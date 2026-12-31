@@ -4,7 +4,7 @@
 pub(crate) mod appimage;
 mod apt;
 mod dnf;
-mod flatpak;
+pub(crate) mod flatpak;
 mod leaving;
 mod package;
 pub(crate) mod pacman;

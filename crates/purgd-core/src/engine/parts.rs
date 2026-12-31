@@ -70,7 +70,7 @@ impl Found<'_> {
         if is_offered(finding) {
             return finding.entry.in_parts && cannot_move(finding).is_none();
         }
-        if finding.is_of_system() {
+        if finding.system().is_some() {
             return false;
         }
         let is_in_home = finding.path.starts_with(&self.engine.home.path);

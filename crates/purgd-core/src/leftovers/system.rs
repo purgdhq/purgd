@@ -8,17 +8,20 @@ use std::path::{Path, PathBuf};
 
 use rustix::process::{geteuid, getuid};
 
+use super::kernels::files as files_of_kernel;
 use super::{Places, filled, finding, is_plain};
 use crate::apps::pacman;
 use crate::assess::Finding;
 use crate::catalog::{BUILT_IN, Entry, System};
+use crate::clean::PlanItem;
 use crate::failure::Failure;
 use crate::platform::{entries, folders_in, id_of, on_disk};
 
 /// Where snapd listens.
 pub(crate) const SNAPD: &str = "run/snapd.socket";
 /// What the log keeps.
-const LOG: u64 = 500 * 1024 * 1024;
+const LOG: u64 = LOG_MB * 1024 * 1024;
+const LOG_MB: u64 = 500;
 /// With more, the paths could be too long for one command. The largest go first.
 const MOST_REPORTS: usize = 1000;
 /// Where crash reports are, and how their names start and end.
@@ -46,6 +49,30 @@ impl System {
         }
     }
 
+    /// What the user sees of the tool.
+    pub(crate) fn tool(self, root: &Path) -> &'static str {
+        match self {
+            Self::Flatpak => "Flatpak",
+            Self::Snap => "snapd",
+            _ => self.program(root),
+        }
+    }
+
+    /// What the program is told. snapd and Flatpak have ways of their own.
+    pub(crate) fn words(self, parts: &[String]) -> Vec<String> {
+        let words = match self {
+            Self::Apt => "clean",
+            Self::Dnf => "clean packages",
+            Self::Pacman => "-Sc --noconfirm",
+            Self::Log => &format!("--vacuum-size={LOG_MB}M"),
+            Self::Crashes => "-f --",
+            Self::Kernel => "--purge --",
+            Self::Snap | Self::Flatpak => "",
+        };
+        let words = words.split_whitespace().map(str::to_owned);
+        words.chain(parts.iter().cloned()).collect()
+    }
+
     /// flatpak only asks if the system wants it.
     pub fn needs_password(self) -> bool {
         self != Self::Flatpak && !geteuid().is_root()
@@ -64,6 +91,24 @@ impl System {
         }
         let can_ask = !self.needs_password() || tools.join("pkexec").exists();
         (!can_ask).then(|| Failure::new("Nothing here can ask for the password.", ""))
+    }
+}
+
+/// All places that the tool can make smaller, so that what is really freed can be measured.
+pub(crate) fn places_of(item: &PlanItem) -> Vec<PathBuf> {
+    let path = &item.path;
+    let around = path.parent().unwrap_or(path);
+    match item.system() {
+        Some(System::Crashes) => item.parts.iter().map(PathBuf::from).collect(),
+        // Also the store, where the files have names too.
+        Some(System::Flatpak) => vec![around.to_owned()],
+        Some(System::Kernel) => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let version = name.trim_start_matches("vmlinuz-");
+            let files = files_of_kernel(around, version).into_iter();
+            files.chain(item.elsewhere.iter().cloned()).collect()
+        }
+        _ => [vec![path.clone()], item.elsewhere.clone()].concat(),
     }
 }
 
@@ -214,7 +259,8 @@ fn crashes(root: &Path) -> Option<Finding<'static>> {
     all.sort_by_cached_key(|(path, meta)| (std::cmp::Reverse(on_disk(meta)), path.clone()));
     all.truncate(MOST_REPORTS);
     let me = getuid().as_raw();
-    let whose = match all.iter().filter(|(_, meta)| meta.uid() != me).count() {
+    let of_others = all.iter().filter(|(_, meta)| meta.uid() != me).count();
+    let whose = match of_others {
         0 => String::new(),
         1 => ". One of them isn't yours, but of the system or another user".to_owned(),
         many => format!(". {many} of them aren't yours, but of the system or other users"),
@@ -237,12 +283,17 @@ fn crashes(root: &Path) -> Option<Finding<'static>> {
     };
     let texts = [("<whose>", &*whose), ("<when>", &*when)];
     let entry = filled(&BUILT_IN.leftover.crashes, &texts);
-    let first = folders.keys().next()?.to_path_buf();
+    let size_in = |folder: &&Path| {
+        let files = all.iter().filter(|(path, _)| path.parent() == Some(folder));
+        files.map(|(_, meta)| on_disk(meta)).sum::<u64>()
+    };
+    let largest = folders.keys().copied().max_by_key(size_in)?.to_path_buf();
     let parts = all.iter().map(|(path, _)| path.to_str().map(str::to_owned));
     let parts = parts.collect::<Option<_>>()?;
     Some(Finding {
         parts,
-        ..of_files(entry, &first, all)?
+        is_of_others: of_others > 0,
+        ..of_files(entry, &largest, all)?
     })
 }
 

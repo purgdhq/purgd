@@ -160,7 +160,7 @@ impl Found<'_> {
             _ if matches!(finding.source, Source::App | Source::AppFile) => Group::App,
             _ if finding.is_main_folder() => Group::Unknown,
             Verdict::Keep | Verdict::Protected => Group::Kept,
-            _ if inside.is_none() || entry.tool_command.is_some() || finding.is_of_system() => {
+            _ if inside.is_none() || entry.tool_command.is_some() || finding.system().is_some() => {
                 Group::System
             }
             _ if is_unknown => Group::Unknown,
@@ -225,14 +225,22 @@ impl Found<'_> {
                 item.group == group && item.counts() && !item.is_locked && !item.is_copy()
             })
         };
-        let (safe, review) = (sum(Group::Safe), sum(Group::Review));
+        let safe = sum(Group::Safe);
+        let needs_look = |item: &Item| {
+            let is_review = item.group == Group::Review && !item.is_copy();
+            item.counts() && (is_review || item.finding.goes_for_good())
+        };
+        let review = sum_of(&needs_look);
+        let home = &self.engine.home.path;
+        let review_at_home =
+            sum_of(&|item| needs_look(item) && item.finding.path.starts_with(home));
         let duplicates = sum_of(&|item| item.is_copy());
         let size = |path: &Path| {
             let id = id_of(&fs::metadata(path).ok()?);
             let mut folders = self.scan.folders.iter();
             Some(folders.find(|folder| folder.id == id)?.totals.disk)
         };
-        let home = size(&self.engine.home.path).unwrap_or(0);
+        let home = size(home).unwrap_or(0);
         let trash_path = self.engine.home.data().join("Trash");
         let trash = size(&trash_path).unwrap_or(0);
         Report {
@@ -243,7 +251,8 @@ impl Found<'_> {
             duplicates,
             unknown: sum(Group::Unknown),
             trash_bytes: trash,
-            kept_bytes: home.saturating_sub(safe.bytes + review.bytes + duplicates.bytes + trash),
+            kept_bytes: home
+                .saturating_sub(safe.bytes + review_at_home.bytes + duplicates.bytes + trash),
             unchecked: &self.open.unchecked,
             unreadable: self.scan.unreadable.len() + self.scan.unreadable_sensitive,
             not_compared: self.not_compared,
@@ -354,10 +363,13 @@ impl Report<'_> {
         let folder = folder.unwrap_or_default().to_string_lossy();
         // A project can have another name than the folder that its output is in.
         let project = finding.project().and_then(|name| name.rsplit('/').next());
-        let word = id.split(['-', ':']).next().unwrap_or_default();
+        let name = id.split(':').next().unwrap_or(id);
+        let word = name.split('-').next().unwrap_or(name);
         let mut texts = [word, project.unwrap_or(&folder)];
         // Such as one of many build outputs.
-        if id.contains(':') {
+        if finding.system().is_some() {
+            texts = [name, id];
+        } else if id.contains(':') {
             texts.reverse();
         }
         let mut texts = texts.into_iter();

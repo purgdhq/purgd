@@ -15,7 +15,7 @@ use self::look::shared;
 pub(crate) use self::look::{check_unused, open_quietly, shares_all};
 use crate::apps::Leaving;
 use crate::assess::{Assessment, Finding, SameFiles, Source};
-use crate::catalog::{Catalog, Clean, Entry, Verdict};
+use crate::catalog::{Catalog, Clean, Entry, System, Verdict};
 use crate::failure::shown;
 use crate::failure::{Failure, Reason};
 use crate::platform::{FileId, OpenFiles};
@@ -56,9 +56,20 @@ impl Plan {
         going.values().sum::<u64>() + shared.map(|(_, bytes)| bytes).sum::<u64>()
     }
 
+    /// What belongs to the system. Each of these asks for the password on its own.
+    pub fn of_system(&self) -> Vec<Vec<&PlanItem>> {
+        let items: Vec<_> = self
+            .ready()
+            .filter(|item| item.system().is_some())
+            .collect();
+        let is_with = |one: &&PlanItem, other: &&PlanItem| one.system() == other.system();
+        items.chunk_by(is_with).map(<[_]>::to_vec).collect()
+    }
+
     /// Apps come first, as what belongs to them only goes once they are gone. If one stays, so does
     /// all that is its own.
-    pub(crate) fn put_apps_first(&mut self) {
+    /// What belongs to the system comes last, by its tools.
+    pub(crate) fn put_in_order(&mut self) {
         let ready = self.items.iter().filter(|item| item.step == Step::Ready);
         let leaving: Vec<_> = ready.filter_map(|item| item.itself().cloned()).collect();
         for item in self.items.iter_mut().filter(|item| item.itself().is_none()) {
@@ -72,7 +83,7 @@ impl Plan {
         }
         // Those with a package tool are removed before anything moves.
         self.items
-            .sort_by_key(|item| (!item.is_app(), item.itself().is_none()));
+            .sort_by_key(|item| (item.system(), !item.is_app(), item.itself().is_none()));
     }
 
     /// Safety rule 3: of files that are the same, one always stays, whatever a list has ticked. If
@@ -154,11 +165,22 @@ pub struct PlanItem {
     /// The app that this is, or that has to be gone before it goes.
     pub app: Option<Arc<Leaving>>,
     source: Source,
+    /// See [`Finding::parts`].
+    pub(crate) parts: Vec<String>,
+    pub(crate) elsewhere: Vec<PathBuf>,
     pub step: Step,
 }
 
 impl PlanItem {
     /// Then its package tool removes it, and it can't come back from the Trash.
+    /// Its tool removes it for good.
+    pub fn system(&self) -> Option<System> {
+        match self.entry.clean {
+            Clean::System(system) => Some(system),
+            _ => None,
+        }
+    }
+
     pub fn is_app(&self) -> bool {
         self.source == Source::App
     }
@@ -216,7 +238,9 @@ pub fn plan(
     items.sort_by_key(|(i, _)| order[*i]);
     let mut items: Vec<_> = items.into_iter().map(|(_, item)| item).collect();
     leave_out_inside(&mut items);
-    let is_ready = |item: &&mut PlanItem| item.step == Step::Ready && !item.is_app();
+    let is_ready = |item: &&mut PlanItem| {
+        item.step == Step::Ready && !item.is_app() && item.system().is_none()
+    };
     let paths = items
         .iter_mut()
         .filter(is_ready)
@@ -316,6 +340,8 @@ fn plan_item(finding: &Finding, step: Step) -> PlanItem {
         last_change: is_by_itself(finding).then_some(finding.last_change),
         app: finding.app.clone(),
         source: finding.source,
+        parts: finding.parts.clone(),
+        elsewhere: finding.elsewhere.clone(),
         step,
     }
 }
@@ -346,8 +372,12 @@ fn next_step(finding: &Finding, checks: Checks, is_asked: bool) -> Step {
         return Step::Refused(must_stay(&finding.entry));
     } else if finding.clean == Some(Clean::Tool) {
         return Step::Run(finding.entry.tool_command.clone().unwrap_or_default());
-    } else if let Some(Clean::System(_)) = finding.clean {
-        OUTSIDE
+    } else if finding.goes_for_good() {
+        return match Reason::in_use(&finding.in_use) {
+            Some(why) => Step::Refused(why),
+            None if is_asked => Step::Ready,
+            None => Step::Refused(Reason::NeedsLook),
+        };
     } else if finding.clean == Some(Clean::NeverWhole) {
         let next = "Remove what you don't need yourself.";
         return Step::Refused(Failure::new(NEVER_WHOLE, next).into());

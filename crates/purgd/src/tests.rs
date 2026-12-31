@@ -145,18 +145,15 @@ impl Demo {
         let cli = Cli::try_parse_from(words).unwrap();
         screen.options = cli.options;
         let result = obey(&cli.command.unwrap(), &self.engine, &mut screen);
-        assert!(screen.pressed.is_empty(), "not all keys were used");
         let is_done = result.unwrap_or_else(|failure| {
             // Plain ones go to stderr.
             screen.is_fancy = true;
             fail(&failure, &mut screen);
             false
         });
-        let text = String::from_utf8(output.0.take()).unwrap();
-        Shown {
-            text: without_codes(&text),
-            is_done,
-        }
+        let text = without_codes(&String::from_utf8(output.0.take()).unwrap());
+        assert!(screen.pressed.is_empty(), "keys are left:\n{text}");
+        Shown { text, is_done }
     }
 
     pub fn plain(&self, words: &str) -> Shown {
@@ -1036,8 +1033,8 @@ fn what_belongs_to_the_system_is_only_ticked_by_hand() {
     };
     assert!(last("Old kernel") && last("Older Firefox snap"));
     assert!(!last("Unused Flatpak runtimes") && !last("Podman storage"));
-    // None of it is in the sums of what purgd can clean, nor is anything inside.
-    scan.has(&["Safe 7 MB   Needs a look 4 MB"]);
+    // What purgd can clean is in the sums, but nothing inside of Podman's.
+    scan.has(&["Safe 7 MB   Needs a look 11 MB"]);
     for (item, file) in [
         ("older-firefox-snap", "var/lib/snapd/snaps/firefox_12.snap"),
         ("unused-flatpak-runtimes", &format!("{runtime}/c1/lib")),
@@ -1061,6 +1058,121 @@ fn what_belongs_to_the_system_is_only_ticked_by_hand() {
     demo.refuses("clean --yes podman-storage", &[command]);
     assert!(demo.plain("clean --yes").is_done);
     assert!(root.join(layer).join("node_modules/a").exists());
+}
+
+/// Package files, two old kernels, crash reports and something for the Trash.
+fn with_system() -> Demo {
+    use std::os::unix::fs::PermissionsExt;
+    let mut demo = Demo::with_apps();
+    demo.add(".npm/_cacache/a", 3_000_000);
+    let now = SystemTime::now();
+    let mut fixture = demo.fixture.with_tool("rm");
+    for version in ["7.0.0-1", "7.0.0-2", "7.0.0-3", "7.0.0-4"] {
+        fixture = fixture
+            .file(&format!("boot/vmlinuz-{version}"), 2_000_000, now)
+            .file(&format!("usr/lib/modules/{version}/modules.dep"), 1, now)
+            .with_package(&format!("linux-image-{version}"), "", &[]);
+    }
+    demo.fixture = fixture
+        .text("proc/sys/kernel/osrelease", "7.0.0-4")
+        .file("var/cache/apt/archives/a_1_all.deb", 30_000_000, now)
+        .file("var/crash/a.crash", 20_000_000, now);
+    for path in ["", "var", "var/crash"] {
+        let path = demo.fixture.root().join(path);
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    demo
+}
+
+/// Safety rules 2 and 3: what can't be undone is named, with the number of passwords.
+#[test]
+fn the_question_says_what_goes_for_good() {
+    let demo = with_system();
+    let root = demo.fixture.root();
+    let all = "clean npm-cache apt-package-files crash-reports";
+    let ticks = [Key::Escape, Key::Down, SPACE, Key::Down, SPACE];
+    let shown = demo.show(all, Some(100), &[&ticks[..], &[CLEAN, LEAVE]].concat());
+    shown.has(&[
+        "          3 MB   npm cache\n",
+        "    !    30 MB   APT package files  for good\n",
+        "    !    20 MB   Crash reports      for good\n",
+        "?  Clean 3 items, 53 MB?\n",
+        "   2 of them need your password, one after the other, and can't be undone.\n",
+        "  [ Clean ]    Cancel",
+    ]);
+    assert!(root.join("var/crash/a.crash").exists());
+
+    let shown = demo.show(all, Some(100), &[&ticks[..], &[CLEAN, YES]].concat());
+    shown.has(&[
+        "·  apt-get deletes APT package files for good. If your system asks",
+        "    ✓    30 MB   APT package files  for good\n",
+        "✓  Cleaned 3 items, 53 MB\n",
+    ]);
+    assert!(shown.is_done && !root.join("var/crash/a.crash").exists());
+    assert!(!root.join("var/cache/apt/archives/a_1_all.deb").exists());
+    demo.plain("history").has(&[
+        "Freed 50 MB in total",
+        "Deleted APT package files for good",
+        "npm cache",
+    ]);
+
+    // Two kernels are one command, so one password.
+    let keys = [SPACE, Key::Down, SPACE, CLEAN, YES];
+    let kernels =
+        ["1", "2"].map(|i| format!("old-kernel:{}/boot/vmlinuz-7.0.0-{i}", root.display()));
+    let shown = demo.show(&format!("clean {}", kernels.join(" ")), Some(200), &keys);
+    shown.has(&[
+        "?  Clean 2 items, 4 MB?\n   This needs your password and can't be undone.\n",
+        "·  dpkg deletes Old kernel",
+    ]);
+    demo.plain("history").has(&["Deleted 2 items for good"]);
+}
+
+/// The rest is done, and purgd says it in one line.
+#[test]
+fn a_no_to_the_password_is_one_line() {
+    let demo = with_system();
+    let root = demo.fixture.root();
+    fs::write(root.join("password"), "echo >> \"$root/asked\"; exit 126").unwrap();
+    let keys = [Key::Escape, Key::Down, SPACE, Key::Down, SPACE, CLEAN, YES];
+    let shown = demo.show(
+        "clean npm-cache apt-package-files crash-reports",
+        Some(100),
+        &keys,
+    );
+    shown.has(&[
+        "✓  Cleaned 1 item, 3 MB\n",
+        "!  The question for the password was cancelled, so 2 items stay.\n",
+    ]);
+    assert!(
+        !shown.is_done && !shown.text.contains('✕'),
+        "{}",
+        shown.text
+    );
+    assert_eq!(fs::read_to_string(root.join("asked")).unwrap().len(), 1);
+    assert!(root.join("var/crash/a.crash").exists() && !demo.path(".npm/_cacache").exists());
+
+    let keys = [SPACE, CLEAN, YES];
+    let shown = demo.show("clean crash-reports", Some(100), &keys);
+    shown.has(&["Nothing was cleaned.", "cancelled, so 1 item stays.\n"]);
+}
+
+#[test]
+fn for_good_is_never_without_a_yes_and_the_card_names_the_item() {
+    let demo = with_system();
+    let root = demo.fixture.root();
+    demo.plain("clean --yes");
+    demo.refuses(
+        "clean --yes crash-reports",
+        &["Needs a look first: purgd explain crash-reports"],
+    );
+    demo.refuses("clean apt-package-files", &["Needs a look first"]);
+    assert!(root.join("var/crash/a.crash").exists());
+    assert!(root.join("var/cache/apt/archives/a_1_all.deb").exists());
+    demo.plain("explain crash-reports")
+        .has(&["purgd clean crash-reports"]);
+    demo.plain("explain apt-package-files")
+        .has(&["purgd clean apt-package-files"]);
 }
 
 #[test]

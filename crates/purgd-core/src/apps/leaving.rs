@@ -37,7 +37,7 @@ impl Leaving {
             Tool::Dnf => dnf::remove(&parts, computer.root, on_start),
             Tool::Pacman => pacman::remove(&parts, computer.root, on_start),
             Tool::Snap => snap::remove(package, computer.root, on_start),
-            _ => flatpak::remove(&parts, *tool, computer.root, on_start),
+            _ => flatpak::remove(&parts, *tool, true, computer.root, on_start),
         };
         let ended = ended.map_err(|error| Failure::new(format!("{error}."), ""))?;
         if ended.code == Some(0) && !self.app.is_there(computer) {
@@ -74,32 +74,7 @@ impl Leaving {
 
     fn why_it_stayed(&self, ended: Ended) -> Failure {
         let App { name, tool, .. } = &self.app;
-        let command = tool.command(&self.app.package);
-        let refused = |error| Failure::with_command(error, "Remove it yourself.", &*command);
-        match ended {
-            // What pkexec says if the user cancels, or may not do this.
-            Ended {
-                code: Some(126),
-                is_started: false,
-                ..
-            } => Failure::new("The question for the password was cancelled.", ""),
-            Ended {
-                has_no_agent: true, ..
-            } => refused("Nothing here can ask for the password."),
-            Ended {
-                code: Some(127),
-                is_started: false,
-                ..
-            } => refused("Your system didn't allow it."),
-            Ended { code: None, .. } => Failure::new("It was stopped.", ""),
-            Ended { complaint, .. } => {
-                let error = format!("{} couldn't remove {name}.", tool.name());
-                let next = match complaint.trim_end_matches('.') {
-                    "" => "See what it says.".to_owned(),
-                    complaint => format!("{complaint}. See all of it."),
-                };
-                Failure::with_command(error, next, command)
-            }
-        }
+        let error = format!("{} couldn't remove {name}.", tool.name());
+        ended.why_not(error, tool.command(&self.app.package))
     }
 }

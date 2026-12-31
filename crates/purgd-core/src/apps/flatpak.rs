@@ -103,9 +103,10 @@ pub(super) fn left(computer: Computer) -> impl Iterator<Item = App> {
 }
 
 /// It asks for the password itself if it needs one. Not with `--noninteractive`: then it can't.
-pub(super) fn remove(
+pub(crate) fn remove(
     parts: &[String],
     tool: Tool,
+    with_related: bool,
     root: &Path,
     on_start: &dyn Fn(),
 ) -> io::Result<Ended> {
@@ -113,7 +114,9 @@ pub(super) fn remove(
         Tool::FlatpakUser => ("--user", Some("flatpak")),
         _ => ("--system", None),
     };
-    let words = with_parts(&["uninstall", "--assumeyes", option], parts);
+    let related: &[&str] = if with_related { &[] } else { &["--no-related"] };
+    let words = [&["uninstall", "--assumeyes", option], related].concat();
+    let words = with_parts(&words, parts);
     let tools = root.join("usr/bin");
     let ended = in_terminal(&tools.join("flatpak"), &words, real, on_start)?;
     // Without a window it can't ask for the password itself. As root it needs no permission.

@@ -194,7 +194,7 @@ impl Found<'_> {
                 let why = "purgd can't clean this itself, but";
                 return Some(format!("{why} \"{command}\" can."));
             }
-            (Group::System, None) if finding.is_of_system() => return finding.reason.clone(),
+            (Group::System, None) if finding.system().is_some() => return finding.reason.clone(),
             (Group::System, None) => return Some(OUTSIDE.to_owned()),
             _ => item.cannot_move?,
         };

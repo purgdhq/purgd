@@ -14,7 +14,7 @@ use crate::failure::Failure;
 pub use distro::Family;
 pub use files::FileId;
 pub(crate) use files::{FileState, entries, folders_in, id_of, stat};
-pub(crate) use files::{is_folder, is_hidden, is_missing, modified, on_disk};
+pub(crate) use files::{is_folder, is_hidden, is_missing, modified, on_disk, space_of};
 pub use home::Home;
 pub(crate) use home::PEOPLE;
 pub use mounts::{Mount, MountKind, current_mounts, parse_mounts, used_on};

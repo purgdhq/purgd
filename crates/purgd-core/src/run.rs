@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use rustix::fs::{MemfdFlags, memfd_create};
 use rustix::process::{Pid, Signal, geteuid, kill_process, kill_process_group};
 
+use crate::failure::Failure;
 use crate::walker::clock;
 
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -209,21 +210,61 @@ pub(crate) struct Ended {
     pub has_no_agent: bool,
 }
 
-/// Asks for the password in the terminal, for a `pkexec` that purgd starts.
-struct Agent;
+impl Ended {
+    /// Whether nobody entered the right password, so that it isn't worth asking again.
+    pub fn is_refused(&self) -> bool {
+        self.has_no_agent || !self.is_started && matches!(self.code, None | Some(126 | 127))
+    }
+
+    /// Why it failed. `error` says what it couldn't do, and the user can run `command` instead.
+    pub fn why_not(self, error: String, command: String) -> Failure {
+        let refused = |error| Failure::with_command(error, "Do it yourself.", &*command);
+        match self {
+            // What pkexec says if the user cancels, or may not do this.
+            Self {
+                code: Some(126),
+                is_started: false,
+                ..
+            } => Failure::new(CANCELLED, ""),
+            Self {
+                has_no_agent: true, ..
+            } => refused("Nothing here can ask for the password."),
+            Self {
+                code: Some(127),
+                is_started: false,
+                ..
+            } => refused(NOT_ALLOWED),
+            Self { code: None, .. } => Failure::new("It was stopped.", ""),
+            Self { complaint, .. } => {
+                let next = match complaint.trim_end_matches('.') {
+                    "" => "See what it says.".to_owned(),
+                    complaint => format!("{complaint}. See all of it."),
+                };
+                Failure::with_command(error, next, command)
+            }
+        }
+    }
+}
+
+pub(crate) const CANCELLED: &str = "The question for the password was cancelled.";
+pub(crate) const NOT_ALLOWED: &str = "Your system didn't allow it.";
+
+/// Asks for the password in the terminal, for what purgd starts or asks.
+pub(crate) struct Agent;
 
 static AGENT: Mutex<Option<Child>> = Mutex::new(None);
 
 impl Agent {
     /// `None` if it can't ask here. Not the one inside `pkexec`: that runs as root, and newer
     /// versions of polkit then refuse the right password.
-    fn start(program: &Path) -> Option<Self> {
+    fn start(program: &Path, words: &[&str]) -> Option<Self> {
         // Held, so that a signal can't come before anybody knows of it.
         let mut known = lock(&AGENT);
         let mut agent = Command::new(program)
             .args(["--process", &process::id().to_string()])
             // It closes this once it is ready.
             .args(["--notify-fd", "1"])
+            .args(words)
             .current_dir("/")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -242,6 +283,16 @@ impl Agent {
         });
         receiver.recv_timeout(MOST_WAIT).ok()?;
         Some(agent)
+    }
+}
+
+impl Agent {
+    /// For a service that purgd asks. The desktop comes first, if it can ask.
+    pub fn for_service(tools: &Path) -> Option<Self> {
+        match geteuid().is_root() {
+            true => None,
+            false => Self::start(&tools.join("pkttyagent"), &["--fallback"]),
+        }
     }
 }
 
@@ -289,7 +340,7 @@ pub(crate) fn as_root(
     if ended.is_started || !ended.complaint.contains("No authentication agent found") {
         return Ok(ended);
     }
-    match Agent::start(&tools.join("pkttyagent")) {
+    match Agent::start(&tools.join("pkttyagent"), &[]) {
         Some(_agent) => ask(),
         None => Ok(Ended {
             has_no_agent: true,

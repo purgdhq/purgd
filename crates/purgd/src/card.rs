@@ -28,7 +28,7 @@ pub fn card(
     };
     let head = head(name, state, finding.freed, screen);
     let inside = match matches!(group, Group::Review | Group::Unknown | Group::Immovable)
-        || finding.is_of_system()
+        || finding.system().is_some()
         || screen.options.verbose
     {
         true => inside(details, screen),
@@ -63,7 +63,7 @@ fn about(
             "Why not"
         };
         about.push(fact(name, sentence(why)));
-    } else if group == Group::Review || finding.is_of_system() {
+    } else if group == Group::Review || finding.system().is_some() {
         let why = finding.reason.as_deref().or(entry.condition.as_deref());
         let why = why.unwrap_or("Only you know whether you still need it.");
         about.push(fact("Why not safe", sentence(why)));
@@ -76,7 +76,7 @@ fn about(
         };
         about.push(fact(name, sentence(&entry.if_removed)));
     }
-    if finding.is_of_system() && details.why_not.is_none() {
+    if finding.system().is_some() && details.why_not.is_none() {
         about.push(more("It goes for good, and not to the Trash.".to_owned()));
     }
     // A row around others has none.

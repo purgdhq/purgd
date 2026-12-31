@@ -2,6 +2,7 @@
 # Stands in for pacman. Lines of `pacman-needs` have a package and one that needs it, and
 # `pacman-holds` lets it hold everything. `removed` gets the names.
 root=${0%/usr/bin/pacman}
+[ "$*" != "-Sc --noconfirm" ] || exec rm -f "$root"/var/cache/pacman/pkg/gone-*
 is_simulated=
 [ "$1 $2 $3 $4" != "-R --print --print-format %n" ] || { is_simulated=1; shift 3; }
 [ "$2 $3" = "--noconfirm --" ] || exit 2

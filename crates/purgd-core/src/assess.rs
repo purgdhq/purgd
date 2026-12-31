@@ -11,7 +11,7 @@ use std::{iter, mem};
 use serde::{Deserialize, Serialize};
 
 use crate::apps::Leaving;
-use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, Verdict};
+use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, System, Verdict};
 use crate::failure::shown;
 use crate::platform::{FileId, OpenFiles, is_hidden};
 use crate::unknown;
@@ -103,6 +103,9 @@ pub struct Finding<'a> {
     /// What the tool of the system is told to remove: paths, packages or runtimes.
     #[serde(skip)]
     pub parts: Vec<String>,
+    /// Some of it was made by other users, or by the system.
+    #[serde(skip)]
+    pub is_of_others: bool,
     /// Programs that have something in it open, or work there. That was during the scan, so
     /// cleaning has to check every file again.
     #[serde(skip)]
@@ -231,6 +234,7 @@ impl<'a> Finding<'a> {
             outer: None,
             elsewhere: Vec::new(),
             parts: Vec::new(),
+            is_of_others: false,
             in_use: BTreeSet::new(),
             app: None,
         }
@@ -242,12 +246,20 @@ impl<'a> Finding<'a> {
     }
 
     /// Then only a tool of the system can remove it, for good.
-    pub fn is_of_system(&self) -> bool {
-        matches!(self.entry.clean, Clean::System(_))
+    pub fn system(&self) -> Option<System> {
+        match self.entry.clean {
+            Clean::System(system) => Some(system),
+            _ => None,
+        }
+    }
+
+    /// Whether its tool can remove it here.
+    pub fn goes_for_good(&self) -> bool {
+        matches!(self.clean, Some(Clean::System(_)))
     }
 
     pub fn needs_password(&self) -> bool {
-        matches!(self.clean, Some(Clean::System(system)) if system.needs_password())
+        self.goes_for_good() && self.system().is_some_and(System::needs_password)
     }
 
     /// Its name without the end that tells it apart.

@@ -55,7 +55,7 @@ impl Report<'_> {
             let has_something = match item.group {
                 Group::Unknown => !item.is_locked,
                 Group::System => {
-                    item.finding.entry.tool_command.is_some() || item.finding.is_of_system()
+                    item.finding.entry.tool_command.is_some() || item.finding.system().is_some()
                 }
                 _ => false,
             };

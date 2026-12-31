@@ -2,6 +2,7 @@
 # Stands in for dnf5. Lines of `dnf-needs` have a package and one that needs it. `dnf-refuses` lets
 # it refuse everything. `removed` gets what goes.
 root=${0%/usr/bin/dnf5}
+[ "$*" != "clean packages" ] || exec rm -f "$root"/var/cache/libdnf5/*/packages/*.rpm
 [ "$1 $2 $3" = "remove -y --no-autoremove" ] || exit 2
 shift 3
 store=

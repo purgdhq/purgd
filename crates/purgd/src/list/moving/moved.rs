@@ -26,6 +26,8 @@ struct Gone<'l> {
     apps: Vec<&'l Leaving>,
     /// Free again, also from the apps.
     bytes: u64,
+    /// Why the rest wasn't tried, if it isn't the user who stopped it.
+    refusal: Option<Failure>,
 }
 
 impl Gone<'_> {
@@ -41,7 +43,9 @@ impl Gone<'_> {
     /// Whether all of it went.
     fn is_whole(&self) -> bool {
         let mut results = self.results.iter();
-        self.refused.is_empty() && results.all(|action| action.result == Status::Done)
+        self.refused.is_empty()
+            && self.refusal.is_none()
+            && results.all(|action| action.result == Status::Done)
     }
 }
 
@@ -55,10 +59,12 @@ impl List<'_> {
     ) -> Outcome {
         let has_list = screen.has_room_for_more();
         let mut results = self.remove_apps(going, has_list, engine, screen)?;
-        if results.len() < going.plan.ready().count() {
+        let mut files = going.plan.ready().filter(|item| !item.is_app());
+        if files.any(|item| item.system().is_none()) {
             results.extend(self.move_files(going, has_list, results.len(), engine, screen)?);
         }
-        let gone = self.gone(going, results);
+        let refusal = self.clean_system(going, has_list, &mut results, engine, screen);
+        let gone = self.gone(going, results, refusal);
         if screen.options.json {
             screen.json(&self.gone_as_json(&gone));
             return Ok(gone.is_whole());
@@ -103,23 +109,57 @@ impl List<'_> {
                 break;
             }
             let app = item.app.iter().map(|app| &app.app);
-            let texts = app.map(|app| {
-                let text = format!("{} removes {}.", app.tool.name(), app.name);
-                let more = " If your system asks for your password, purgd never sees it.";
-                vec![dim("·  "), bold(text), dim(more)]
-            });
-            let text: Vec<Line> = texts.collect();
-            let picture = |screen: &Screen| {
-                let width = screen.width.saturating_sub(1);
-                let lines = text.iter().cloned();
-                let lines = lines.flat_map(|line| screen.fold(line, width)).collect();
-                self.with_rows(going, has_list, lines, screen)
-            };
+            let texts = app.map(|app| format!("{} removes {}.", app.tool.name(), app.name));
+            let text = texts.collect::<String>();
+            let picture = |screen: &Screen| self.lent(going, has_list, &text, screen);
             let action = screen.lend(&engine.stop, &picture, |start| engine.remove(item, start))?;
             going.moves.set(results.len(), &action.result);
             results.push(action);
         }
         Ok(results)
+    }
+
+    /// While another program does this, which can ask for the password.
+    fn lent(&self, going: &Going, has_list: bool, text: &str, screen: &Screen) -> Vec<Line> {
+        let more = " If your system asks for your password, purgd never sees it.";
+        let line = vec![dim("·  "), bold(text), dim(more)];
+        let lines = screen.fold(line, screen.width.saturating_sub(1));
+        self.with_rows(going, has_list, lines, screen)
+    }
+
+    /// What is last in the plan. Returns why it ended early: after a no to one password, purgd
+    /// doesn't ask for the others.
+    fn clean_system(
+        &self,
+        going: &Going,
+        has_list: bool,
+        results: &mut Vec<Action>,
+        engine: &Engine,
+        screen: &mut Screen,
+    ) -> Option<Failure> {
+        for items in going.plan.of_system() {
+            if screen.is_stopped {
+                break;
+            }
+            let all: Vec<_> = items.iter().map(|item| item.entry.name.clone()).collect();
+            let (tool, all) = (engine.tool_for(items[0]), names(&all, FEW, " and "));
+            let text = format!("{tool} deletes {all} for good.");
+            let picture = |screen: &Screen| self.lent(going, has_list, &text, screen);
+            let cleaned = screen.lend(&engine.stop, &picture, |start| {
+                engine.clean_system(&items, start)
+            });
+            for action in cleaned.actions {
+                match action.result {
+                    Status::Done => going.moves.set_freed(results.len(), action.bytes),
+                    _ => going.moves.set(results.len(), &action.result),
+                }
+                results.push(action);
+            }
+            if cleaned.refusal.is_some() {
+                return cleaned.refusal.filter(|_| !screen.is_stopped);
+            }
+        }
+        None
     }
 
     /// What is after the `apps` in the plan.
@@ -145,7 +185,12 @@ impl List<'_> {
         })
     }
 
-    fn gone<'l>(&'l self, going: &'l Going, results: Vec<Action>) -> Gone<'l> {
+    fn gone<'l>(
+        &'l self,
+        going: &'l Going,
+        results: Vec<Action>,
+        refusal: Option<Failure>,
+    ) -> Gone<'l> {
         let failed = results.iter().filter_map(|action| match &action.result {
             Status::Failed(why) => Some((action.path.clone(), why.clone().into())),
             _ => None,
@@ -157,8 +202,19 @@ impl List<'_> {
             results,
             apps: Vec::new(),
             bytes: 0,
+            refusal,
         };
-        gone.bytes = self.bytes(going, |number| gone.is_done(number));
+        // Of what went for good it was measured.
+        let is_measured = |number: usize| {
+            let action = gone.results.get(number);
+            action.is_some_and(|action| action.what == Kind::Delete)
+        };
+        let measured = gone
+            .results
+            .iter()
+            .filter(|action| action.what == Kind::Delete);
+        gone.bytes = measured.map(|action| action.bytes).sum::<u64>()
+            + self.bytes(going, |number| gone.is_done(number) && !is_measured(number));
         let done = going.nodes.iter().enumerate();
         let done = done.filter(|(number, _)| gone.is_done(*number));
         gone.apps = done.filter_map(|(_, i)| self.app_of(*i)).collect();
@@ -196,7 +252,11 @@ impl List<'_> {
                 let apps: Vec<_> = gone.apps.iter().map(|app| app.app.name.clone()).collect();
                 format!("Removed {}, {bytes}", names(&apps, FEW, " and "))
             }
+            0 if self.goes_for_good(gone.going) => return vec![bold("Nothing was cleaned.")],
             0 => return vec![bold("Nothing was moved.")],
+            _ if self.goes_for_good(gone.going) => {
+                format!("Cleaned {}, {bytes}", count(items, "item"))
+            }
             _ => format!("Moved {bytes}, {} to the Trash", count(items, "item")),
         };
         vec![green("✓  "), bold(text)]
@@ -227,7 +287,15 @@ impl List<'_> {
             });
             screen.few(&red("✕  "), stayed.collect(), "left as is.");
         }
-        match gone.not_tried().count() {
+        let left = gone.not_tried().count();
+        if let Some(why) = &gone.refusal {
+            let stays = if left == 1 { "stays" } else { "stay" };
+            let why = why.error.trim_end_matches('.');
+            let text = format!("{why}, so {} {stays}.", count(left, "item"));
+            screen.warn(text);
+            return screen.warn_unlogged(&gone.results);
+        }
+        match left {
             0 => {}
             1 => screen.warn("Stopped. 1 item stays where it was."),
             left => screen.warn(format!(

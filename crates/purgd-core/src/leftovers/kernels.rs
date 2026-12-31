@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::system::packages_of_kernel;
 use super::{Inside, Places, filled, finding, is_plain};
@@ -93,6 +93,12 @@ fn has_to_stay(version: &str, packages: &[Installed]) -> bool {
         })
 }
 
+/// Next to its folders of modules and headers.
+pub(super) fn files(boot: &Path, version: &str) -> [PathBuf; 4] {
+    let names = ["vmlinuz", "initrd.img", "System.map", "config"];
+    names.map(|name| boot.join(format!("{name}-{version}")))
+}
+
 fn item(
     version: &str,
     running: &str,
@@ -100,8 +106,7 @@ fn item(
     scan: &Scan,
     catalog: &Catalog,
 ) -> Option<Finding<'static>> {
-    let files = ["vmlinuz", "initrd.img", "System.map", "config"];
-    let files = files.map(|name| places.root.join(format!("boot/{name}-{version}")));
+    let files = files(&places.root.join("boot"), version);
     let folders = ["lib/modules/", "src/linux-headers-"];
     let folders = folders.map(|start| places.root.join(format!("usr/{start}{version}")));
     if files

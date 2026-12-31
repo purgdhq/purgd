@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for journalctl: only the files that end with "~" go.
+[ "$*" = "--vacuum-size=500M" ] || exit 2
+rm "${0%/usr/bin/journalctl}"/var/log/journal/*/*~

@@ -11,6 +11,7 @@ mod report;
 mod rows;
 mod saved;
 mod scan;
+mod system;
 mod trash;
 mod update;
 
@@ -29,6 +30,7 @@ pub use self::remove::Leaver;
 pub use self::report::{Group, Item, Report, Rule, Sum};
 pub use self::rows::{Around, Holds, Kept, Row, SMALL, Shared};
 pub use self::scan::Progress;
+pub use self::system::Cleaned;
 pub use self::trash::Trashed;
 pub use self::update::Version;
 pub use crate::apps::{App, Data, Leaving, Tool};

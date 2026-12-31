@@ -1,6 +1,11 @@
 #!/bin/sh
 # Stands in for flatpak. With `no-window` it only works as root.
 root=${0%/usr/bin/flatpak}
+case $* in "uninstall --assumeyes --user --no-related runtime/"*)
+    shift 4
+    for name; do rm -r "$root/me/.local/share/flatpak/$name"; done
+    exit
+esac
 [ "$1 $2 $3" = "uninstall --assumeyes --system" ] || exit 2
 if [ -e "$root/no-window" ] && [ -z "$IS_ROOT" ]; then
     echo "error: Flatpak system operation Uninstall not allowed for user" >&2

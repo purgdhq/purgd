@@ -71,6 +71,7 @@ struct One {
     size_incomplete: bool,
     outer: Option<usize>,
     in_use: BTreeSet<String>,
+    is_of_others: bool,
 }
 
 impl From<&Path> for Name {
@@ -122,6 +123,7 @@ impl One {
             size_incomplete: finding.size_incomplete,
             outer,
             in_use: finding.in_use.clone(),
+            is_of_others: finding.is_of_others,
         }
     }
 
@@ -152,6 +154,7 @@ impl One {
             size_incomplete: self.size_incomplete,
             outer: self.outer,
             in_use: self.in_use,
+            is_of_others: self.is_of_others,
             ..Finding::new(self.source, entry, path, self.id, self.freed, self.newest)
         }
     }

@@ -141,7 +141,7 @@ impl<'a> Found<'a> {
         for same in [same, &self.assessment.same] {
             plan.keep_one_of(same, &self.engine.home.path);
         }
-        plan.put_apps_first();
+        plan.put_in_order();
         plan
     }
 }

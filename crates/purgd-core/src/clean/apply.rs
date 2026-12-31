@@ -36,7 +36,10 @@ pub fn apply(
     // can have another name too.
     let mut touched: HashSet<FileId> = HashSet::new();
     let mut all = Vec::new();
-    for item in plan.ready().filter(|item| !item.is_app()) {
+    for item in plan
+        .ready()
+        .filter(|item| !item.is_app() && item.system().is_none())
+    {
         if stop.load(Ordering::Relaxed) {
             break;
         }

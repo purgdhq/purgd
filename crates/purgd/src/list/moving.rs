@@ -4,8 +4,11 @@ mod moved;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::env;
 use std::path::{Path, PathBuf};
 
+use purgd_core::assess::Finding;
+use purgd_core::catalog::System;
 use purgd_core::clean::{Plan, Step};
 use purgd_core::engine::{Failure, Group, Holds, Leaving, Reason};
 use purgd_core::store::Action;
@@ -97,7 +100,8 @@ impl List<'_> {
         let mut rows: Vec<_> = sum(&mut ready.iter().copied()).into_iter().collect();
         rows.sort_by_key(|(i, _)| {
             let rank = match self.tree.group(*i) {
-                Group::Unknown => 3,
+                Group::Unknown => 4,
+                Group::System => 3,
                 Group::Review => 2,
                 _ if self.tree.is_app(*i) => 0,
                 _ => 1,
@@ -146,8 +150,14 @@ impl List<'_> {
             Row {
                 bytes,
                 name,
-                note: self.kept_in(i, screen).unwrap_or_default(),
-                needs_look: matches!(self.tree.group(i), Group::Review | Group::Unknown),
+                note: match self.tree.finding(i).system() {
+                    Some(_) => "for good".to_owned(),
+                    None => self.kept_in(i, screen).unwrap_or_default(),
+                },
+                needs_look: matches!(
+                    self.tree.group(i),
+                    Group::Review | Group::System | Group::Unknown
+                ),
             }
         });
         rows.collect()
@@ -267,6 +277,7 @@ impl List<'_> {
             false => self.apps_in(going),
         };
         let (yes, keep) = match apps.len() {
+            0 if self.goes_for_good(going) => ("Clean", ""),
             0 => ("Move to Trash", ""),
             1 => ("Remove", "Keep its data"),
             _ => ("Remove", "Keep their data"),
@@ -306,6 +317,10 @@ impl List<'_> {
         let has_profile = files.iter().any(has_profile);
         if apps.is_empty() {
             let what = format!("{}, {bytes}", count(going.moves.len(), "item"));
+            if self.goes_for_good(going) {
+                let question = vec![plain("Clean "), bold(what), plain("?")];
+                return (question, self.about_system(going));
+            }
             let question = vec![plain("Move "), bold(what), plain(" to the Trash?")];
             let more = match has_profile {
                 true => "With bookmarks and saved passwords.",
@@ -346,10 +361,79 @@ impl List<'_> {
         (question, more)
     }
 
+    fn goes_for_good(&self, going: &Going) -> bool {
+        let mut nodes = going.nodes.iter();
+        nodes.any(|i| self.tree.finding(*i).goes_for_good())
+    }
+
+    /// How often the system asks for the password, and what can't be undone.
+    fn about_system(&self, going: &Going) -> String {
+        let findings = going.nodes.iter().map(|i| self.tree.finding(*i));
+        let for_good: Vec<_> = findings.filter(|finding| finding.goes_for_good()).collect();
+        let asked = for_good.iter().filter(|finding| finding.needs_password());
+        let asked: Vec<_> = asked.filter_map(|finding| finding.system()).collect();
+        let rounds: HashSet<_> = asked.iter().collect();
+        let is_snap = |finding: &&&Finding| finding.system() == Some(System::Snap);
+        let snaps = for_good.iter().filter(is_snap).count();
+        // Without a screen of its own, polkit asks for each of them.
+        let more = match env::var_os("SSH_CONNECTION") {
+            Some(_) if !asked.is_empty() => snaps.saturating_sub(1),
+            _ => 0,
+        };
+        let mut text = for_good_text(
+            going.moves.len(),
+            for_good.len(),
+            asked.len(),
+            rounds.len() + more,
+        );
+        if snaps > 0 {
+            let snaps = if snaps == 1 {
+                "The snap goes"
+            } else {
+                "The snaps go"
+            };
+            text += &format!(" {snaps} with the app data saved with it.");
+        }
+        if for_good.iter().any(|finding| finding.is_of_others) {
+            text += " Some of the crash reports aren't yours.";
+        }
+        text
+    }
+
     /// The names of the apps that go.
     fn apps_in(&self, going: &Going) -> Vec<String> {
         let apps = going.nodes.iter().filter_map(|i| self.app_of(*i));
         apps.map(|app| app.app.name.clone()).collect()
+    }
+}
+
+/// Of `all` items, so many go `for_good` and need the password, which is `asked` so many times.
+fn for_good_text(all: usize, for_good: usize, with_password: usize, asked: usize) -> String {
+    let of_them = |number: usize| match number {
+        _ if number == all => "This".to_owned(),
+        1 => "One of them".to_owned(),
+        _ => format!("{number} of them"),
+    };
+    let who = of_them(with_password);
+    let need = if with_password == 1 || with_password == all {
+        "needs"
+    } else {
+        "need"
+    };
+    let often = match asked {
+        0 | 1 => String::new(),
+        _ if asked == with_password => ", one after the other,".to_owned(),
+        _ => format!(", {asked} times,"),
+    };
+    match with_password {
+        0 => format!("{} can't be undone.", of_them(for_good)),
+        _ if with_password == for_good => {
+            format!("{who} {need} your password{often} and can't be undone.")
+        }
+        _ => {
+            let often = often.trim_end_matches(',');
+            format!("{who} {need} your password{often}, and {for_good} can't be undone.")
+        }
     }
 }
 
@@ -371,4 +455,43 @@ pub fn as_json(bytes: u64, moved: &[&Action], left: &[(PathBuf, Reason)]) -> ser
     );
     let left: Vec<_> = left.collect();
     json!({ "moved_bytes": bytes, "moved": moved, "left": left })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::for_good_text;
+
+    #[test]
+    fn the_question_counts_passwords() {
+        for (numbers, text) in [
+            (
+                (1, 1, 1, 1),
+                "This needs your password and can't be undone.",
+            ),
+            (
+                (4, 1, 1, 1),
+                "One of them needs your password and can't be undone.",
+            ),
+            (
+                (4, 3, 3, 1),
+                "3 of them need your password and can't be undone.",
+            ),
+            (
+                (4, 3, 3, 2),
+                "3 of them need your password, 2 times, and can't be undone.",
+            ),
+            (
+                (3, 3, 3, 3),
+                "This needs your password, one after the other, and can't be undone.",
+            ),
+            (
+                (3, 2, 1, 1),
+                "One of them needs your password, and 2 can't be undone.",
+            ),
+            ((3, 1, 0, 0), "One of them can't be undone."),
+        ] {
+            let (all, for_good, with_password, asked) = numbers;
+            assert_eq!(for_good_text(all, for_good, with_password, asked), text);
+        }
+    }
 }

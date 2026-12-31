@@ -2292,6 +2292,40 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     assert!(!shown.text.contains("Path "), "{}", shown.text);
 }
 
+/// Safety rule 3: the question says what is in the profile of a browser, and `--yes` keeps it.
+#[test]
+fn a_browser_profile_only_goes_with_a_yes_to_what_is_in_it() {
+    let secret = ".config/net.imput.helium/Default/Login Data";
+    let browser = || {
+        let mut demo = Demo::with_apps();
+        demo.fixture = demo
+            .fixture
+            .with_package("helium-bin", "", &["/usr/bin/helium"])
+            .with_entry("helium", "Name=Helium\nExec=/usr/bin/helium");
+        demo.add(secret, 4_000_000);
+        demo
+    };
+    let warning = "Its files go to the Trash, with bookmarks and saved passwords.";
+    let demo = browser();
+    let shown = demo.show("remove helium", Some(90), &[LEAVE]);
+    shown.has(&["          4 MB   Helium profile  kept\n"]);
+    assert!(!shown.text.contains(warning) && !shown.text.contains("Login Data"));
+    demo.plain("remove helium --yes");
+    assert!(demo.path(secret).exists());
+    // What it left, later.
+    demo.show("remove", Some(90), &[SPACE, CLEAN, LEAVE])
+        .has(&["Helium profile", "With bookmarks and saved passwords."]);
+    assert!(demo.path(secret).exists());
+
+    let demo = browser();
+    let shown = demo.show("remove helium", Some(90), &[Key::Right, YES]);
+    shown.has(&["   Helium profile\n", warning]);
+    assert!(shown.is_done && !demo.path(secret).exists());
+    let shown = demo.show("trash", Some(90), &[Key::Right, YES, LEAVE]);
+    shown.has(&["Helium profile"]);
+    assert!(!shown.text.contains("Login Data"), "{}", shown.text);
+}
+
 /// Safety rule 3: what needs a look only goes with the button that says so.
 #[test]
 fn the_question_can_keep_the_data_of_an_app() {

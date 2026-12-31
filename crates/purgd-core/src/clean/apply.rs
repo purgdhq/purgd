@@ -254,11 +254,11 @@ fn check_of_app(
     if is_place || !is_beside && !places.any(|place| path.starts_with(place)) {
         return Err(Failure::new("It isn't a folder of an app.", "").into());
     }
-    let mut stays = catalog.kept_of_app(path).cloned();
+    let mut stays = catalog.kept_from_app(path).cloned();
     check_all(path, open, stop, &mut |inside, _| {
         let name = inside.file_name().unwrap_or_default();
         if stays.is_none() && catalog.has_name(name) {
-            stays = catalog.kept_of_app(inside).cloned();
+            stays = catalog.kept_from_app(inside).cloned();
         }
     })?;
     stays.map_or(Ok(()), |entry| Err(must_stay(&entry)))

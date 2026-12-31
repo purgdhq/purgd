@@ -168,9 +168,12 @@ fn built_in_entries_are_complete() {
 fn every_sensitive_folder_is_protected() {
     let catalog = built_in(Family::Unknown);
     for group in tables("sensitive") {
-        let texts = |key: &str| -> Vec<String> { group[key].clone().try_into().unwrap() };
+        let texts = |key: &str| -> Vec<String> {
+            let texts = group.get(key).cloned();
+            texts.map_or_else(Vec::new, |texts| texts.try_into().unwrap())
+        };
         for place in texts("in") {
-            for name in texts("names") {
+            for name in [texts("names"), texts("browsers")].concat() {
                 let path = format!("{}/{name}/inside", place.replace('*', "x"));
                 assert_eq!(verdict(&catalog, &path), Verdict::Protected, "{path}");
             }

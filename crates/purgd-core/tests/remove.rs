@@ -6,8 +6,9 @@ mod common;
 use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
 use common::{engine, home, write, write_rules};
 use purgd_core::clean::{Plan, Step};
@@ -932,4 +933,191 @@ fn an_app_image_that_runs_stays() {
     drop(running);
     let found = leaving(&engine, &["cider"]).unwrap();
     assert_eq!(plan_all(&found).ready().count(), 4);
+}
+
+/// A browser from apt with its profile and cache, and one from Flatpak.
+fn browsers() -> Fixture {
+    let now = SystemTime::now();
+    Fixture::new()
+        .with_apps()
+        .with_package("helium-bin", "", &["/usr/bin/helium"])
+        .with_entry("helium", "Name=Helium\nExec=/usr/bin/helium")
+        .file(
+            "me/.config/net.imput.helium/Default/Login Data",
+            4_000_000,
+            now,
+        )
+        .file("me/.cache/net.imput.helium/a", 2_000_000, now)
+        .file(
+            "me/.var/app/org.example.Clock/.mozilla/key4.db",
+            3_000_000,
+            now,
+        )
+}
+
+const PROFILE: &str = "me/.config/net.imput.helium";
+
+/// Safety rule 3: only the user takes it along, and it goes to the Trash.
+#[test]
+fn the_profile_of_a_browser_goes_only_if_it_is_picked() {
+    let fixture = browsers();
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["helium"]).unwrap();
+    let expected = owned(&[
+        (Group::App, "usr/share/applications/helium.desktop"),
+        (Group::Review, PROFILE),
+        (Group::Safe, "me/.cache/net.imput.helium"),
+    ]);
+    assert_eq!(rows(&found, &fixture), expected);
+    let report = found.report();
+    let profile = report
+        .items
+        .iter()
+        .find(|item| item.id.starts_with("helium-profile"));
+    let profile = profile.unwrap();
+    assert!(profile.finding.entry.what.contains("saved passwords"));
+    let all = found.apps[0].items.iter().copied().collect();
+    let plan = found.plan(&all, false).unwrap();
+    assert!(!plan.ready().any(|item| item.path == profile.finding.path));
+    // Safety rule 6: only its size, before and after.
+    assert!(!found.opens(profile) && found.parts(profile).unwrap().is_empty());
+    assert!(found.explain(profile, &|_| {}).unwrap().inside.is_empty());
+    assert!(
+        !serde_json::to_string(&report)
+            .unwrap()
+            .contains("Login Data")
+    );
+
+    let plan = plan_all(&found);
+    engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    assert_eq!(common::moved(&engine, &plan).len(), 2);
+    let path = home(&fixture).join(".config/net.imput.helium");
+    assert!(!path.exists());
+    let trash = engine.trash().unwrap();
+    let profile = trash.iter().find(|item| item.path == path).unwrap();
+    assert!(!profile.opens && engine.inside_trashed(profile).unwrap().is_empty());
+    engine.restore(&[profile], &mut |_| {}).unwrap();
+    assert!(path.join("Default/Login Data").exists());
+}
+
+/// With Flatpak it is in the folder that has all of the app.
+#[test]
+fn a_flatpak_browser_takes_its_profile_and_no_other_private_folder() {
+    let fixture = browsers();
+    let engine = engine(&fixture);
+    let found = leaving(&engine, &["clock"]).unwrap();
+    let expected = owned(&[
+        (Group::App, "var/lib/flatpak/app/org.example.Clock"),
+        (Group::Review, "me/.var/app/org.example.Clock"),
+    ]);
+    assert_eq!(rows(&found, &fixture), expected);
+    let report = found.report();
+    let row = &report.items[found.apps[0].items[1]];
+    assert_eq!(row.finding.entry.name, "Clock profile");
+    assert!(found.explain(row, &|_| {}).unwrap().inside.is_empty());
+    let plan = plan_all(&found);
+    engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    assert_eq!(common::moved(&engine, &plan).len(), 1);
+
+    for private in [".ssh/id", ".local/share/keyrings/login", ".gnupg/key"] {
+        let fixture = browsers().text(&format!("me/.var/app/org.example.Clock/{private}"), "key");
+        let engine = common::engine(&fixture);
+        let plan = plan_all(&leaving(&engine, &["clock"]).unwrap());
+        assert_eq!(plan.ready().count(), 1, "{private}");
+        engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+        assert_eq!(common::moved(&engine, &plan).len(), 0);
+    }
+    // Also if it is only there after the plan was made.
+    let fixture = browsers();
+    let engine = common::engine(&fixture);
+    let plan = plan_all(&leaving(&engine, &["clock"]).unwrap());
+    let fixture = fixture.text("me/.var/app/org.example.Clock/.ssh/id", "key");
+    engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    assert_eq!(common::moved(&engine, &plan).len(), 0);
+    drop(fixture);
+}
+
+#[test]
+fn a_profile_stays_if_it_is_in_use_or_a_rule_keeps_it() {
+    let secret = "Default/Login Data";
+    let rule = "[[entry]]\nname = 'Mine'\npath = '~/.config/net.imput.helium'\nprotect = true\n";
+    let inside = rule.replace(".helium'", ".helium/Default'");
+    for (is_open, rules, is_late) in [
+        (true, "", true),
+        (true, "", false),
+        (false, rule, true),
+        (false, rule, false),
+        (false, &inside, true),
+        (false, &inside, false),
+    ] {
+        let fixture = browsers();
+        let path = home(&fixture).join(".config/net.imput.helium").join(secret);
+        let engine = |is_now: bool| {
+            write_rules(&fixture, if is_now { rules } else { "" });
+            common::engine(&fixture)
+        };
+        let before = (is_open && !is_late).then(|| Running::holding(&path));
+        let engine = engine(!is_late);
+        let plan = plan_all(&leaving(&engine, &["helium"]).unwrap());
+        write_rules(&fixture, rules);
+        let after = (is_open && is_late).then(|| Running::holding(&path));
+        engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+        let moved = common::moved(&engine, &plan);
+        assert_eq!(moved, [home(&fixture).join(".cache/net.imput.helium")]);
+        assert!(path.exists());
+        drop((before, after));
+    }
+}
+
+/// Safety rules 3 and 11.
+#[test]
+fn nothing_but_purgd_remove_takes_a_profile() {
+    let fixture = browsers();
+    let is_profile = |path: &Path| {
+        path.starts_with(home(&fixture).join(".config"))
+            || path.starts_with(home(&fixture).join(".var"))
+    };
+    let engine = engine(&fixture);
+    let folder = home(&fixture).join(".config");
+    for found in [
+        engine.scan(&|_| {}).unwrap(),
+        engine.scan_folder(&folder, &|_| {}).unwrap(),
+        engine.known("~/.config/net.imput.helium").unwrap().unwrap(),
+        engine
+            .saved(None)
+            .unwrap()
+            .unwrap_or_else(|| engine.scan(&|_| {}).unwrap()),
+    ] {
+        let report = found.report();
+        let all: HashSet<_> = (0..report.items.len()).collect();
+        let parts: Vec<_> = report
+            .items
+            .iter()
+            .flat_map(|item| found.parts(item).unwrap())
+            .collect();
+        let parts: Vec<_> = parts.iter().map(|part| &part.finding).collect();
+        let plan = found.plan_with_parts(&all, &parts, true).unwrap();
+        assert!(!plan.ready().any(|item| is_profile(&item.path)));
+        common::moved(&engine, &plan);
+        assert!(
+            fixture
+                .root()
+                .join(PROFILE)
+                .join("Default/Login Data")
+                .exists()
+        );
+    }
+    // Of another app, it isn't one of its folders.
+    let found = leaving(&engine, &["slack"]).unwrap();
+    assert!(
+        !rows(&found, &fixture)
+            .iter()
+            .any(|(_, path)| path.contains("helium"))
+    );
+    for verdict in ["safe", "review"] {
+        let rule =
+            format!("[[entry]]\npath = '~/.config/net.imput.helium'\nverdict = '{verdict}'\n");
+        write_rules(&fixture, &rule);
+        assert!(common::engine(&fixture).rules_error().is_some());
+    }
 }

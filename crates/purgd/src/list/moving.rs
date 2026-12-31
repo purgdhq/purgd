@@ -300,10 +300,18 @@ impl List<'_> {
     fn asks(&self, going: &Going, apps: &[String], is_kept: bool) -> (Line, String) {
         let goes = |i: usize| !is_kept || self.tree.group(i) != Group::Review;
         let bytes = size(self.bytes(going, |number| goes(going.nodes[number])));
+        let files = going.nodes.iter().filter(|i| self.app_of(**i).is_none());
+        let files: Vec<_> = files.filter(|i| goes(**i)).collect();
+        let has_profile = |i: &&usize| self.tree.found.has_profile(self.tree.finding(**i));
+        let has_profile = files.iter().any(has_profile);
         if apps.is_empty() {
             let what = format!("{}, {bytes}", count(going.moves.len(), "item"));
             let question = vec![plain("Move "), bold(what), plain(" to the Trash?")];
-            return (question, String::new());
+            let more = match has_profile {
+                true => "With bookmarks and saved passwords.",
+                false => "",
+            };
+            return (question, more.to_owned());
         }
         let (app, whose, them) = match apps.len() {
             1 => ("app", "its", "it"),
@@ -326,10 +334,13 @@ impl List<'_> {
             _ => about_data(app, &format!("{}'s", app.app.name)),
         });
         let mut more: String = data.collect();
-        let mut files = going.nodes.iter().filter(|i| self.app_of(**i).is_none());
-        if files.any(|i| goes(*i)) {
+        if !files.is_empty() {
             let whose = if apps.len() == 1 { "Its" } else { "Their" };
-            more += &format!("{whose} files go to the Trash. ");
+            let with = match has_profile {
+                true => ", with bookmarks and saved passwords",
+                false => "",
+            };
+            more += &format!("{whose} files go to the Trash{with}. ");
         }
         more += &format!("The {app} can't be restored, but you can install {them} again.");
         (question, more)

@@ -247,7 +247,7 @@ impl Found<'_> {
             for folder in installed.takes(app, computer) {
                 let inside = kept.iter().filter(|one| one.path.starts_with(&folder));
                 let inside: Vec<_> = inside.copied().collect();
-                if !inside.is_empty() && !self.has_to_stay(&folder, &inside) {
+                if !inside.is_empty() && !self.has_to_stay(app, &folder, &inside) {
                     folders.push(folder);
                     all.extend(inside);
                 }

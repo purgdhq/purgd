@@ -113,9 +113,26 @@ impl Engine {
 
     fn with_folders(&self, app: Leaving, installed: &Installed) -> (Arc<Leaving>, Folders) {
         let folders = installed.folders(&app.app, self.computer()).into_iter();
-        let folders = folders.map(|folder| (folder.path.clone(), entry_of(&folder, &app.app)));
+        let folders = folders.map(|folder| (folder.path.clone(), self.entry_of(&folder, &app.app)));
         let folders = folders.collect();
         (Arc::new(app), folders)
+    }
+
+    /// What a folder of an app is.
+    fn entry_of(&self, folder: &Folder, app: &App) -> Entry {
+        let entry = match folder.is_cache {
+            true => &BUILT_IN.app.cache,
+            false if self.catalog.has_profile(&folder.path) => &BUILT_IN.app.profile,
+            false => &BUILT_IN.app.data,
+        };
+        let why = match folder.is_by_name {
+            true => format!(
+                "It has the name of {}. Look whether it is really its own",
+                app.name
+            ),
+            false => "Only you know whether you still need it".to_owned(),
+        };
+        filled(entry, &[("<App>", &app.name), ("<why>", &why)])
     }
 
     /// Removes an app that is ready in the plan. Everything else of the plan is for
@@ -151,27 +168,13 @@ impl Engine {
     }
 }
 
-/// What a folder of an app is.
-fn entry_of(folder: &Folder, app: &App) -> Entry {
-    let entry = match folder.is_cache {
-        true => &BUILT_IN.app.cache,
-        false => &BUILT_IN.app.data,
-    };
-    let why = match folder.is_by_name {
-        true => format!(
-            "It has the name of {}. Look whether it is really its own",
-            app.name
-        ),
-        false => "Only you know whether you still need it".to_owned(),
-    };
-    filled(entry, &[("<App>", &app.name), ("<why>", &why)])
-}
-
 /// The scan doesn't list small files, but a rule can protect one.
 fn kept_in<'c>(folder: &Path, entry: &Entry, catalog: &'c Catalog) -> Option<&'c Entry> {
     let is_there = |rule: &&Entry| {
         let path = rule.path.as_path();
-        path.is_some_and(|path| fs::symlink_metadata(path).is_ok())
+        path.is_some_and(|path| {
+            fs::symlink_metadata(&path).is_ok() && catalog.kept_from_app(&path).is_some()
+        })
     };
     catalog
         .kept_inside(folder, entry)
@@ -180,10 +183,19 @@ fn kept_in<'c>(folder: &Path, entry: &Entry, catalog: &'c Catalog) -> Option<&'c
 }
 
 impl Found<'_> {
-    /// Whether an app can't take this folder along, which has these findings.
-    pub(super) fn has_to_stay(&self, folder: &Path, inside: &[&Finding]) -> bool {
+    /// Whether it is the profile of a browser, with bookmarks and saved passwords.
+    pub fn has_profile(&self, finding: &Finding) -> bool {
+        self.engine.catalog.has_profile(&finding.path)
+    }
+
+    /// Whether this app can't take this folder along, which has these findings.
+    pub(super) fn has_to_stay(&self, app: &App, folder: &Path, inside: &[&Finding]) -> bool {
         let catalog = &self.engine.catalog;
-        let stays = |one: &&Finding| catalog.kept_of_app(&one.path).is_some();
+        let stays = |one: &&Finding| match app.tool {
+            // It deletes them for good.
+            Tool::Snap => catalog.kept_of_app(&one.path).is_some(),
+            _ => catalog.kept_from_app(&one.path).is_some(),
+        };
         inside.iter().any(stays) || kept_in(folder, &Entry::default(), catalog).is_some()
     }
 

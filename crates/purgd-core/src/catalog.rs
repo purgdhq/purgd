@@ -17,7 +17,7 @@ use crate::assess::Build;
 use crate::copies::Copies;
 use crate::downloads::Downloads;
 use crate::leftovers::versions::{Placed, Tool, is_version};
-use crate::platform::{Family, is_hidden};
+use crate::platform::{Family, is_folder, is_hidden};
 use kinds::Kind;
 pub use pattern::Pattern;
 pub(crate) use pattern::{Part, is_like};
@@ -126,7 +126,15 @@ pub struct Days(pub u32);
 #[serde(deny_unknown_fields)]
 struct Sensitive {
     r#in: Vec<Pattern>,
+    #[serde(default)]
     names: Vec<String>,
+    browsers: Vec<String>,
+}
+
+/// All of these names in all of these places.
+fn joined(places: &[Pattern], names: &[String]) -> impl Iterator<Item = Pattern> {
+    let places = places.iter().filter(|_| !names.is_empty());
+    places.map(|place| place.join(names))
 }
 
 #[derive(Deserialize)]
@@ -156,6 +164,7 @@ pub(crate) struct OfApps {
     pub file: Entry,
     pub menu: Entry,
     pub data: Entry,
+    pub profile: Entry,
     pub cache: Entry,
 }
 
@@ -179,9 +188,15 @@ pub(crate) static BUILT_IN: LazyLock<BuiltIn> = LazyLock::new(|| {
 /// The last part of each has the names.
 pub(crate) static SENSITIVE: LazyLock<Vec<Pattern>> = LazyLock::new(|| {
     let groups = BUILT_IN.sensitive.iter();
-    let patterns = groups.flat_map(|group| group.r#in.iter().map(|place| place.join(&group.names)));
+    let patterns =
+        groups.flat_map(|group| joined(&group.r#in, &group.names).chain(profiles_of(group)));
     patterns.collect()
 });
+
+/// Where browsers have their profiles.
+fn profiles_of(group: &Sensitive) -> impl Iterator<Item = Pattern> {
+    joined(&group.r#in, &group.browsers)
+}
 
 pub(crate) static PRIVATE: LazyLock<Entry> = LazyLock::new(|| Entry {
     name: "Keys, passwords or a browser profile".into(),
@@ -196,6 +211,7 @@ pub(crate) static PRIVATE: LazyLock<Entry> = LazyLock::new(|| Entry {
 pub struct Catalog {
     pub(crate) home: PathBuf,
     pub(crate) app_places: Vec<PathBuf>,
+    profiles: Vec<Pattern>,
     image_places: Vec<PathBuf>,
     pub(crate) versions: Vec<Placed>,
     built_in: Vec<Entry>,
@@ -361,6 +377,20 @@ impl Catalog {
         let verdict = found.entry.verdict();
         let has_to_stay = verdict == Verdict::Protected || found.is_user_rule && verdict.stays();
         has_to_stay.then_some(found.entry)
+    }
+
+    /// The same for what goes to the Trash with its app. There the profile of a browser can go too,
+    /// unless a rule of the user keeps it.
+    pub(crate) fn kept_from_app(&self, path: &Path) -> Option<&Entry> {
+        let kept = self.kept_of_app(path)?;
+        let is_own_rule = self.find(path).is_some_and(|found| found.is_user_rule);
+        (is_own_rule || !self.has_profile(path)).then_some(kept)
+    }
+
+    /// Whether this folder of an app is the profile of a browser, or has one inside, as with Flatpak.
+    pub(crate) fn has_profile(&self, folder: &Path) -> bool {
+        let mut paths = self.profiles.iter().flat_map(|one| one.paths_in(folder));
+        paths.any(|path| is_folder(&path))
     }
 
     fn main_folders(&self) -> impl Iterator<Item = PathBuf> {

@@ -37,6 +37,12 @@ impl Catalog {
         built_in.retain(|entry| entry.variable.is_none() || !is_usual(&entry.path));
         Self {
             home: home.path.clone(),
+            profiles: BUILT_IN
+                .sensitive
+                .iter()
+                .flat_map(super::profiles_of)
+                .flat_map(|place| place.places(home, &[]))
+                .collect(),
             app_places: exact(&BUILT_IN.app_places, home)
                 // With settings right in the home, everything there would be of an app.
                 .filter(|place| !home.path.starts_with(place))

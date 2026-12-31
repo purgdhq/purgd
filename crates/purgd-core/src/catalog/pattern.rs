@@ -150,6 +150,24 @@ impl Pattern {
         Some(path.parts.len() - covered(&self.parts, &path.parts)?)
     }
 
+    /// Where this can be inside `folder`, or that folder itself. None if it could be anywhere.
+    pub(super) fn paths_in(&self, folder: &Path) -> Vec<PathBuf> {
+        let at = Self::exactly(folder).parts;
+        let (start, rest) = self.parts.split_at(at.len().min(self.parts.len()));
+        if start.len() < at.len() || !start.iter().zip(&at).all(|(one, other)| one.meets(other)) {
+            return Vec::new();
+        }
+        rest.iter().fold(vec![folder.to_owned()], |paths, part| {
+            let Part::Names(names) = part else {
+                return Vec::new();
+            };
+            let paths = paths.iter();
+            paths
+                .flat_map(|path| names.iter().map(|name| path.join(name)))
+                .collect()
+        })
+    }
+
     /// Whether something right in this folder can match, although the folder doesn't.
     pub(crate) fn can_be_in(&self, folder: &Path) -> bool {
         let mut inside = Self::exactly(folder);

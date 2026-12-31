@@ -121,8 +121,9 @@ what = "Disk images that you downloaded, such as for installing a system"
 name = "Unused AppImages"
 what = "Apps in one file each that aren't executable, so they can't be started as they are"
 
-# Folders with keys, passwords and browser profiles: always protected, and only
-# their size is looked at. These are the places where programs keep their settings
+# Folders with keys, passwords and profiles of `browsers`: always protected, and only
+# their size is looked at. A profile can go to the Trash with `purgd remove` of its
+# browser. These are the places where programs keep their settings
 # and data, for normal programs, Snap (per version) and Flatpak.
 [[sensitive]]
 in = [
@@ -131,9 +132,9 @@ in = [
     "~/.var/app/*", "~/.var/app/*/.config", "~/.var/app/*/.local/share",
     "~/.var/app/*/config", "~/.var/app/*/data",
 ]
-names = [
-    ".ssh", ".gnupg", ".password-store", "keyrings", "kwalletd", ".mozilla", ".thunderbird",
-    ".zen", "zen", ".librewolf", "librewolf", ".waterfox", ".floorp", "epiphany",
+names = [".ssh", ".gnupg", ".password-store", "keyrings", "kwalletd", ".thunderbird"]
+browsers = [
+    ".mozilla", ".zen", "zen", ".librewolf", "librewolf", ".waterfox", ".floorp", "epiphany",
     "google-chrome", "google-chrome-beta", "google-chrome-unstable", "chromium",
     "BraveSoftware", "microsoft-edge", "microsoft-edge-beta", "microsoft-edge-dev",
     "vivaldi", "vivaldi-snapshot", "opera", "opera-beta", "opera-developer", "net.imput.helium",
@@ -142,7 +143,7 @@ names = [
 # Firefox's new folder. The name is common, so it only counts among settings.
 [[sensitive]]
 in = ["~/.config", "~/snap/*/*/.config", "~/.var/app/*/.config", "~/.var/app/*/config"]
-names = ["mozilla"]
+browsers = ["mozilla"]
 
 # ---- Build output in projects ----
 #
@@ -2503,6 +2504,13 @@ what = "What <App> saved: your settings, sign-ins and files that can be only her
 if-removed = "<App> starts like new if you install it again"
 condition = "<why>"
 in-parts = true
+
+[app.profile]
+name = "<App> profile"
+verdict = "review"
+what = "Bookmarks, history and saved passwords"
+if-removed = "You lose them and are signed out everywhere, unless you restore it from the Trash"
+condition = "It has your bookmarks and saved passwords"
 
 [app.cache]
 name = "<App> cache"

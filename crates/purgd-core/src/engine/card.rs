@@ -136,7 +136,9 @@ impl Found<'_> {
         };
         if finding.entry.clean == Clean::System(System::Crashes) {
             details.inside = Inside::of_files(&finding.parts);
-        } else if !matches!(item.group, Group::Kept | Group::System | Group::App) {
+        } else if !matches!(item.group, Group::Kept | Group::System | Group::App)
+            && !self.has_profile(finding)
+        {
             details.inside = self.inside(&finding.path).unwrap_or_default();
         }
         Ok(details)

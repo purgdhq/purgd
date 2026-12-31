@@ -421,8 +421,7 @@ impl<'a> Assessor<'a, '_> {
             }
         };
         if let About::Folder(i) = about
-            && !is_sensitive
-            && let Some(found) = self.of_app(i)
+            && let Some(found) = self.of_app(i, is_sensitive)
         {
             return Some(found);
         }
@@ -454,7 +453,7 @@ impl<'a> Assessor<'a, '_> {
                 // The walker also recognises these behind a symlink or a mount.
                 && (!is_sensitive || verdict == Verdict::Protected)
                 // What only has to stay for the app goes along with it.
-                && (!is_of_app || !verdict.stays() || self.catalog.kept_of_app(&path).is_some())
+                && (!is_of_app || !verdict.stays() || self.catalog.kept_from_app(&path).is_some())
         });
         if let Some(found) = found {
             let source = if found.is_user_rule {
@@ -465,7 +464,8 @@ impl<'a> Assessor<'a, '_> {
             let entry = found.entry.named_for(&path);
             return Some((path, source, entry));
         }
-        if is_sensitive {
+        // The profile of a browser goes along with what it is in.
+        if is_sensitive && !(is_of_app && self.catalog.has_profile(&path)) {
             return Some((path, Source::BuiltIn, Cow::Borrowed(&*PRIVATE)));
         }
         let entry = build.filter(|_| !is_covered)?;
@@ -473,13 +473,15 @@ impl<'a> Assessor<'a, '_> {
     }
 
     /// A folder of an app that goes, unless it has to stay or is offered anyway.
-    fn of_app(&self, folder: u32) -> Option<(PathBuf, Source, Cow<'a, Entry>)> {
+    fn of_app(&self, folder: u32, is_sensitive: bool) -> Option<(PathBuf, Source, Cow<'a, Entry>)> {
         let entry = self.rows.of_apps.get(&folder)?;
         let path = self.scan.path(folder);
         let known = self.catalog.find(&path);
         let known = known.filter(|found| found.folder == path);
         let is_offered = known.is_some_and(|found| !found.entry.verdict().stays());
-        let stays = is_offered || self.catalog.kept_of_app(&path).is_some();
+        let stays = is_offered
+            || self.catalog.kept_from_app(&path).is_some()
+            || is_sensitive && !self.catalog.has_profile(&path);
         (!stays).then(|| (path, Source::OfApp, Cow::Owned(entry.clone())))
     }
 

@@ -10,7 +10,7 @@ use super::tree::{Tick, What};
 use crate::duplicates::COMMAND;
 use crate::explain::used_by;
 use crate::remove::about;
-use crate::screen::rows::{AGE, Columns, Place, Row, Sorted};
+use crate::screen::rows::{AGE, Columns, Place, Row, Sorted, widest_command};
 use crate::screen::{Line, Screen, Span, bold, dim, green, plain, yellow};
 use crate::text::{ago, names, size, width_of};
 
@@ -22,6 +22,14 @@ enum Last {
     Age,
     Text(String),
     Folder(String),
+}
+
+fn is_wanted_command(text: &str, screen: &Screen) -> bool {
+    is_command(text) && (screen.is_piped() || width_of(text) <= widest_command(screen))
+}
+
+fn is_command(text: &str) -> bool {
+    text.starts_with("purgd ")
 }
 
 impl List<'_> {
@@ -68,10 +76,26 @@ impl List<'_> {
     fn columns_for(&self, widest: usize, screen: &Screen) -> Columns {
         let last = self.last_width(screen);
         match self.last_title {
+            LAST_CHANGED if self.has_command(screen) => {
+                Columns::with_commands(widest, last, screen)
+            }
             LAST_CHANGED | "" => Columns::new(widest, last, screen),
             // Only that tells two with the same name apart.
             _ => Columns::with_both(widest, last, screen),
         }
+    }
+
+    /// Whether one of its commands has room. One that is too long doesn't hide the others.
+    fn has_command(&self, screen: &Screen) -> bool {
+        let mut last = self.all_last(screen);
+        last.any(|last| matches!(last, Last::Text(text) if is_wanted_command(&text, screen)))
+    }
+
+    /// The last column of all rows that are open or can be opened next.
+    fn all_last(&self, screen: &Screen) -> impl Iterator<Item = Last> {
+        let top = self.tree.nodes.top().iter();
+        let all = top.flat_map(|i| [std::slice::from_ref(i), self.tree.members(*i)].concat());
+        all.map(|i| self.last(i, true, screen))
     }
 
     fn last_width(&self, screen: &Screen) -> usize {
@@ -80,10 +104,10 @@ impl List<'_> {
             true => usize::MAX,
             false => COMMAND.len(),
         };
-        let top = self.tree.nodes.top().iter();
-        let all = top.flat_map(|i| [std::slice::from_ref(i), self.tree.members(*i)].concat());
-        let widths = all.map(|i| match self.last(i, true, screen) {
+        let widths = self.all_last(screen).map(|last| match last {
             Last::Age => 0,
+            Last::Text(text) if is_wanted_command(&text, screen) => width_of(&text),
+            Last::Text(text) if is_command(&text) => 0,
             Last::Text(text) => width_of(&text).min(most),
             Last::Folder(text) => width_of(&text),
         });
@@ -121,9 +145,7 @@ impl List<'_> {
     fn last_text(&self, i: usize, is_open: bool, columns: &Columns, screen: &Screen) -> String {
         match self.last(i, is_open, screen) {
             Last::Age => ago(self.tree.finding(i).newest),
-            Last::Text(text) if text.starts_with("purgd ") && !columns.has_room(&text) => {
-                String::new()
-            }
+            Last::Text(text) if is_command(&text) && !columns.has_room(&text) => String::new(),
             Last::Text(text) => text,
             Last::Folder(text) => columns.end_of(&text),
         }

@@ -355,3 +355,63 @@ fn private_places_of_no_app_have_no_row() {
     ]);
     assert_eq!(kept(&engine(&fixture)), []);
 }
+
+/// People type the short word, and it finds the same app.
+#[test]
+fn a_command_has_the_word_that_people_would_type() {
+    let now = SystemTime::now();
+    let mut fixture = Fixture::new().with_tool("flatpak").with_tool("pkexec");
+    for (id, name) in [
+        ("app.zen_browser.zen", "Zen Browser"),
+        ("org.telegram.desktop", "Telegram Desktop"),
+        ("com.visualstudio.code", "Visual Studio Code"),
+        ("org.libreoffice.LibreOffice", "LibreOffice"),
+        // Two that end the same.
+        ("org.one.player", "One Player"),
+        ("org.two.player", "Two Player"),
+    ] {
+        let app = format!("var/lib/flatpak/app/{id}");
+        let entry = format!("{app}/x86_64/stable/abc/export/share/applications/{id}.desktop");
+        fixture = fixture
+            .text(
+                &entry,
+                &format!(
+                    "[Desktop Entry]
+Type=Application
+Name={name}
+Exec=a
+"
+                ),
+            )
+            .symlink(&format!("{app}/x86_64/stable/active"), "abc")
+            .symlink(&format!("{app}/current"), "x86_64/stable")
+            .file(&format!("me/.var/app/{id}/.zen/a"), 2 * MB, now);
+    }
+    let engine = engine(&fixture);
+    let mut commands: Vec<_> = kept(&engine)
+        .into_iter()
+        .map(|(name, _, command)| (name, command))
+        .collect();
+    commands.sort_unstable();
+    let expected = [
+        ("LibreOffice", "libreoffice"),
+        ("One Player", "org.one.player"),
+        ("Telegram Desktop", "telegram"),
+        ("Two Player", "org.two.player"),
+        ("Visual Studio Code", "code"),
+        ("Zen Browser", "zen"),
+    ];
+    let expected = expected.map(|(name, word)| (name.to_owned(), format!("purgd remove {word}")));
+    assert_eq!(commands, expected);
+    for (name, command) in expected {
+        let word = command.rsplit(' ').next().unwrap().to_owned();
+        let found = engine.apps(&[word]).unwrap().concat();
+        assert_eq!(
+            found.iter().map(|app| &app.name).collect::<Vec<_>>(),
+            [&name]
+        );
+    }
+    // Then the user has to say which.
+    assert_eq!(engine.apps(&["player".to_owned()]).unwrap()[0].len(), 2);
+    assert_eq!(engine.apps(&["one".to_owned()]).unwrap()[0].len(), 1);
+}

@@ -47,7 +47,7 @@ impl Engine {
     pub fn apps(&self, names: &[String]) -> Result<Vec<Vec<App>>> {
         let installed = Installed::read(self.computer());
         let found = names.iter().map(|name| {
-            let apps = installed.apps.iter().filter(|app| app.is_called(name));
+            let apps = installed.called(name).into_iter();
             let mut apps: Vec<_> = apps.cloned().collect();
             // One package can have several entries. The name is of the one that was meant.
             apps.dedup_by_key(|app| app.id());

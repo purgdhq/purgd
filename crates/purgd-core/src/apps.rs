@@ -211,6 +211,17 @@ impl App {
         self.called.contains(&text) || self.id().to_lowercase() == text
     }
 
+    /// Shorter words that people would type: `zen` for `app.zen_browser.zen`, and the first word of
+    /// its name. They only count if no app is really called so.
+    fn short_names(&self) -> [Option<String>; 2] {
+        let is_flatpak = matches!(self.tool, Tool::Flatpak | Tool::FlatpakUser);
+        // The end of `org.telegram.desktop` says nothing.
+        let mut parts = self.package.rsplit('.').filter(|part| *part != "desktop");
+        let last = parts.next().filter(|_| is_flatpak);
+        let first = self.name.split_whitespace().next();
+        [last, first].map(|name| name.map(str::to_lowercase))
+    }
+
     /// Whether the tool still has any of it.
     fn is_there(&self, computer: Computer) -> bool {
         match self.tool {
@@ -412,6 +423,19 @@ impl Installed {
         is_of_it(&name) || !self.owners.contains_key(&name) && last.is_some_and(is_of_it)
     }
 
+    /// The apps that the user can mean with this. Never none if it is the id of one.
+    pub fn called(&self, text: &str) -> Vec<&App> {
+        let apps = || self.apps.iter();
+        let called: Vec<_> = apps().filter(|app| app.is_called(text)).collect();
+        if !called.is_empty() {
+            return called;
+        }
+        let text = text.to_lowercase();
+        apps()
+            .filter(|app| app.short_names().iter().flatten().any(|name| *name == text))
+            .collect()
+    }
+
     /// What removes this app, as short as it is clear. `None` if purgd can't.
     pub fn command(&self, app: &App, root: &Path) -> Option<String> {
         let is_fixed = app.tool == Tool::Dnf && dnf::is_fixed(root);
@@ -420,11 +444,14 @@ impl Installed {
             return None;
         }
         let is_clear = |name: &String| {
-            let mut called = self.apps.iter().filter(|other| other.is_called(name));
+            let mut called = self.called(name).into_iter();
             is_plain(name) && called.all(|other| other.id() == app.id())
         };
-        let mut names = [app.name.to_lowercase(), app.package.clone()].into_iter();
-        let name = names.find(is_clear).unwrap_or_else(|| app.id());
+        // What is shown has to find the app again.
+        let (name, [last, first]) = (app.name.to_lowercase(), app.short_names());
+        let names = [Some(name), last, Some(app.package.clone()), first];
+        let name = names.into_iter().flatten().find(is_clear);
+        let name = name.unwrap_or_else(|| app.id());
         Some(format!("purgd remove {}", quote(&name)))
     }
 

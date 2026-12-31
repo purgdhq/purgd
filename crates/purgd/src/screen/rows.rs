@@ -71,8 +71,7 @@ impl Columns {
         }
         let room = room_for_names(screen);
         let name = widest.clamp(SHORTEST, NAME) + 2;
-        // The arrows are two cells after the last column.
-        let both = room.saturating_sub(2);
+        let both = room_for_both(screen);
         // What is wider than an age is also said elsewhere.
         let last = if both < SHORTEST + last { AGE } else { last };
         match name + last <= both {
@@ -91,12 +90,21 @@ impl Columns {
     /// For texts in the last column that have to be there. If there is no room for both, the names
     /// get shorter, down to half of it.
     pub fn with_both(widest: usize, last: usize, screen: &Screen) -> Self {
+        Self::with_names(room_for_both(screen) / 2, widest, last, screen)
+    }
+
+    /// The same for commands, which nobody can type if they aren't whole.
+    pub fn with_commands(widest: usize, last: usize, screen: &Screen) -> Self {
+        Self::with_names(least_beside_command(screen), widest, last, screen)
+    }
+
+    fn with_names(least: usize, widest: usize, last: usize, screen: &Screen) -> Self {
         if screen.is_piped() {
             return Self::new(widest, last, screen);
         }
-        let both = room_for_names(screen).saturating_sub(2);
+        let both = room_for_both(screen);
         let name = widest.clamp(SHORTEST, NAME) + 2;
-        let least = (both / 2).min(widest + 2);
+        let least = least.min(widest + 2);
         let name = name.min(both.saturating_sub(last).max(least));
         let last = last.min(both - name);
         Self { name, last }
@@ -172,6 +180,20 @@ impl Columns {
     pub fn edge(&self) -> usize {
         START + self.name + if self.last > 0 { self.last + 2 } else { 0 }
     }
+}
+
+/// The arrows are two cells after the last column.
+fn room_for_both(screen: &Screen) -> usize {
+    room_for_names(screen).saturating_sub(2)
+}
+
+/// See [`Columns::with_commands`].
+pub fn widest_command(screen: &Screen) -> usize {
+    room_for_both(screen).saturating_sub(least_beside_command(screen))
+}
+
+fn least_beside_command(screen: &Screen) -> usize {
+    (room_for_both(screen) / 3).max(SHORTEST / 2)
 }
 
 /// A picture never uses the last column, and the one before it is for the arrows.

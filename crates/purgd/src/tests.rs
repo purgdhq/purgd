@@ -928,7 +928,7 @@ fn a_scan_says_where_the_duplicates_are() {
     let (json, _) = demo.json("scan");
     assert_eq!(json["duplicates"]["items"], 3);
     let command = "purgd clean duplicates";
-    for columns in [50, 70, 71, 80, 100] {
+    for columns in [50, 56, 57, 80, 100] {
         let last = [Key::Down; 12];
         let keys = [&last[..], &[Key::Right, YES, SPACE, LEAVE]].concat();
         let shown = demo.show("scan", Some(columns), &keys);
@@ -940,7 +940,7 @@ fn a_scan_says_where_the_duplicates_are() {
         for row in rows {
             let is_whole = row.trim_end().ends_with(command);
             assert!(!row.contains('…') && !row.contains('['), "{row}");
-            assert_eq!(is_whole, columns >= 71, "{columns}: {row}");
+            assert_eq!(is_whole, columns >= 57, "{columns}: {row}");
         }
     }
     // The only hint, and only where all was cleaned.
@@ -2402,6 +2402,50 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     demo.add(".cache/slack/a", 3_000_000);
     let shown = demo.show("remove", Some(90), &[YES, LEAVE]);
     assert!(!shown.text.contains("Path "), "{}", shown.text);
+}
+
+/// Names get shorter before a command goes.
+#[test]
+fn a_long_command_is_there_at_80_columns() {
+    let name = "A Program With A Name That Is Much Too Long";
+    let package = "a-long-program-name";
+    let mut demo = Demo::with_apps();
+    demo.fixture = demo
+        .fixture
+        .with_package("libreoffice", "", &["/usr/bin/office"])
+        .with_entry(
+            "libreoffice",
+            "Name=LibreOffice
+Exec=/usr/bin/office",
+        )
+        .with_package(package, "", &["/usr/bin/other"])
+        .with_entry(
+            "a",
+            &format!(
+                "Name={name}
+Exec=/usr/bin/other"
+            ),
+        );
+    demo.add(".npm/_cacache/a", 3_000_000);
+    demo.add(".config/libreoffice/a", 20_000_000);
+    demo.add(&format!(".config/{package}/a"), 10_000_000);
+    // The short ones also in a narrow window.
+    let keys = [Key::Down, Key::Right, LEAVE];
+    demo.show("scan", Some(60), &keys)
+        .has(&[" purgd remove libreoffice"]);
+    for columns in [80, 90, 120, 160] {
+        let shown = demo.show("scan", Some(columns), &keys);
+        shown.has(&[
+            " purgd remove libreoffice ",
+            " purgd remove a-long-program-name",
+        ]);
+        assert!(
+            shown
+                .text
+                .lines()
+                .all(|line| line.chars().count() <= columns)
+        );
+    }
 }
 
 /// Safety rule 3: the question says what is in the profile of a browser, and `--yes` keeps it.

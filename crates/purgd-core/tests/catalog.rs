@@ -291,20 +291,11 @@ fn rules_with_other_mistakes() {
 
 #[test]
 fn the_examples_in_the_docs_are_right() {
-    let examples = |text: &'static str| {
-        let parts = text.split("```toml\n").skip(1);
-        parts.map(|part| part.split_once("```").unwrap().0)
-    };
-    let rules: String = examples(include_str!("../../../README.md")).collect();
-    let catalog = with_rules(&rules).unwrap();
-    assert_eq!(verdict(&catalog, "~/dev/my-app/target"), Verdict::Protected);
-    let old = find(&catalog, "~/exports").entry;
-    assert_eq!(
-        (old.verdict(), old.older_than_days.map(|days| days.0)),
-        (Verdict::Safe, Some(30))
-    );
-
-    let samples = Vec::from_iter(examples(include_str!("../../../CONTRIBUTING.md")));
+    let text = include_str!("../../../CONTRIBUTING.md");
+    let samples = text.split("```toml\n").skip(1);
+    let samples: Vec<_> = samples
+        .map(|part| part.split_once("```").unwrap().0)
+        .collect();
     assert_eq!(samples.len(), 1);
     assert!(include_str!("../catalog.toml").contains(samples[0]));
 

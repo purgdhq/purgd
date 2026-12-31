@@ -13,6 +13,7 @@ What changed in each version of purgd, the newest first.
 - **Find duplicates** with `purgd clean duplicates`. You choose which go, and one always stays.
 - **Update** with `purgd update`. purgd tells you when there is a new version.
 - **Old versions of tools,** such as Node.js, Rust and Python.
+- **What Codex and VS Code replaced** is safe: older versions and older extensions.
 - **The cache of each Flatpak app.**
 - **70 more known places.**
 - **A guide for coding agents,** so that they clean only what is safe.

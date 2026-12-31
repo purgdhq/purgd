@@ -268,7 +268,8 @@ fn why_not_in_home(folder: &Path, computer: Computer) -> Option<&'static str> {
         let mut markers = BUILT_IN
             .build
             .iter()
-            .map(|build| &*build.marker)
+            .flat_map(|build| &build.markers)
+            .map(|marker| &**marker)
             .chain([".git"]);
         markers.any(|marker| !platform::is_missing(&folder.join(marker)))
     });

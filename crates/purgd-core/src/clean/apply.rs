@@ -9,6 +9,7 @@ use super::look::{check_all, check_unused};
 use super::{Plan, PlanItem, must_stay};
 use crate::apps::Computer;
 use crate::assess::Source;
+use crate::builds;
 use crate::catalog::Catalog;
 use crate::copies;
 use crate::failure::shown;
@@ -136,6 +137,13 @@ fn check(
         Source::Unknown => {
             if let Some(lock) = unknown::lock(path, catalog) {
                 return Err(Failure::new(lock.why, "").into());
+            }
+        }
+        Source::Build => {
+            check_entry(item, catalog, pins)?;
+            let made = builds::made_now(path, catalog);
+            if !made.is_some_and(|entry| item.entry.name.starts_with(&entry.name)) {
+                return Err(Failure::from(TrashError::ChangedSinceScan).into());
             }
         }
         _ => check_entry(item, catalog, pins)?,

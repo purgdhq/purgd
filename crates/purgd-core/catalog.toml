@@ -74,6 +74,14 @@ name = "Gradle build output"
 what = "What Gradle built for your projects"
 
 [[kind]]
+name = "CMake and Meson build output"
+what = "What CMake and Meson built for your projects"
+
+[[kind]]
+name = "Folders marked as a cache"
+what = "What a program or a person marked as a cache. Look at what is in it first"
+
+[[kind]]
 name = "Old versions"
 what = "Versions of tools that are older than another one that you have"
 
@@ -193,25 +201,32 @@ browsers = ["mozilla"]
 
 # ---- Build output in projects ----
 #
-# In a folder that has the file `marker`, these folders right inside it, or `.` for
-# that folder itself. Only in the home, and not for installed programs: see
-# src/assess.rs.
+# In a folder that has one of the `markers`, these folders right inside it, or `.` for
+# that folder itself. `proofs` are what the tool writes into its output, so that it is known
+# without its project: with a `/`, only in a folder of that name. A CACHEDIR.TAG needs the
+# signature of the standard. Only in the home, and not for installed programs: see
+# src/builds.rs.
 
 [[build]]
-marker = "Cargo.toml"
+markers = ["Cargo.toml"]
 folders = ["target"]
+proofs = [".rustc_info.json"]
 [build.entry]
 name = "Rust build output"
 kind = "Rust build output"
 verdict = "review"
 what = "What Cargo built for this project"
-if-removed = "The next build starts from nothing, which can take a while"
+if-removed = "The next build starts from nothing, which can take a while. Finished programs and installers in it go too"
 comes-back = true
 condition = "Only you know whether you still work on this project"
 
 [[build]]
-marker = "package.json"
+markers = ["package.json"]
 folders = ["node_modules"]
+proofs = [
+    "node_modules/.package-lock.json", "node_modules/.modules.yaml",
+    "node_modules/.yarn-integrity", "node_modules/.yarn-state.yml",
+]
 [build.entry]
 name = "JavaScript packages"
 kind = "JavaScript packages"
@@ -222,8 +237,12 @@ comes-back = true
 condition = "Only you know whether you still work on this project"
 
 [[build]]
-marker = "package.json"
+markers = ["package.json"]
 folders = [".next", ".nuxt", ".svelte-kit", ".parcel-cache", ".turbo"]
+proofs = [
+    ".next/BUILD_ID", ".next/build-manifest.json", ".nuxt/nuxt.d.ts", ".svelte-kit/generated",
+    ".parcel-cache/data.mdb", ".turbo/turbo-build.log",
+]
 [build.entry]
 name = "JavaScript build output"
 kind = "JavaScript build output"
@@ -234,8 +253,9 @@ comes-back = true
 condition = "Only you know whether you still work on this project"
 
 [[build]]
-marker = "pyproject.toml"
+markers = ["pyproject.toml"]
 folders = [".venv", ".tox"]
+proofs = [".tox/CACHEDIR.TAG"]
 [build.entry]
 name = "Python environment"
 kind = "Python environments"
@@ -245,7 +265,7 @@ if-removed = "The project does not run until you make it again. Packages you add
 comes-back = true
 
 [[build]]
-marker = "pyvenv.cfg"
+markers = ["pyvenv.cfg"]
 folders = ["."]
 [build.entry]
 name = "Python environment"
@@ -256,8 +276,11 @@ if-removed = "What uses it does not run until you make it again. Packages you ad
 comes-back = true
 
 [[build]]
-marker = "pyproject.toml"
+markers = ["pyproject.toml"]
 folders = ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]
+proofs = [
+    ".pytest_cache/CACHEDIR.TAG", ".mypy_cache/CACHEDIR.TAG", ".ruff_cache/CACHEDIR.TAG",
+]
 [build.entry]
 name = "Python tool caches"
 kind = "Python tool caches"
@@ -268,8 +291,9 @@ comes-back = true
 condition = "Only you know whether you still work on this project"
 
 [[build]]
-marker = "pom.xml"
+markers = ["pom.xml"]
 folders = ["target"]
+proofs = ["target/maven-status", "target/maven-archiver"]
 [build.entry]
 name = "Maven build output"
 kind = "Maven build output"
@@ -280,8 +304,9 @@ comes-back = true
 condition = "Only you know whether you still work on this project"
 
 [[build]]
-marker = "build.gradle"
+markers = ["build.gradle", "build.gradle.kts"]
 folders = ["build", ".gradle"]
+proofs = [".gradle/buildOutputCleanup"]
 [build.entry]
 name = "Gradle build output"
 kind = "Gradle build output"
@@ -290,6 +315,34 @@ what = "What Gradle built for this project"
 if-removed = "The next build starts from nothing, which can take a while"
 comes-back = true
 condition = "Only you know whether you still work on this project"
+
+# In a project, `cmake src` makes the project itself the build folder, so the name counts too.
+[[build]]
+markers = ["CMakeLists.txt", "meson.build"]
+proofs = [
+    "build/CMakeCache.txt", "build-*/CMakeCache.txt", "cmake-build-*/CMakeCache.txt",
+    "meson-private",
+]
+[build.entry]
+name = "CMake or Meson build output"
+kind = "CMake and Meson build output"
+verdict = "review"
+what = "What CMake or Meson built for this project"
+if-removed = "The next build starts from nothing, which can take a while. Finished programs in it go too"
+comes-back = true
+condition = "Only you know whether you still work on this project"
+
+# Last, as every other one says more.
+[[build]]
+proofs = ["CACHEDIR.TAG"]
+[build.entry]
+name = "Folder marked as a cache"
+kind = "Folders marked as a cache"
+verdict = "review"
+what = "A program or a person marked it as a cache"
+if-removed = "Not every program can make it again. You can bring it back until you empty the Trash"
+comes-back = false
+condition = "Some people mark what a backup should skip, so look at what is in it first"
 
 # ---- System: package managers ----
 

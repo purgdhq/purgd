@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::assess::Build;
+use crate::builds::Build;
 use crate::copies::Copies;
 use crate::downloads::Downloads;
 use crate::leftovers::replaced::{self, App};
@@ -461,9 +461,8 @@ impl Catalog {
     pub(crate) fn what_was(&self, path: &Path, name: &str) -> Option<&str> {
         let place = self.find(path).filter(|found| found.folder == path);
         let place = place.map(|found| found.entry);
-        let folder = path.file_name()?.to_str()?;
-        let builds = BUILT_IN.build.iter();
-        let builds = builds.filter(|build| build.folders.iter().any(|name| name == folder));
+        let folder = path.file_name()?;
+        let builds = BUILT_IN.build.iter().filter(|build| build.can_be(folder));
         let mut all = place.into_iter().chain(builds.map(|build| &build.entry));
         let entry = all.find(|entry| name.starts_with(&entry.name))?;
         Some(&*entry.what).filter(|what| !what.is_empty())

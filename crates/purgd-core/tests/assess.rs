@@ -3,6 +3,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use common::{days_ago, disk, judge, walk};
 use purgd_core::assess::{About, Assessment, Finding, Rows, Source, assess};
@@ -149,26 +150,119 @@ fn build_output_belongs_to_the_innermost_project() {
     assert!(target.entry.comes_back && target.entry.condition.is_some());
 }
 
-/// The scan takes its markers from the catalog, so a new one works right away.
+const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n# made by a tool";
+
+/// The same as the mark of a tool, where it has to be a certain text.
+fn with_mark(fixture: Fixture, path: &str) -> Fixture {
+    match path.ends_with("CACHEDIR.TAG") {
+        true => fixture.text(&format!("me/{path}"), TAG),
+        false => fixture.file(&format!("me/{path}"), 10, days_ago(1)),
+    }
+}
+
+/// The scan takes its marks from the catalog, so a new one works right away.
 #[test]
 fn every_build_folder_in_the_catalog_is_found() {
     let file: toml::Table = include_str!("../catalog.toml").parse().unwrap();
     for build in file["build"].as_array().unwrap() {
-        let marker = build["marker"].as_str().unwrap();
-        for folder in build["folders"].as_array().unwrap() {
-            let folder = folder.as_str().unwrap();
-            let fixture = home_with(&format!("p/{marker} p/{folder}/a").replace("/./", "/"));
+        let texts = |key: &str| -> Vec<&str> {
+            let texts = build.get(key).and_then(toml::Value::as_array);
+            let texts = texts.into_iter().flatten();
+            texts.map(|text| text.as_str().unwrap()).collect()
+        };
+        let mut all = Vec::new();
+        for marker in texts("markers") {
+            for folder in texts("folders") {
+                all.push((folder, format!("p/{marker}")));
+            }
+        }
+        // Its project moved away.
+        for proof in texts("proofs") {
+            let (folder, file) = proof.split_once('/').unwrap_or(("any name", proof));
+            all.push((folder, format!("p/{folder}/{file}")));
+        }
+        for (folder, mark) in all {
+            let (folder, mark) = (folder.replace('*', "x"), mark.replace('*', "x"));
+            let content = format!("me/p/{folder}/a").replace("/./", "/");
+            let fixture = with_mark(Fixture::new().file(&content, 10, days_ago(1)), &mark);
             let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
             let Assessment { findings, .. } = judge(&scan, &catalog);
-            assert_eq!(findings.len(), 1, "{marker} {folder}");
+            assert_eq!(findings.len(), 1, "{mark}");
             let entry = &build["entry"];
-            let name = entry["name"].as_str().unwrap();
-            assert_eq!(findings[0].entry.name, name, "{marker} {folder}");
-            let is_environment = matches!(folder, "." | ".venv" | ".tox");
-            assert_eq!(findings[0].verdict, Verdict::Review, "{folder}");
-            assert_eq!(entry.get("condition").is_none(), is_environment, "{folder}");
+            assert_eq!(findings[0].entry.name, entry["name"].as_str().unwrap());
+            assert_eq!(findings[0].verdict, Verdict::Review, "{mark}");
+            let is_environment = findings[0].entry.name == "Python environment";
+            assert_eq!(entry.get("condition").is_none(), is_environment, "{mark}");
+            // A person can make this mark too.
+            let is_proof = mark != "p/any name/CACHEDIR.TAG";
+            assert_eq!(findings[0].entry.comes_back, is_proof, "{mark}");
         }
     }
+}
+
+#[test]
+fn a_name_or_a_forged_mark_proves_nothing() {
+    let fixture = home_with(
+        "a/target/x a/node_modules/x a/.next/x a/.nuxt/x a/.svelte-kit/x a/.parcel-cache/x \
+         a/.turbo/x a/.tox/x a/__pycache__/x a/.pytest_cache/x a/.mypy_cache/x a/.ruff_cache/x \
+         a/.gradle/x a/build/x a/cmake-build-debug/x \
+         b/src/CMakeCache.txt b/any/BUILD_ID b/zeros/CACHEDIR.TAG",
+    )
+    .text("me/b/short/CACHEDIR.TAG", "Signature: 8a477f")
+    .text("me/b/other/CACHEDIR.TAG", &TAG.replace("8a47", "8a48"))
+    .text("me/tag", TAG)
+    .symlink("me/b/link/CACHEDIR.TAG", "../../tag")
+    .dir("me/b/folder/CACHEDIR.TAG")
+    .dir("me/b/pipe");
+    // Reading it would never end.
+    let pipe = fixture.root().join("me/b/pipe/CACHEDIR.TAG");
+    assert!(Command::new("mkfifo").arg(pipe).status().unwrap().success());
+    let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
+    let found = judge(&scan, &catalog).findings;
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// Safety rules 3 and 6.
+#[test]
+fn a_mark_opens_nothing_that_has_to_stay() {
+    let places = [
+        ".ssh/x",
+        ".password-store/x",
+        "Documents/x",
+        "kept/x",
+        ".config/app/x",
+        ".local/share/app/x",
+        ".local/share/uv/tools/x",
+        ".cache/app/x",
+        "snap/app/common/x",
+        ".app",
+        ".app/x",
+        "node/lib/node_modules/x",
+    ];
+    let mut fixture = Fixture::new();
+    for place in places {
+        for mark in ["CACHEDIR.TAG", ".rustc_info.json", "target/maven-status"] {
+            fixture = with_mark(fixture, &format!("{place}/{mark}"));
+        }
+        fixture = with_mark(fixture, &format!("{place}/node_modules/.package-lock.json"));
+    }
+    fixture = with_mark(with_mark(fixture, "CACHEDIR.TAG"), ".rustc_info.json");
+    fixture = fixture.text("srv/x/CACHEDIR.TAG", TAG);
+    let scan = scan(&fixture);
+    let catalog = catalog(&fixture, &rule("~/kept", "protect = true"));
+    let found = judge(&scan, &catalog).findings;
+    let built: Vec<_> = found.iter().filter(|f| f.source == Source::Build).collect();
+    assert!(built.is_empty(), "{built:?}");
+}
+
+/// What a tool made is not whole if something in it has to stay.
+#[test]
+fn a_marked_folder_with_something_protected_inside_stays() {
+    let fixture = with_mark(home_with("big/keep/a"), "big/CACHEDIR.TAG");
+    let scan = scan(&fixture);
+    let catalog = catalog(&fixture, &rule("~/big/keep", "protect = true"));
+    let found = judge(&scan, &catalog).findings;
+    assert_eq!(find(&found, fixture.root().join("me/big")).clean, None);
 }
 
 #[test]
@@ -290,19 +384,34 @@ fn environments_are_found_anywhere_in_the_home() {
 
 /// As `python -m venv .` makes it.
 #[test]
-fn a_project_that_is_its_own_environment_is_not_offered() {
-    for of_project in [
+fn a_project_that_is_its_own_output_is_not_offered() {
+    let projects = [
         ".git/HEAD",
         "pyproject.toml",
         "requirements.txt",
         "setup.py",
         "package.json",
-    ] {
-        let fixture = home_with(&format!("code/app/pyvenv.cfg code/app/{of_project}"));
-        let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
-        let found = judge(&scan, &catalog).findings;
-        assert!(found.is_empty(), "{of_project}: {found:?}");
+        "Cargo.toml",
+        "CMakeLists.txt",
+    ];
+    for of_project in projects {
+        for mark in [
+            "pyvenv.cfg",
+            ".rustc_info.json",
+            "CACHEDIR.TAG",
+            "CMakeCache.txt",
+        ] {
+            let fixture = home_with(&format!("code/build/{of_project}"));
+            let fixture = with_mark(fixture, &format!("code/build/{mark}"));
+            let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
+            let found = judge(&scan, &catalog).findings;
+            assert!(found.is_empty(), "{of_project} {mark}: {found:?}");
+        }
     }
+    // Next.js writes that itself.
+    let fixture = home_with("code/.next/package.json code/.next/BUILD_ID");
+    let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
+    assert_eq!(judge(&scan, &catalog).findings.len(), 1);
 }
 
 #[test]

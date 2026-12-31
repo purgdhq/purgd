@@ -4,6 +4,7 @@
 pub mod age;
 pub mod apps;
 pub mod assess;
+mod builds;
 pub mod catalog;
 pub mod clean;
 mod copies;

@@ -85,7 +85,7 @@ pub(crate) fn lock(path: &Path, catalog: &Catalog) -> Option<Lock> {
 }
 
 /// Hidden, or where apps keep their data. `inside` is the path from the home.
-fn is_of_app(path: &Path, inside: &Path, catalog: &Catalog) -> bool {
+pub(crate) fn is_of_app(path: &Path, inside: &Path, catalog: &Catalog) -> bool {
     let mut places = catalog.app_places.iter();
     inside.iter().any(is_hidden) || places.any(|place| path.starts_with(place))
 }

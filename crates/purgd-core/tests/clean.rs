@@ -126,6 +126,24 @@ fn protect(path: &str) -> String {
     )
 }
 
+/// Safety rule 4.
+#[test]
+fn what_lost_its_mark_since_the_question_stays() {
+    let setup = Setup::new(
+        "me/a/target/.rustc_info.json me/b/Cargo.toml me/b/target/x me/c/target/.rustc_info.json \
+         me/d/target/.rustc_info.json",
+        "",
+    );
+    let plan = setup.plan("!me/a/target me/b/target me/c/target me/d/target");
+    fs::remove_file(setup.path("me/a/target/.rustc_info.json")).unwrap();
+    fs::remove_file(setup.path("me/b/Cargo.toml")).unwrap();
+    // Now it is a project.
+    fs::write(setup.path("me/c/target/Cargo.toml"), "").unwrap();
+    let results = setup.apply(&plan);
+    let gone: Vec<_> = results.iter().flatten().map(|a| a.path.clone()).collect();
+    assert_eq!(gone, [setup.path("me/d/target")]);
+}
+
 #[test]
 fn only_what_may_go_is_ready() {
     let files = "me/.claude/a me/Documents/a me/.ssh/id me/.npm/_npx/mine/a me/.cache/pip/a \

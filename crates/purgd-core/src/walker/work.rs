@@ -1,7 +1,7 @@
 //! The walk itself, with a thread for each processor.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -17,9 +17,8 @@ use rustix::fs::{AtFlags, Dir, Mode, OFlags, Stat, fstat, lstat, open, statat};
 use rustix::io::Errno;
 
 use super::sensitive::Sensitive;
-use super::{
-    Folder, LARGE_FILE, LargeFile, Link, Name, OTHER_MARKERS, Project, Scan, Totals, Walk, now,
-};
+use super::{Folder, LARGE_FILE, LargeFile, Link, Name, Project, Scan, Totals, Walk, now};
+use crate::builds;
 use crate::catalog::{BUILT_IN, is_like};
 use crate::platform::{FileId, id_of, is_hidden, other_places, stat};
 
@@ -58,8 +57,6 @@ struct State {
 
 struct Walker<'a> {
     walk: &'a Walk<'a>,
-    /// A folder with one of these is a project.
-    markers: BTreeSet<&'static str>,
     /// Mount points, and other places with the same files as a root. They are not entered.
     boundaries: HashSet<PathBuf>,
     sensitive: Sensitive,
@@ -119,12 +116,8 @@ impl<'a> Walker<'a> {
         let mut boundaries = HashSet::from_iter(other_places(walk.mounts, walk.roots));
         // A root inside another root is walked on its own.
         boundaries.extend(walk.roots.iter().chain(mounted).cloned());
-        let builds = BUILT_IN.build.iter().map(|build| &*build.marker);
-        let pins = BUILT_IN.version.iter().flat_map(|tool| &tool.pins);
-        let pins = pins.map(|pin| &**pin);
         Self {
             walk,
-            markers: builds.chain(OTHER_MARKERS).chain(pins).collect(),
             boundaries,
             sensitive: Sensitive::new(walk.homes, walk.mounts),
             state: Mutex::default(),
@@ -231,10 +224,8 @@ impl<'a> Walker<'a> {
     fn read_entry(&self, job: &Job, name: &OsStr, meta: &Stat, found: &mut Found) {
         let (id, totals) = (stat::id_of(meta), Totals::of(meta));
         if !job.sensitive {
-            let mut markers = self.markers.iter();
-            found
-                .markers
-                .extend(markers.find(|marker| name == **marker));
+            let mark = builds::mark(&job.path, name, stat::is_file(meta));
+            found.markers.extend(mark);
         }
         if job.is_noted && !job.sensitive && stat::is_file(meta) {
             found.see_program(name);

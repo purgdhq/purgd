@@ -93,6 +93,10 @@ verdict = "safe"
 older-than-days = 30
 ```
 
+## With a coding agent
+
+Give it [this guide](skills/purgd/SKILL.md). Then it cleans only what is safe, and asks you about the rest. For Claude Code, save it as `~/.claude/skills/purgd/SKILL.md`.
+
 ## Safety
 
 - **Scanning changes nothing.**

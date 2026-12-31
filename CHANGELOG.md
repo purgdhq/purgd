@@ -13,6 +13,7 @@ What changed in each version of purgd, the newest first.
 - **Old versions of tools,** such as Node.js, Rust and Python.
 - **The cache of each Flatpak app.**
 - **70 more known places.**
+- **A guide for coding agents,** so that they clean only what is safe.
 
 ### Changed
 

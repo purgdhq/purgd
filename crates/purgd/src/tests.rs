@@ -244,7 +244,7 @@ fn each_command_shows_its_items() {
         ("explain uv", &["●  Safe", "purgd clean uv\n"]),
         ("clean pip --yes", &["Moved 2 MB, 1 item to"]),
         ("trash", &["Trash  2 MB  It still", "  ~/.cache/pip\n"]),
-        ("history", &["Moved to Trash          2 MB  pip cache\n"]),
+        ("history", &["2 MB   Moved pip cache to Trash "]),
     ] {
         assert!(demo.plain(words).has(texts).is_done, "{words}");
     }
@@ -390,8 +390,6 @@ fn what_is_in_use_stays() {
     demo.refuses("clean pip --yes", &["sleep is using it"]);
     let clean = demo.show("clean", Some(100), &[Key::Escape, LEAVE]);
     assert!(!clean.text.contains("in use") && !clean.text.contains("pip"));
-    demo.plain("explain")
-        .has(&["In use  Close the program", "2 MB   pip cache   sleep\n"]);
     demo.plain("explain pip").has(&["!  In use by sleep"]);
     assert!(demo.plain("clean --yes").is_done);
     assert!(demo.path(".cache/pip/a").exists() && !demo.path(".npm/_cacache").exists());
@@ -1048,6 +1046,13 @@ fn what_needs_its_own_command_is_never_moved() {
         ),
     ] {
         assert!(stays.contains(&format!("  {command}\n")), "{stays}");
+        // People paste it, so it is whole in every window.
+        for columns in [100, 80, 50] {
+            let shown = demo.show("explain", Some(columns), &[]).text;
+            let words: Vec<_> = shown.split_whitespace().collect();
+            assert!(words.join(" ").contains(command), "{shown}");
+            assert!(shown.contains(" Unused Flatpak runtimes "), "{shown}");
+        }
         demo.plain(&format!("explain {item}"))
             .has(&["●  System", &format!("  {command}\n")]);
         demo.refuses(&format!("clean --yes {item}"), &[command]);
@@ -1080,7 +1085,7 @@ fn every_screen_is_spaced_the_same_and_has_a_hint_only_where_it_helps() {
         ("clean", "purgd clean"),
         ("scan", "purgd clean"),
         ("trash", "purgd trash delete"),
-        ("history", ""),
+        ("history", "purgd trash"),
     ];
     for (words, command) in screens {
         for columns in [100, 80, 50] {
@@ -1163,11 +1168,9 @@ fn hidden_space_is_shown_only_if_it_is_much() {
     demo.plain("scan");
     let stays = demo.plain("explain");
     stays.has(&[
-        "40.0 TB   Only root can look ",
-        "1 folder needs root\n",
-        "purgd explain hidden\n",
+        "   The rest stays\n",
+        " 40.0 TB   Hidden                        purgd explain hidden\n",
     ]);
-    assert!(!stays.text.contains("Kept free") && !stays.text.contains("Snapshots"));
     let du = format!("  sudo du -xsh {}\n", locked.display());
     let why = format!("1 folder only open for root, such as {}.", locked.display());
     demo.plain("explain hidden").has(&["40.0 TB\n", &why, &du]);
@@ -1190,7 +1193,8 @@ fn hidden_space_is_shown_only_if_it_is_much() {
             let text = last_picture(&text);
             let widest = text.lines().map(width_of).max();
             assert!(columns < 50 || widest <= Some(columns), "{columns}: {text}");
-            assert_eq!(text.matches("\n\n┃").count(), 1, "{text}");
+            let hints = usize::from(words != "explain");
+            assert_eq!(text.matches("\n\n┃").count(), hints, "{text}");
         }
     }
 
@@ -1198,9 +1202,9 @@ fn hidden_space_is_shown_only_if_it_is_much() {
     fs::remove_dir(&locked).unwrap();
     demo.engine.space = |_| numbers(0, 2 * GB, GB / 100);
     demo.plain("scan");
-    let shown = demo.plain("explain");
-    shown.has(&["2.0 GB   Kept free ", "only for root\n"]);
-    assert!(!shown.text.contains("Only root"), "{}", shown.text);
+    assert!(!demo.plain("explain").text.contains("Hidden"));
+    demo.plain("explain hidden")
+        .has(&["2.0 GB, only for root.\n"]);
 
     // A folder with this name is still found by its path.
     fs::create_dir(demo.path("hidden")).unwrap();
@@ -1224,18 +1228,60 @@ fn tiny_windows_are_no_problem() {
 }
 
 #[test]
-fn history_never_says_not_moved_when_it_is_not_known() {
-    let demo = Demo::new();
-    demo.plain("clean pip --yes");
+fn history_says_what_was_done_and_when() {
+    let mut demo = Demo::with_apps();
+    demo.add(".cache/pip/a", 2_000_000);
+    demo.add(".npm/_cacache/a", 3_000_000);
+    demo.plain("history").has(&["Nothing was cleaned yet.\n"]);
+    demo.plain("clean pip npm --yes");
+    demo.plain("trash restore npm");
+    demo.show("trash delete", Some(100), &[Key::Left, YES]);
+    demo.plain("remove clock --yes");
+    demo.plain("clean npm --yes");
+    let in_total = size(demo.engine.history().unwrap().freed_bytes);
+    let shown = demo.plain("history");
+    shown.has(&[
+        &format!("   Freed {in_total} in total\n"),
+        "          Size   What                          When\n",
+        "Moved 2 items to Trash        today ",
+        "Restored npm cache            today ",
+        "Deleted pip cache for good    today ",
+        "Removed Clock                 today ",
+        "\n3 MB is still in the Trash. Free it with purgd trash\n",
+    ]);
+    // What was before midnight isn't from today, however short ago it is.
+    demo.engine.now = || {
+        let now = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+        now + 23 * 60 * 60
+    };
+    let age = demo.engine.history().unwrap().runs[0].age;
+    assert!(age <= purgd_core::age::Age::Yesterday);
+    demo.engine.now = || {
+        let now = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
+        now + 9 * 24 * 60 * 60
+    };
+    assert_eq!(
+        demo.plain("history").text.matches("  last week\n").count(),
+        5
+    );
+
     let mut history = demo.engine.history().unwrap();
-    let mut run = history.runs.remove(0);
-    run.error = Some(Failure::new("the log doesn't say how it ended", ""));
-    let screen = Screen::new(Box::new(Output::default()), 100, false);
-    for (is_known, what) in [(false, "!  Not known"), (true, "!  Not moved")] {
-        run.is_known = is_known;
-        let lines = crate::history::row(&run, &history, &screen);
-        let text = text_of(&lines.concat());
-        assert!(text.contains(what), "{text}");
+    let run = &mut history.runs[0];
+    run.error = Some(Failure::new("The log doesn't say how it ended.", ""));
+    let screen = Screen::new(Box::new(Output::default()), 60, true);
+    for (is_known, what) in [
+        (false, "Not known: npm cache"),
+        (true, "Not moved: npm cache"),
+    ] {
+        history.runs[0].is_known = is_known;
+        let lines = crate::history::table(&history.runs[..1], &screen);
+        let texts: Vec<_> = lines.iter().map(|line| text_of(line)).collect();
+        assert!(texts[1].contains(" last week"), "{texts:?}");
+        assert!(
+            texts[1].starts_with("    ! ") && texts[1].contains(what),
+            "{texts:?}"
+        );
+        assert_eq!(texts[2].trim_start(), "The log doesn't say how it ended.");
     }
 }
 
@@ -1264,7 +1310,7 @@ fn a_scan_has_a_row_for_what_is_in_use() {
     ]
     .concat();
     let rows: u64 = rows.iter().map(|i| report.items[*i].finding.freed).sum();
-    let rest = report.no_row_bytes().unwrap();
+    let rest = report.rest_bytes.unwrap();
     assert_eq!(rows + rest, report.scanned_bytes);
 
     let quit = "   Quit the program, then press r to scan again\n";
@@ -1464,7 +1510,7 @@ fn a_clean_says_how_old_its_scan_is() {
     }
     demo.engine.now = || later(5 * 60 * 60 + 5);
     demo.plain("explain")
-        .has(&["What stays, and why  From your scan 5 hours ago.\n"]);
+        .has(&["\n   From your scan 5 hours ago.\n\n   The rest stays\n"]);
     demo.plain("clean")
         .has(&["   From your scan 5 hours ago.\n"]);
     let shown = demo.show("clean", Some(100), &[Key::Escape, Key::Char('r'), LEAVE]);
@@ -1532,52 +1578,6 @@ fn text_that_wraps_lines_up_with_its_first_line() {
         // The label has two more cells around it, but only with colours.
         assert_eq!(lines[1][0].1.len(), start);
     }
-}
-
-#[test]
-fn the_chart_of_the_history_fits_the_window() {
-    let demo = Demo::new();
-    let mut history = demo.engine.history().unwrap();
-    let mut chart = |bytes: [u64; 6], columns: usize| {
-        let months = ["07", "08", "09", "10", "11", "12"].iter().zip(bytes);
-        history.months = months
-            .map(|(month, bytes)| (format!("2026-{month}"), bytes))
-            .collect();
-        let screen = Screen::new(Box::new(Output::default()), columns, true);
-        let lines = crate::history::chart(&history, &screen).into_iter();
-        let lines = lines.map(|line| text_of(&line).trim_end().to_owned());
-        lines.collect::<Vec<_>>()
-    };
-    let some = [
-        0,
-        2_100_000_000,
-        1_400_000_000,
-        3_700_000_000,
-        1_000,
-        880_000_000,
-    ];
-    let wide = [
-        "                          ███████",
-        "          ▆▆▆▆▆▆▆ ▂▂▂▂▂▂▂ ███████",
-        "  ▁▁▁▁▁▁▁ ███████ ███████ ███████ ▁▁▁▁▁▁▁ ▆▆▆▆▆▆▆   per month, Jul to now",
-    ];
-    assert_eq!(chart(some, 100), wide);
-    assert_eq!(chart(some, 80), wide);
-    assert_eq!(
-        chart(some, 60)[2],
-        "  ▁▁▁▁ ████ ████ ████ ▁▁▁▁ ▆▆▆▆   per month, Jul to now"
-    );
-    let narrow = "  ▁▁▁ ███ ███ ███ ▁▁▁ ▆▆▆   Jul to now";
-    assert_eq!(chart(some, 50)[2], narrow);
-    assert!(chart(some, 20)[2].contains("  ███ ▁▁▁ ▆▆▆   Oct to now"));
-    for columns in 10..100 {
-        for line in chart(some, columns) {
-            let bars = line.trim_end_matches(|c: char| c.is_ascii());
-            assert!(width_of(bars) <= columns - 4, "{columns}: {line}");
-        }
-    }
-    let none = ["  ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁ ▁▁▁▁▁▁▁   per month, Jul to now"];
-    assert_eq!(chart([0; 6], 80), none);
 }
 
 #[test]
@@ -1767,11 +1767,6 @@ fn what_cannot_be_moved_has_no_box() {
     ]);
     assert!(!npm.text.contains("Space ticks it") && !npm.text.contains("Move "));
     assert_eq!(demo.json("scan").0["safe"]["items"], 2);
-    demo.plain("explain").has(&[
-        "Has to stay",
-        "3 MB   npm cache    something in it has to stay\n",
-        "1 MB   Yarn cache   purgd can't read all of it\n",
-    ]);
     let ends = "purgd leaves this alone.";
     demo.plain("explain npm")
         .has(&["Why not", "this has to stay: ", ends]);
@@ -2051,39 +2046,41 @@ fn a_folder_in_the_trash_opens_only_to_look_and_s_sorts_it() {
     ]);
 }
 
-/// All that a scan looked at is in the list or in what stays, also from the saved scan.
+/// All that has no row is one number, the same in both, and says nothing about private places.
 #[test]
-fn what_has_no_row_is_in_what_stays() {
+fn the_rest_is_one_number() {
     let demo = Demo::new();
     demo.add(".config/some-app/a", 40_000_000);
     demo.add(".ssh/key", 3_000_000);
-    // Under 1 % each, and more than a rounding error together.
-    for i in 0..5 {
-        demo.add(&format!("tiny-{i}/a"), 500_000);
-    }
-    let (scan, _) = demo.json("scan");
-    let (stays, _) = demo.json("explain");
-    let bytes = |value: &Value| value["bytes"].as_u64().unwrap();
-    let sum = |values: &Value| values.as_array().unwrap().iter().map(bytes).sum::<u64>();
-    let rest = sum(&stays["system"]) + sum(&stays["stays"]) + bytes(&stays["small"]);
-    assert_eq!(scan["no_row"]["stays"], stays["stays"]);
-    let line = format!(
-        "{}   The rest                      purgd explain\n",
-        size(rest)
-    );
-    demo.plain("scan").has(&[&line]);
-    demo.plain("explain").has(&[
-        "What stays, and why\n",
-        "      40 MB   some-app              it belongs to an app\n",
-        "Small things  Each under 1 % of your scan.",
-        "files and folders\n",
+    let rest = demo.json("scan").0["rest_bytes"].as_u64().unwrap();
+    let stays = demo.json("explain").0;
+    assert_eq!(stays["rest_bytes"], rest);
+    assert!(rest > 43_000_000 && !stays.to_string().contains("/.ssh"));
+    let rest = size(rest);
+    demo.plain("scan").has(&[&format!(
+        "{rest}   The rest                      purgd explain\n"
+    )]);
+    let shown = demo.plain("explain");
+    shown.has(&[
+        "   The rest stays\n",
+        &format!("{rest}   System and apps\n"),
     ]);
-    // Of a private place only the name of its kind and the size.
-    let private = &stays["stays"][1];
-    assert_eq!(
-        (private["why"].as_str(), stays.to_string().contains("key\"")),
-        (Some("private"), false)
+    assert!(!shown.text.contains("with a command"), "{}", shown.text);
+
+    // What a command can free isn't also in the line of the system.
+    demo.add(
+        ".local/share/containers/storage/overlay/a/diff/a",
+        9_000_000,
     );
+    let rest = demo.json("scan").0["rest_bytes"].as_u64().unwrap();
+    let stays = demo.json("explain").0;
+    let freed = stays["commands"][0]["bytes"].as_u64().unwrap();
+    assert!(freed >= 9_000_000 && stays["rest_bytes"] == rest);
+    demo.plain("explain").has(&[
+        "   You can free this with a command\n    !     9 MB   Podman storage ",
+        "  podman system prune\n\n   The rest stays\n",
+        &format!("{}   System and apps\n", size(rest - freed)),
+    ]);
 }
 
 /// Of the last list, the rows with what is before their names.
@@ -2184,7 +2181,6 @@ fn data_of_an_app_is_locked_at_any_depth() {
     ]);
     assert!(!shown.text.contains("Space ticks it") && !shown.text.contains("Move "));
     assert!(!demo.plain("scan").text.contains("some-app"));
-    demo.plain("explain").has(&["40 MB   some-app"]);
     // It is in no sum that the user could decide about.
     let unknown = demo.json("scan").0["unknown"]["bytes"].as_u64().unwrap();
     assert!(unknown < 12_000_000, "{unknown}");
@@ -2279,7 +2275,7 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     ]);
     assert!(shown.is_done && !demo.path(".cache/slack").exists());
     assert!(demo.path(".config/Slack/storage").exists());
-    demo.plain("history").has(&["Removed for good", "Slack"]);
+    demo.plain("history").has(&["Removed Slack "]);
     demo.plain("remove").has(&[
         "✓  Slack is gone, but left 6 MB\n",
         "Slack settings and data",

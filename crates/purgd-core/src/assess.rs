@@ -309,11 +309,6 @@ impl Assessment<'_> {
         self.shared.iter().map(|(names, bytes)| (&**names, *bytes))
     }
 
-    /// Of files with names in several findings, or in none. No finding has it in its own bytes.
-    pub(crate) fn shared_bytes(&self) -> u64 {
-        self.shared.values().sum()
-    }
-
     /// `None` if the other names are outside of all findings.
     pub fn shared_with(&self, finding: usize) -> Vec<Option<usize>> {
         let mut others = HashMap::new();

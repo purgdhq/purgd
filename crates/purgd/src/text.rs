@@ -37,7 +37,11 @@ pub fn count(number: usize, what: &str) -> String {
 
 pub fn ago(time: i64) -> String {
     let now = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
-    match Age::of(time, now.as_secs() as i64) {
+    age(Age::of(time, now.as_secs() as i64))
+}
+
+pub fn age(age: Age) -> String {
+    match age {
         Age::Today => "today".to_owned(),
         Age::Yesterday => "yesterday".to_owned(),
         Age::Days(days) => format!("{days} days ago"),

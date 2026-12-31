@@ -2,15 +2,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use purgd_core::assess::Finding;
 use purgd_core::catalog::{Clean, Verdict};
-use purgd_core::engine::{Details, Engine, Failure, Group, Item, Report, Sum, quote};
+use purgd_core::engine::Row::Around;
+use purgd_core::engine::{Details, Engine, Failure, Group, Item, Report, quote};
 use serde_json::{Value, json};
 
 use crate::Outcome;
 use crate::card::card;
-use crate::clean::{came_from, old_scan};
-use crate::scan::{SMALL, find_one, in_progress, last_scan, progress};
-use crate::screen::{FEW, Line, Screen, Span, bold, dim, label, look_first, next, plain};
-use crate::text::{count, names, size};
+use crate::clean::old_scan;
+use crate::scan::{find_one, in_progress, last_scan, progress};
+use crate::screen::rows::{Columns, Place, Row, START, room_for_names};
+use crate::screen::{FEW, Line, Screen, Span, bold, dim, look_first, next, plain, yellow};
+use crate::text::{count, names, width_of};
 use crate::{duplicates, hidden};
 
 pub fn explain(engine: &Engine, screen: &mut Screen, text: Option<&str>) -> Outcome {
@@ -87,105 +89,86 @@ pub fn used_by(finding: &Finding) -> String {
     }
 }
 
-/// What a clean leaves out, and why.
+/// What a command can free, and how much the rest is.
 fn stays(engine: &Engine, screen: &mut Screen) -> Outcome {
     let found = last_scan(engine, screen, None, false)?;
     let report = found.report();
-    let in_use = report.in_use();
-    let system_items = report.in_group(Group::System);
-    let no_row = report.no_row.clone().unwrap_or_default();
+    let system = report.in_group(Group::System).into_iter();
+    let commands = system.map(|i| &report.items[i]).filter(|item| {
+        let Finding { entry, freed, .. } = item.finding;
+        entry.tool_command.is_some() && *freed > 0
+    });
+    let commands: Vec<_> = commands.collect();
     if screen.options.json {
-        let items = |all: &[usize]| all.iter().map(|i| &report.items[*i]).collect::<Vec<_>>();
         screen.json(&json!({
-            "in_use": items(&in_use),
-            "system": items(&system_items),
-            "stays": no_row.stays,
-            "small": no_row.small,
+            "commands": commands,
+            "rest_bytes": report.rest_bytes,
             "hidden": report.hidden,
             "unchecked": report.unchecked,
         }));
         return Ok(true);
     }
-    let mut head = vec![label("What stays, and why")];
-    head.extend(came_from(engine, &found).map(|text| dim(format!("  {text}"))));
-    let used = in_use.iter().flat_map(|i| {
-        let finding = report.items[*i].finding;
-        stays_row(
-            size(finding.freed),
-            &finding.entry.name,
-            used_by(finding),
-            screen,
-        )
-    });
-    let used = section("In use", "Close the program, then clean again.", used);
-    let stays = no_row.stays.into_iter().flat_map(|stay| {
-        let why = stay.why.unwrap_or_default();
-        stays_row(size(stay.bytes), &stay.name, why, screen)
-    });
-    let about = "Your programs, and what your apps and you need.";
-    let stays = section("Has to stay", about, stays);
-    let Sum { bytes, items } = no_row.small;
-    let small = (bytes >= SMALL).then(|| {
-        let name = match items {
-            0 => "Small files".to_owned(),
-            1 => "1 file or folder".to_owned(),
-            _ => format!("{items} files and folders"),
+    let row = |mark, bytes, name: &str, last: &str| Row {
+        mark,
+        bytes,
+        place: Place::default(),
+        name: name.to_owned(),
+        last: last.to_owned(),
+        is_kept: false,
+    };
+    let rows = found.grouped(&report, &report.choose(&[], true).items);
+    let rest = match found.rest(&report, &rows) {
+        Some(Around(all)) => all.finding.freed,
+        _ => 0,
+    };
+    let freed = commands.iter().map(|item| item.finding.freed);
+    let rest = rest.saturating_sub(freed.sum());
+    let commands = commands.iter().map(|item| {
+        let Finding { entry, freed, .. } = item.finding;
+        let mark = match item.finding.verdict {
+            Verdict::Review => yellow(" ! "),
+            _ => plain(""),
         };
-        stays_row(size(bytes), &name, String::new(), screen)
+        let command = entry.tool_command.as_deref().unwrap_or_default();
+        row(mark, *freed, &entry.name, command)
     });
-    let about = "Each under 1 % of your scan.";
-    let small = section("Small things", about, small.into_iter().flatten());
-    let hidden = hidden::part(&report, screen);
-    let has_hidden = !hidden.is_empty();
-    let parts = [used, system(&report, screen), stays, small, hidden];
-    let is_nothing = parts.iter().all(Vec::is_empty);
-    let parts = [&[vec![head]], &parts[..], &[unchecked(&report, screen)]].concat();
-    let lines = screen.sections(&parts);
-    screen.print_all(lines);
-    if is_nothing {
-        screen.end([plain("   Nothing stays that a clean could take.")]);
-    } else if has_hidden {
-        let title = plain("See more of the hidden space with");
-        screen.advise_with(next, &[title], "purgd explain hidden");
+    let commands: Vec<_> = commands.collect();
+    let mut stays = vec![row(plain(""), rest, "System and apps", "")];
+    if hidden::is_worth_showing(report.hidden) {
+        let bytes = hidden::bytes(report.hidden);
+        stays.push(row(plain(""), bytes, "Hidden", "purgd explain hidden"));
     }
+    let all = || commands.iter().chain(&stays);
+    let widest = all().map(|row| width_of(&row.name)).max().unwrap_or(0);
+    // Names are whole, so only commands that fit beside them are in the column.
+    let room = room_for_names(screen).saturating_sub(widest + 4);
+    let last = all().map(|row| width_of(&row.last));
+    let last = last.filter(|width| screen.is_piped() || *width <= room);
+    let columns = Columns::with_both(widest, last.max().unwrap_or(0), screen);
+    let mut lines = old_scan(engine, &found);
+    for (title, rows) in [
+        ("You can free this with a command", commands),
+        ("The rest stays", stays),
+    ] {
+        if !rows.is_empty() {
+            lines.extend([Vec::new(), vec![plain("   "), bold(title)]]);
+            let rows = rows.into_iter();
+            lines.extend(rows.flat_map(|row| with_command(row, &columns, screen)));
+        }
+    }
+    lines.extend(screen.page(&[unchecked(&report, screen)]));
+    screen.print_all(lines);
     Ok(true)
 }
 
-/// Empty without any rows.
-pub fn section(name: &str, about: &str, rows: impl IntoIterator<Item = Line>) -> Vec<Line> {
-    let mut lines: Vec<_> = rows.into_iter().collect();
-    if !lines.is_empty() {
-        lines.insert(0, vec![bold(name), dim(format!("  {about}"))]);
+/// People paste the command, so it is never shortened. Without room it is below.
+fn with_command(mut row: Row, columns: &Columns, screen: &Screen) -> Vec<Line> {
+    if columns.has_room(&row.last) {
+        return vec![columns.row(false, row)];
     }
-    lines
-}
-
-/// Where the names below a heading start.
-const NAMES: usize = 14;
-
-pub fn stays_row(bytes: String, name: &str, note: String, screen: &Screen) -> Vec<Line> {
-    let name = plain(name).tab(screen.name(NAMES));
-    let line = vec![plain("   "), plain(bytes).right(8), plain("   "), name];
-    match note.is_empty() {
-        true => vec![line],
-        false => screen.beside(line, NAMES, dim(note)),
-    }
-}
-
-/// What purgd can't clean itself, each with the command that can.
-fn system(report: &Report, screen: &Screen) -> Vec<Line> {
-    let items = report.in_group(Group::System);
-    let rows = items.iter().flat_map(|i| {
-        let finding = report.items[*i].finding;
-        let (entry, mut name) = (&finding.entry, finding.entry.name.clone());
-        if entry.tool_command.is_some() && finding.verdict == Verdict::Review {
-            name += ", needs a look";
-        }
-        let command = entry.tool_command.clone();
-        let note = command.unwrap_or_else(|| screen.short(&finding.path));
-        stays_row(size(finding.freed), &name, note, screen)
-    });
-    section("System", "purgd shows the command, you run it.", rows)
+    let command = vec![plain(" ".repeat(START)), dim(std::mem::take(&mut row.last))];
+    let command = screen.fold(command, screen.width.saturating_sub(1));
+    [vec![columns.row(false, row)], command].concat()
 }
 
 /// Safety rule 4: programs that can have files open without purgd knowing.

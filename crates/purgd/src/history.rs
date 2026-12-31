@@ -1,13 +1,13 @@
-use purgd_core::engine::{Engine, History, Run};
+use purgd_core::age::Age;
+use purgd_core::engine::{Engine, Run};
 use purgd_core::store::What;
 use serde_json::json;
 
 use crate::Outcome;
-use crate::screen::{Line, Screen, Span, bold, dim, green, label, plain, yellow};
-use crate::text::{count, size};
-
-const BARS: [&str; 9] = [" ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-const MONTHS: &str = "JanFebMarAprMayJunJulAugSepOctNovDec";
+use crate::screen::rows::{Columns, Place, Row, START, Sorted};
+use crate::screen::{Line, Screen, bold, dim, next, plain, yellow};
+use crate::text::{age, count, size, width_of};
+use crate::trash;
 
 pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
     let history = engine.history()?;
@@ -15,127 +15,89 @@ pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
         screen.json(&json!(history));
         return Ok(true);
     }
-    let freed = bold(format!("  {}", size(history.freed_bytes)));
-    let head = vec![
-        label("Freed for good"),
-        freed,
-        dim("  since you started using purgd"),
-    ];
+    let freed = bold(size(history.freed_bytes));
+    let head = vec![plain("   Freed "), freed, plain(" in total")];
     if screen.options.quiet {
         screen.print(head);
         return Ok(true);
     }
     let runs = &history.runs;
-    let note =
-        "Space is freed when it leaves the Trash, or with an app. Kept on this computer only.";
-    let note = vec![dim(note)];
     if runs.is_empty() {
-        screen.show(&[vec![head]]);
-        screen.end([plain("Nothing was cleaned yet.")]);
+        screen.print([plain("Nothing was cleaned yet.")]);
         return Ok(true);
     }
-    let all = screen.options.verbose;
-    let limit = if all { usize::MAX } else { 20 };
-    let mut titles = columns(dim("When"), dim("What"), dim("Size"));
-    if screen.is_piped() || screen.inner() > 52 {
-        titles.push(dim("  Items"));
+    // Read first, so that nothing is below the list while it takes time.
+    let trash = trash::ours(engine, screen);
+    let most = if screen.options.verbose {
+        runs.len()
+    } else {
+        20
+    };
+    let mut lines = vec![Vec::new(), head, Vec::new()];
+    lines.extend(table(&runs[..most.min(runs.len())], screen));
+    if runs.len() > most {
+        let older = runs.len() - most;
+        let text = format!("{older} older entries. To see all: purgd history -v");
+        lines.push(vec![plain(" ".repeat(START)), dim(text)]);
     }
-    let mut rows = vec![titles];
-    let shown = runs.iter().take(limit);
-    rows.extend(shown.flat_map(|run| row(run, &history, screen)));
-    if runs.len() > limit {
-        let more = runs.len() - limit;
-        rows.push(vec![dim(format!(
-            "  {more} older entries. To see all: purgd history -v"
-        ))]);
+    screen.print_all(lines);
+    if trash > 0 {
+        let title = [
+            next(size(trash)),
+            plain(" is still in the Trash. Free it with"),
+        ];
+        screen.advise_with(next, &title, "purgd trash");
     }
-    screen.show(&[vec![head], chart(&history, screen), rows, vec![note]]);
     Ok(true)
 }
 
-pub fn chart(history: &History, screen: &Screen) -> Vec<Line> {
-    let room = screen.inner().saturating_sub(2);
-    let text = |month: &str| format!("  per month, {month} to now");
-    let beside = room.saturating_sub(text("Jan").len());
-    let wide = (beside / history.months.len()).clamp(4, 8) - 1;
-    // In the smallest windows only the newest.
-    let left_out = history.months.len().saturating_sub(room / (wide + 1));
-    let months = &history.months[left_out..];
-    let most = months.iter().map(|(_, bytes)| *bytes).max();
-    let line = |below: u64| {
-        let bars = months.iter().map(|(_, bytes)| {
-            // At least a thin line, so that an empty month is seen too.
-            let level = (bytes * 24).div_ceil(most.unwrap_or(0).max(1)).max(1);
-            let level = level.saturating_sub(below).min(8) as usize;
-            dim(BARS[level].repeat(wide) + " ")
-        });
-        let mut bars: Line = [plain("  ")].into_iter().chain(bars).collect();
-        if let Some(now) = bars.last_mut() {
-            *now = green(&*now.1);
+pub fn table(runs: &[Run], screen: &Screen) -> Vec<Line> {
+    let rows = runs.iter().map(|run| Row {
+        mark: if run.error.is_some() {
+            yellow(" ! ")
+        } else {
+            plain("")
+        },
+        bytes: run.bytes,
+        place: Place::default(),
+        name: what(run),
+        last: match run.age {
+            Age::Today => format!("today {}", &run.when[11..16]),
+            other => age(other),
+        },
+        is_kept: false,
+    });
+    let rows: Vec<_> = rows.collect();
+    let widest = rows.iter().map(|row| width_of(&row.name)).max();
+    let last = rows.iter().map(|row| width_of(&row.last)).max();
+    let columns = Columns::with_both(widest.unwrap_or(0), last.unwrap_or(0), screen);
+    let mut lines = vec![columns.titles("What", "When", Sorted::Safety)];
+    for (row, run) in rows.into_iter().zip(runs) {
+        lines.push(columns.row(false, row));
+        if let Some(why) = &run.error {
+            // What to do next only helped at the time.
+            let why = vec![plain(" ".repeat(START)), dim(&*why.error)];
+            lines.extend(screen.fold(why, screen.width.saturating_sub(1)));
         }
-        bars
-    };
-    let first = months.first().map_or("", |(date, _)| month(date));
-    let text = match text(first) {
-        text if beside >= months.len() * (wide + 1) => text,
-        _ => format!("  {first} to now"),
-    };
-    let last = [line(0), vec![dim(text)]].concat();
-    match most {
-        // Nothing but thin lines.
-        Some(0) => vec![last],
-        _ => vec![line(16), line(8), last],
     }
+    lines
 }
 
-fn columns(when: Span, what: Span, size: Span) -> Line {
-    vec![plain("  "), when.left(15), what.left(20), size.right(8)]
-}
-
-pub fn row(run: &Run, history: &History, screen: &Screen) -> Vec<Line> {
-    let (year, day, time) = (&run.when[..4], &run.when[8..10], &run.when[11..16]);
-    let when = match history.now.starts_with(&run.when[..10]) {
-        true => format!("today {time}"),
-        false if history.now.starts_with(year) => format!("{} {day}", month(&run.when)),
-        false => format!("{} {day} {year}", month(&run.when)),
+/// "Moved 4 items to Trash".
+fn what(run: &Run) -> String {
+    let items = match &run.items[..] {
+        [only] => only.clone(),
+        all => count(all.len(), "item"),
     };
-    let what = match (run.what, &run.error) {
-        _ if !run.is_known => yellow("!  Not known"),
-        (What::Clean, None) => plain("Moved to Trash"),
-        (What::Restore, None) => plain("Restored"),
-        (What::Remove, None) => green("Removed for good"),
-        (_, None) => green("Deleted for good"),
-        (What::Clean, _) => yellow("!  Not moved"),
-        (What::Restore, _) => yellow("!  Not restored"),
-        (What::Remove, _) => yellow("!  Not removed"),
-        _ => yellow("!  Not deleted"),
+    let (done, not_done, end) = match run.what {
+        What::Clean => ("Moved", "Not moved", " to Trash"),
+        What::Restore => ("Restored", "Not restored", ""),
+        What::Remove => ("Removed", "Not removed", ""),
+        What::Delete => ("Deleted", "Not deleted", " for good"),
     };
-    let mut names = match &run.items[..] {
-        [_, _, ..] if run.what == What::Delete => {
-            format!("{} items from the Trash", run.items.len())
-        }
-        [first, second, _, ..] => format!(
-            "{first}, {second}, {}",
-            count(run.items.len() - 2, "more item")
-        ),
-        names => names.join(", "),
-    };
-    if let Some(why) = &run.error {
-        // What to do next only helped at the time.
-        let reason = why.error.trim_end_matches('.');
-        let (first, rest) = reason.split_at(reason.chars().next().map_or(0, char::len_utf8));
-        names += &format!(", {}{rest}", first.to_lowercase());
+    match &run.error {
+        None => format!("{done} {items}{end}"),
+        Some(_) if run.is_known => format!("{not_done}: {items}"),
+        Some(_) => format!("Not known: {items}"),
     }
-    let bytes = if run.is_known {
-        size(run.bytes)
-    } else {
-        String::new()
-    };
-    let line = columns(dim(when), what, bold(bytes));
-    screen.beside(line, 15, plain(format!("  {names}")))
-}
-
-fn month(date: &str) -> &'static str {
-    let number: usize = date[5..7].parse().unwrap_or(1);
-    &MONTHS[number * 3 - 3..number * 3]
 }

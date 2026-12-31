@@ -139,7 +139,7 @@ fn shared_files_have_a_row_that_says_when_they_go() {
         let unseen = report.scanned_bytes - bytes(&rows, &report);
         assert_eq!(
             unseen,
-            report.no_row_bytes().filter(|rest| *rest < MB).unwrap_or(0)
+            report.rest_bytes.filter(|rest| *rest < MB).unwrap_or(0)
         );
     }
 }

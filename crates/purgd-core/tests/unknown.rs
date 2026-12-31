@@ -90,12 +90,11 @@ fn plan_for(found: &Found, path: &Path) -> Plan {
 }
 
 #[test]
-fn what_takes_space_has_a_row_or_a_reason() {
+fn what_takes_space_has_a_row_and_says_why_it_stays() {
     let fixture = mixed();
     let (engine, home) = (engine(&fixture), home(&fixture));
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
-    let app = Some("it belongs to an app");
     let inside = Some("only what is inside can go");
     let all = rows(&report, &home);
     let all: Vec<_> = all
@@ -112,10 +111,6 @@ fn what_takes_space_has_a_row_or_a_reason() {
         ("dev", Group::Unknown, None, true),
     ];
     assert_eq!(all, expected);
-    // What there is nothing to do with, with the reason. The two with one name are one.
-    let stays = &report.no_row.as_ref().unwrap().stays;
-    let stays: Vec<_> = stays.iter().map(|stay| stay.why.as_deref()).collect();
-    assert_eq!(stays, [app, app, app, app, app, Some("private")]);
     // The sum has what the user can decide about, so not what is of an app.
     let mine = ["Spiele", "Videos", "disk.img", "Documents", "dev"];
     let mine = rows(&report, &home)
@@ -147,24 +142,8 @@ fn the_rows_add_up_to_what_was_scanned() {
         let report = found.report();
         let rows = report.rows(Order::Largest).into_iter();
         let sum: u64 = rows.map(|i| report.items[i].finding.freed).sum();
-        let rest = report.no_row_bytes().unwrap();
+        let rest = report.rest_bytes.unwrap();
         assert_eq!(sum + rest, report.scanned_bytes, "{folder:?}");
-        let no_row = report.no_row.as_ref().unwrap();
-        let system = report.in_group(Group::System);
-        let system = system.iter().map(|i| report.items[*i].finding.freed);
-        let stays = no_row.stays.iter().map(|stay| stay.bytes);
-        let parts: u64 = system.chain(stays).sum();
-        assert_eq!(parts + no_row.small.bytes, rest, "{folder:?}");
-        let linked = if folder.is_some_and(|folder| folder.ends_with("dev")) {
-            20
-        } else {
-            70
-        };
-        let mut stays = no_row.stays.iter();
-        let shared = stays.find(|stay| stay.name == "Shared files");
-        let shared = shared.unwrap_or_else(|| panic!("{folder:?}: {no_row:#?}"));
-        assert!((linked * PART..linked * PART + PART / 2).contains(&shared.bytes));
-        assert!(no_row.small.bytes < PART, "{:?}", no_row.small);
     }
 }
 
@@ -556,7 +535,6 @@ fn other_names_and_moved_folders_are_the_same() {
         .map(|(path, item)| (path, item.cannot_move))
         .collect();
     all.sort_unstable();
-    let app = Some("it belongs to an app");
     let expected = [
         ("Mes projets", None),
         ("Music", Some("only what is inside can go")),
@@ -564,11 +542,6 @@ fn other_names_and_moved_folders_are_the_same() {
         ("Vidéos perso", Some("only what is inside can go")),
     ];
     assert_eq!(all, expected.map(|(path, lock)| (path.to_owned(), lock)));
-    let stays = report.no_row.as_ref().unwrap().stays.iter();
-    let stays: Vec<_> = stays
-        .map(|stay| (&*stay.name, stay.why.as_deref()))
-        .collect();
-    assert_eq!(stays, [("app", app)]);
 }
 
 #[test]
@@ -641,7 +614,7 @@ fn a_list_of_downloads_is_like_downloads_opened() {
     assert_eq!(report.duplicates.items, 1);
     let sum: u64 = rows.iter().map(|i| report.items[*i].finding.freed).sum();
     assert_eq!(
-        sum + report.duplicates.bytes + report.no_row.as_ref().unwrap().small.bytes,
+        sum + report.duplicates.bytes + report.rest_bytes.unwrap(),
         report.scanned_bytes
     );
 }
@@ -662,15 +635,14 @@ fn a_saved_scan_has_the_same_rows() {
     found.save(&found.report()).unwrap();
     let saved = engine.saved(None).unwrap().unwrap();
     assert_eq!(show(&saved), show(&found));
-    let bytes = found.report().no_row_bytes();
-    assert!(bytes.is_some() && saved.report().no_row_bytes() == bytes);
-    assert_eq!(saved.report().no_row, found.report().no_row);
+    let bytes = found.report().rest_bytes;
+    assert!(bytes.is_some() && saved.report().rest_bytes == bytes);
     let inside = Some(home.join("Spiele"));
     let saved = engine.saved(inside.as_deref()).unwrap().unwrap();
     let names: Vec<_> = show(&saved).into_iter().map(|(path, ..)| path).collect();
     assert_eq!(names, ["Spiele/one", "Spiele/two"]);
     // How much is left in one folder wasn't saved.
-    assert!(saved.report().no_row.is_none());
+    assert!(saved.report().rest_bytes.is_none());
     // The scan of one folder only saved what is in it.
     for folder in ["Spiele", "Videos"] {
         let folder = home.join(folder);
@@ -716,7 +688,6 @@ fn a_home_with_nothing_in_it_has_no_rows() {
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
     assert!(report.rows(Order::Largest).is_empty());
-    assert_eq!(report.no_row.as_ref().unwrap().small.items, 0);
 }
 
 #[test]

@@ -5,11 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::find::{find, slug, starts_with_words};
-use super::no_row::NoRow;
-use super::{Failure, Found, Reason, Result, SMALL};
+use super::{Failure, Found, Order, Reason, Result, SMALL};
 use crate::assess::{About, Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, Size, Verdict};
 use crate::clean::CANNOT_READ;
@@ -58,7 +57,7 @@ impl Group {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Sum {
     pub bytes: u64,
     pub items: usize,
@@ -77,8 +76,9 @@ pub struct Report<'f> {
     pub duplicates: Sum,
     /// Only what the user can decide about: some of it can be ticked.
     pub unknown: Sum,
-    /// `None` if only a part of what a scan found was looked at again.
-    pub no_row: Option<NoRow>,
+    /// What is in no row and not in the Trash. `None` if only a part of what a scan found was looked
+    /// at again.
+    pub rest_bytes: Option<u64>,
     pub trash_bytes: u64,
     /// Everything else in the home.
     pub kept_bytes: u64,
@@ -247,7 +247,7 @@ impl Found<'_> {
             review,
             duplicates,
             unknown: sum(Group::Unknown),
-            no_row: self.no_row.clone(),
+            rest_bytes: self.rest_bytes,
             trash_bytes: trash,
             kept_bytes: home.saturating_sub(safe.bytes + review.bytes + duplicates.bytes + trash),
             unchecked: &self.open.unchecked,
@@ -263,9 +263,29 @@ impl Found<'_> {
             items,
         };
         if self.saved.is_none() {
-            report.no_row = Some(self.no_row(&report));
+            report.rest_bytes = Some(self.rest_bytes(&report));
         }
         report
+    }
+
+    fn rest_bytes(&self, report: &Report) -> u64 {
+        let rows = [
+            report.rows(Order::Largest),
+            report.copies(),
+            report.in_use(),
+        ]
+        .concat();
+        let rows: BTreeSet<_> = rows.into_iter().chain(report.trash).collect();
+        // The folder that a copy is in counts it too.
+        let counts_twice = |finding: &Finding| {
+            let outer = finding.outer.filter(|outer| rows.contains(outer));
+            finding.source == Source::Copy
+                && outer.is_some_and(|outer| !report.items[outer].finding.is_main_folder())
+        };
+        let shown = rows.iter().map(|i| report.items[*i].finding);
+        let shown = shown.filter(|finding| !counts_twice(finding));
+        let shown = shown.map(|finding| finding.freed);
+        self.bytes.saturating_sub(shown.sum())
     }
 
     fn sum(&self, places: Vec<usize>) -> Sum {
@@ -291,7 +311,7 @@ impl Found<'_> {
             knowledge: self.engine.catalog.fingerprint(),
             items: items.chain(&self.assessment.pins).cloned().collect(),
             hidden: self.hidden.clone(),
-            no_row: report.no_row.clone().unwrap_or_default(),
+            rest_bytes: report.rest_bytes.unwrap_or_default(),
         })?;
         if self.folder.as_os_str().is_empty() {
             let (_, used) = self.engine.used();
@@ -329,16 +349,6 @@ impl Report<'_> {
     /// Whether this isn't only about one folder.
     pub fn is_everything(&self) -> bool {
         self.folder.as_os_str().is_empty()
-    }
-
-    /// How much is in no row, all together.
-    pub fn no_row_bytes(&self) -> Option<u64> {
-        let NoRow { stays, small } = self.no_row.as_ref()?;
-        let system = self.in_group(Group::System).into_iter();
-        let system = system.filter(|_| self.is_everything());
-        let system = system.map(|i| self.items[i].finding.freed);
-        let all = stays.iter().map(|stay| stay.bytes).chain(system);
-        Some(all.sum::<u64>() + small.bytes)
     }
 
     /// The item that this text means. `None` if there is none here.

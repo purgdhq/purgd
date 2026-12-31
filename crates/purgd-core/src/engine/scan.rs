@@ -96,7 +96,7 @@ impl Engine {
         let mut found = self.look_at(items, Some(pins), show, &|_| {})?;
         (found.folder, found.saved) = (folder, Some(saved.time));
         found.hidden = saved.hidden;
-        found.no_row = (saved.folder == found.folder).then_some(saved.no_row);
+        found.rest_bytes = (saved.folder == found.folder).then_some(saved.rest_bytes);
         Ok(Some(found))
     }
 
@@ -270,7 +270,7 @@ impl Engine {
             self.assess(&scan, &open, &homes, &rows);
         assessment.pins = pins.unwrap_or_default();
         lock_what_changed(&mut assessment, began);
-        let smaller = leave_out(&mut assessment, show, is_wanted);
+        leave_out(&mut assessment, show, is_wanted);
         tell_apart(&mut assessment.findings, &self.home.path);
         downloads_in_use.retain(|path, _| is_wanted(path));
         let not_compared = left_out.not_compared.into_iter();
@@ -284,8 +284,7 @@ impl Engine {
             began,
             bytes,
             assessment,
-            smaller,
-            no_row: None,
+            rest_bytes: None,
             open,
             hidden,
             not_compared,
@@ -399,18 +398,13 @@ fn lock_what_changed(assessment: &mut Assessment, began: i64) {
     }
 }
 
-/// Only what is wanted gets a row, and what purgd doesn't know only if it is large. Returns how
-/// many were too small.
-fn leave_out(assessment: &mut Assessment, show: Show, is_wanted: impl Fn(&Path) -> bool) -> usize {
+/// Only what is wanted gets a row, and what purgd doesn't know only if it is large.
+fn leave_out(assessment: &mut Assessment, show: Show, is_wanted: impl Fn(&Path) -> bool) {
     let is_named = matches!(show, Show::Itself(_));
-    let mut smaller = 0;
     assessment.arrange(|finding| {
         let is_small = finding.source == Source::Unknown && !is_named && finding.freed < SMALL;
-        let is_wanted = is_wanted(&finding.path);
-        smaller += usize::from(is_small && is_wanted && finding.freed > 0);
-        is_wanted && !is_small
+        is_wanted(&finding.path) && !is_small
     });
-    smaller
 }
 
 /// What was read whole, without counting what is inside twice.

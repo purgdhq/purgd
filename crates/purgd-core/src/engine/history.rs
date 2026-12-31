@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use serde::Serialize;
 
 use super::{Engine, Failure, Result};
+use crate::age::Age;
 use crate::failure::joined;
 use crate::store::{Action, Status, What};
 
@@ -14,8 +15,6 @@ pub struct History {
     pub now: String,
     /// What left the Trash, and apps that were removed.
     pub freed_bytes: u64,
-    /// The last six, like `2026-12`.
-    pub months: Vec<(String, u64)>,
     /// Newest first.
     pub runs: Vec<Run>,
 }
@@ -24,6 +23,9 @@ pub struct History {
 pub struct Run {
     /// Local time, like `2026-12-31T23:59:59`.
     pub when: String,
+    /// By the calendar, so what was before midnight isn't from today.
+    #[serde(skip)]
+    pub age: Age,
     pub what: What,
     pub bytes: u64,
     /// Largest first.
@@ -41,9 +43,10 @@ pub struct Run {
 }
 
 impl Run {
-    fn new(action: Action, when: String, name: String) -> Self {
+    fn new(action: Action, when: String, age: Age, name: String) -> Self {
         Self {
             when,
+            age,
             what: action.what,
             bytes: action.bytes,
             items: vec![name],
@@ -75,42 +78,34 @@ impl Run {
 impl Engine {
     pub fn history(&self) -> Result<History> {
         let store = self.store()?;
-        let (mut names, mut months) = (HashMap::new(), HashMap::<String, u64>::new());
+        let (seconds, mut names, mut freed_bytes) = ((self.now)(), HashMap::new(), 0);
+        let now = store.local_time(seconds)?;
         let mut runs: Vec<Run> = Vec::new();
         for mut action in store.actions()? {
             let when = store.local_time(action.time)?;
             if matches!(action.what, What::Delete | What::Remove) {
-                *months.entry(when[..7].to_owned()).or_default() += action.bytes;
+                freed_bytes += action.bytes;
             }
             if let Some(name) = action.item.take() {
                 names.insert(action.path.clone(), name);
             }
             let name = names.get(&action.path).cloned();
             let name = name.unwrap_or_else(|| action.path.display().to_string());
-            let run = Run::new(action, when, name);
+            let age = match now[..10] == when[..10] {
+                true => Age::Today,
+                false => Age::of(action.time, seconds).max(Age::Yesterday),
+            };
+            let run = Run::new(action, when, age, name);
             match runs.last_mut() {
                 Some(last) if last.is_with(&run) => last.add(run),
                 _ => runs.push(run),
             }
         }
         runs.reverse();
-        let now = store.local_time((self.now)())?;
         Ok(History {
-            freed_bytes: months.values().sum(),
-            months: last_six(&now, &months),
+            freed_bytes,
             now,
             runs,
         })
     }
-}
-
-fn last_six(now: &str, months: &HashMap<String, u64>) -> Vec<(String, u64)> {
-    let number = |text: &str| text.parse::<u32>().unwrap_or(0);
-    let this = number(&now[..4]) * 12 + number(&now[5..7]) - 1;
-    let last_six = (this - 5..=this).map(|month| {
-        let month = format!("{}-{:02}", month / 12, month % 12 + 1);
-        let bytes = months.get(&month).copied().unwrap_or(0);
-        (month, bytes)
-    });
-    last_six.collect()
 }

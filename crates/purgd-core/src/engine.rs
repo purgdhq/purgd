@@ -4,7 +4,6 @@ mod card;
 mod choice;
 mod find;
 mod history;
-mod no_row;
 mod parts;
 mod remove;
 mod report;
@@ -23,7 +22,6 @@ pub use self::card::{Details, HiddenInside, Inside};
 pub use self::choice::{Choice, Order};
 pub use self::find::find;
 pub use self::history::{History, Run};
-pub use self::no_row::{NoRow, Stay};
 pub use self::parts::Part;
 pub use self::remove::Leaver;
 pub use self::report::{Group, Item, Report, Rule, Sum};
@@ -81,10 +79,8 @@ pub struct Found<'a> {
     began: i64,
     bytes: u64,
     assessment: Assessment<'a>,
-    /// How many folders and files were too small to be judged on their own.
-    smaller: usize,
     /// Of the scan that found these places. A new one works it out itself.
-    no_row: Option<NoRow>,
+    rest_bytes: Option<u64>,
     open: OpenFiles,
     hidden: Hidden,
     not_compared: usize,

@@ -209,7 +209,7 @@ impl Found<'_> {
             }
             _ => 0,
         });
-        let bytes = report.no_row_bytes()?.saturating_sub(in_groups.sum());
+        let bytes = report.rest_bytes?.saturating_sub(in_groups.sum());
         let what = match report.is_everything() {
             true => "Your system, your apps, and all that is too small for a row",
             false => "All that is too small for a row, and files that are in more than one place",

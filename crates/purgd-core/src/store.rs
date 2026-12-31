@@ -23,7 +23,7 @@ pub use error::StoreError;
 pub(crate) use saved::SavedScan;
 
 /// Add new steps at the end and never change one that was released.
-const MIGRATIONS: [&str; 11] = [
+const MIGRATIONS: [&str; 12] = [
     include_str!("store/1.sql"),
     include_str!("store/2.sql"),
     include_str!("store/3.sql"),
@@ -35,6 +35,7 @@ const MIGRATIONS: [&str; 11] = [
     include_str!("store/9.sql"),
     include_str!("store/10.sql"),
     include_str!("store/11.sql"),
+    include_str!("store/12.sql"),
 ];
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;

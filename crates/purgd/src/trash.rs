@@ -105,6 +105,13 @@ fn list(engine: &Engine, screen: &mut Screen) -> Result<Vec<Trashed>, Failure> {
     Ok(all)
 }
 
+/// How much is in it that purgd moved. Nothing if it can't be read, as `purgd trash` says why.
+pub fn ours(engine: &Engine, screen: &mut Screen) -> u64 {
+    let all = list(engine, screen).unwrap_or_default();
+    let ours = all.iter().filter(|item| item.is_ours());
+    ours.map(|item| item.bytes).sum()
+}
+
 /// The list goes when something is done, and leaves nothing if the user does nothing.
 fn browse(engine: &Engine, screen: &mut Screen, all: Vec<Trashed>) -> Outcome {
     if all.is_empty() {

@@ -13,7 +13,7 @@ use std::{env, iter};
 
 use crate::Options;
 use crate::keys::{self, Drawn, Key};
-use crate::text::{printable, shorten, width_of, wrap};
+use crate::text::{printable, width_of, wrap};
 pub use style::*;
 
 /// Wider than this, lines get hard to follow.
@@ -156,10 +156,6 @@ impl Screen {
         self.width.saturating_sub(4)
     }
 
-    pub fn is_wide(&self) -> bool {
-        self.width >= 90 || !self.is_terminal
-    }
-
     /// If not, only what the question is about is shown.
     pub fn is_tall(&self) -> bool {
         self.height >= 24
@@ -174,32 +170,12 @@ impl Screen {
         !self.is_terminal
     }
 
-    /// The most that a name takes, with `others` around it on the line.
-    pub fn name(&self, others: usize) -> usize {
-        match self.is_wide() {
-            true => NAME,
-            false => NAME.min(self.inner().saturating_sub(others)),
-        }
-    }
-
     /// Beside something that is `used` wide. Nothing if none of them fits.
     pub fn first_that_fits(&self, lines: &[Line], used: usize) -> Line {
         // A picture never uses the last column.
         let room = self.width.saturating_sub(used + 1);
         let fits = |line: &&Line| width_of_line(line) <= room;
         lines.iter().find(fits).cloned().unwrap_or_default()
-    }
-
-    /// Goes below the line if there is no room.
-    pub fn beside(&self, mut line: Line, indent: usize, text: Span) -> Vec<Line> {
-        if self.is_wide() {
-            line.push(text);
-            return vec![line];
-        }
-        if let Some(last) = line.last_mut() {
-            last.1.truncate(last.1.trim_end().len());
-        }
-        vec![line, vec![plain(" ".repeat(indent)), text]]
     }
 
     pub fn fold(&self, mut line: Line, width: usize) -> Vec<Line> {
@@ -233,11 +209,6 @@ impl Screen {
 
     pub fn lay_out(&self, parts: &[Vec<Line>]) -> Vec<Line> {
         self.lay_out_at(if self.is_fancy { "  " } else { "" }, parts)
-    }
-
-    /// Headings at the very left, with what belongs to them three cells in.
-    pub fn sections(&self, parts: &[Vec<Line>]) -> Vec<Line> {
-        self.lay_out_at("", parts)
     }
 
     /// In line with a list and what is above it.
@@ -278,16 +249,6 @@ impl Screen {
     pub fn in_home(&self, path: &Path) -> String {
         let path = self.tidy(path);
         path.strip_prefix("~/").map(str::to_owned).unwrap_or(path)
-    }
-
-    /// Without a window, paths are more useful whole.
-    pub fn short(&self, path: &Path) -> String {
-        let most = match self.is_wide() {
-            _ if !self.is_terminal => usize::MAX,
-            true => 47,
-            false => self.inner().saturating_sub(16),
-        };
-        shorten(&self.tidy(path), most)
     }
 }
 

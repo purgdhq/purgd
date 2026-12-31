@@ -96,7 +96,8 @@ impl Columns {
         }
         let both = room_for_names(screen).saturating_sub(2);
         let name = widest.clamp(SHORTEST, NAME) + 2;
-        let name = name.min(both.saturating_sub(last).max(both / 2));
+        let least = (both / 2).min(widest + 2);
+        let name = name.min(both.saturating_sub(last).max(least));
         let last = last.min(both - name);
         Self { name, last }
     }

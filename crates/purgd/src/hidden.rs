@@ -1,61 +1,21 @@
-use purgd_core::engine::{Engine, Report, quote};
+use purgd_core::engine::{Engine, quote};
 use purgd_core::hidden::{Disk, Hidden};
 use serde_json::json;
 
 use crate::Outcome;
 use crate::card::{fact, head, more};
-use crate::explain::{section, stays_row};
-use crate::scan::{SMALL, last_scan};
+use crate::scan::last_scan;
 use crate::screen::{FEW, Line, Screen, dim, next, plain};
 use crate::text::{count, names, size};
 
-/// The part of `purgd explain`, if it is worth showing.
-pub fn part(report: &Report, screen: &Screen) -> Vec<Line> {
-    let hidden = report.hidden;
-    let row = |bytes: String, name: &str, note: String| stays_row(bytes, name, note, screen);
-    let mut rows = Vec::new();
-    for disk in &hidden.disks {
-        let place = match hidden.disks.len() {
-            1 => None,
-            _ => disk.places.first().map(|place| format!("on {place}")),
-        };
-        let note = |text: Option<String>| {
-            let texts: Vec<_> = place.clone().into_iter().chain(text).collect();
-            texts.join(", ")
-        };
-        if disk.is_worth_showing() {
-            let rest = disk.not_visible_bytes.filter(|rest| *rest >= SMALL);
-            if let Some(rest) = rest {
-                rows.extend(row(size(rest), "Only root can look", note(refused(disk))));
-            }
-            if disk.deleted_bytes >= SMALL {
-                let programs = note(Some(names(&disk.programs, FEW, ", ")));
-                rows.extend(row(
-                    size(disk.deleted_bytes),
-                    "Deleted, still open",
-                    programs,
-                ));
-            }
-            for swap in disk.swap_files.iter().filter(|swap| !swap.is_scanned) {
-                let path = note(Some(swap.path.clone()));
-                rows.extend(row(size(swap.bytes), "Swap file", path));
-            }
-        }
-        if disk.has_little_left() {
-            let kept = size(disk.kept_free_bytes);
-            rows.extend(row(
-                kept,
-                "Kept free",
-                note(Some("only for root".to_owned())),
-            ));
-        }
-    }
-    let is_btrfs = hidden.disks.iter().any(|disk| disk.fs_type == "btrfs");
-    if !rows.is_empty() && is_btrfs && hidden.snapshots.iter().any(needs_root) {
-        let note = "size unknown without root".to_owned();
-        rows.extend(row(String::new(), "Snapshots", note));
-    }
-    section("Hidden", "In no file that purgd can see.", rows)
+/// Whether it is enough for `purgd explain` to mention it.
+pub fn is_worth_showing(hidden: &Hidden) -> bool {
+    hidden.disks.iter().any(Disk::is_worth_showing)
+}
+
+/// Of all disks.
+pub fn bytes(hidden: &Hidden) -> u64 {
+    hidden.disks.iter().map(Disk::hidden_bytes).sum()
 }
 
 pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
@@ -75,24 +35,15 @@ pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
     let (shown, others): (Vec<_>, Vec<_>) = disks.partition(|disk| is_shown(*disk));
     let shown: Vec<_> = shown.into_iter().map(|(_, disk)| disk).collect();
     let state = dim("●  System");
-    let parts = match screen.options.verbose {
+    let mut parts = vec![vec![head("Hidden space", state, bytes(hidden), screen)]];
+    match screen.options.verbose {
         true => {
-            let total = hidden.disks.iter().map(Disk::hidden_bytes).sum();
-            let mut parts = vec![vec![head("Hidden space", state, total, screen)]];
             parts.extend(shown.iter().map(|disk| about(disk)));
             let others = others.into_iter().map(|(_, disk)| &*disk.places[0]);
             parts.push(general(hidden, others.collect()));
-            parts
         }
-        false => {
-            let rest = hidden
-                .disks
-                .iter()
-                .filter_map(|disk| disk.not_visible_bytes);
-            let head = head("Hidden space", state, rest.sum(), screen);
-            vec![vec![head], in_short(hidden)]
-        }
-    };
+        false => parts.push(in_short(hidden)),
+    }
     let lines = screen.page(&parts);
     screen.print_all(lines);
 
@@ -270,8 +221,4 @@ fn refused(disk: &Disk) -> Option<String> {
         1 => Some("1 folder needs root".to_owned()),
         many => Some(format!("{many} folders need root")),
     }
-}
-
-fn needs_root(snapshots: &purgd_core::hidden::Snapshots) -> bool {
-    snapshots.command.starts_with("sudo ")
 }

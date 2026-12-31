@@ -7,18 +7,19 @@ Rules for everyone who works on purgd, people and AI agents.
 Weakening one needs the maintainer's yes first.
 
 1. **Scanning never changes anything.** The only write is purgd's own database.
-2. **Cleaning moves to the Trash**, by purgd itself. Only what is in the Trash can be deleted for good, and only after a question. `purgd remove` uses the app's own package tool, and its question says that this can't be undone. An AppImage goes to the Trash.
+2. **Cleaning moves to the Trash**, by purgd itself. Only what is in the Trash can be deleted for good, and only after a question. `purgd remove` uses the app's own package tool, and its question says that this can't be undone. An AppImage goes to the Trash. What belongs to the system goes for good: package files, the system log, crash reports, old kernels, old snaps and unused Flatpak runtimes. The question says so.
 3. **Only Safe items start ticked, and the apps named in `purgd remove`. `--yes` takes only those.**
    - Keep and Protected are never cleaned.
+   - What can't be undone never starts ticked, and `--yes` never takes it, apart from the apps named in `purgd remove`.
    - Review and Unknown never start ticked. The user ticks them in the list, also all of it under one row at once. Of duplicates, one always stays.
    - The question names what is Unknown apart from the rest, right above the buttons, with its whole path.
    - Never whole: the home folder, main folders such as Documents and Downloads, the folders that apps keep data in, hidden folders in the home, and anything with something Protected inside.
    - Nothing that apps keep in hidden folders can be ticked, except an older version of a tool that no default, project or environment names, and in `purgd remove` what belongs to that app. Its settings and data never start ticked, and only go if the user picks them or "Remove everything" in the question.
-4. **Check again right before each item moves:** same as in the scan, inside the allowed root, no symlink in the path, same filesystem, not protected, not open in a program. If a check fails, the item stays and purgd says why. Programs that can't be checked are named in `purgd explain`.
+4. **Check again right before each item moves:** same as in the scan, inside the allowed root, no symlink in the path, same filesystem, not protected, not open in a program. If a check fails, the item stays and purgd says why. Programs that can't be checked are named in `purgd scan -v`.
 5. **Never follow symlinks, count hardlinks once, walk each filesystem separately.** External, network, container and virtual mounts are skipped unless the user names them.
 6. **Never list private places** (`~/.ssh`, `~/.gnupg`, keyrings, browser profiles, password stores). Size only.
-7. **Never run anything found on disk.** purgd only starts the system's package tools, `pkexec`, `pkttyagent` and `curl`, by full path, with fixed arguments and checked names, and never through a shell. The one script is its own built-in `install.sh`, for `purgd update` after a yes.
-8. **Root only through polkit**, for fixed actions and exactly the packages in the question. No `sudo`. purgd never sees the password.
+7. **Never run anything found on disk.** purgd only starts the system's package tools, `journalctl`, `rm` for crash reports, `pkexec`, `pkttyagent` and `curl`, by full path, with fixed arguments and checked names, and never through a shell. The one script is its own built-in `install.sh`, for `purgd update` after a yes.
+8. **Root only through polkit**, for fixed actions and exactly the packages and crash reports in the question. No `sudo`. purgd never sees the password.
 9. **Local first.** No telemetry, no account. The network is only for new versions of purgd.
 10. **Every clean, restore, removal and deletion is logged**, before and after. Only when the disk is full may a Trash deletion go first, with a warning.
 11. **User rules never outrank these.** They only reach inside the home, can't make a private or Protected place cleanable, and can't run commands. If any rule protects a path, it stays.

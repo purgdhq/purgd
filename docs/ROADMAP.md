@@ -9,12 +9,12 @@ What comes next. [Ideas are welcome](https://github.com/purgdhq/purgd/issues/new
 - **Find duplicates** in your folders. purgd always keeps one.
 - **Old versions of tools,** such as Node.js or Rust versions that a newer one replaced.
 - **More known places.**
+- **Clean system files** too, such as the system log and old kernels, after your password.
 
 ## 0.4.0
 
 - **Packages:** `.deb`, `.rpm` and AppImage.
 - **Clean every week** on its own, only what is Safe.
-- **System folders,** with a password prompt for each step.
 
 ## 0.5.0
 

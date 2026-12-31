@@ -17,7 +17,7 @@ use crate::walker::Scan;
 
 /// What Python puts into an environment. Its `version` can be about the Python of the system, so
 /// only the paths in it count.
-const ENVIRONMENT: &str = "pyvenv.cfg";
+pub(crate) const ENVIRONMENT: &str = "pyvenv.cfg";
 
 /// A file that names a version is short.
 const MOST_BYTES: u64 = 64 * 1024;

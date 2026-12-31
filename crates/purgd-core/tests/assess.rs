@@ -288,6 +288,23 @@ fn environments_are_found_anywhere_in_the_home() {
     assert_eq!(list(&scan, &findings), expected);
 }
 
+/// As `python -m venv .` makes it.
+#[test]
+fn a_project_that_is_its_own_environment_is_not_offered() {
+    for of_project in [
+        ".git/HEAD",
+        "pyproject.toml",
+        "requirements.txt",
+        "setup.py",
+        "package.json",
+    ] {
+        let fixture = home_with(&format!("code/app/pyvenv.cfg code/app/{of_project}"));
+        let (scan, catalog) = (scan(&fixture), catalog(&fixture, ""));
+        let found = judge(&scan, &catalog).findings;
+        assert!(found.is_empty(), "{of_project}: {found:?}");
+    }
+}
+
 #[test]
 fn files_with_names_elsewhere_may_not_free_space() {
     let fixture = home_with(

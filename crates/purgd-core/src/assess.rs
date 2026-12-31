@@ -14,10 +14,11 @@ use crate::apps::Leaving;
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, System, Verdict};
 use crate::failure::shown;
 use crate::leftovers::replaced::programs_of;
+use crate::leftovers::versions::ENVIRONMENT;
 use crate::platform::{FileId, OpenFiles, is_hidden};
 use crate::unknown;
 pub use crate::unknown::Rows;
-use crate::walker::{DAY, Scan, Totals};
+use crate::walker::{DAY, OTHER_MARKERS, Scan, Totals};
 
 /// What a tool makes in a project that has the file `marker`. `.` is the folder that has it.
 #[derive(Deserialize)]
@@ -128,6 +129,12 @@ pub struct SameFiles {
 fn is_built(name: &OsStr) -> bool {
     let mut folders = BUILT_IN.build.iter().flat_map(|build| &build.folders);
     folders.any(|folder| name == &**folder)
+}
+
+/// Whether a folder with this file is a project.
+fn is_of_project(marker: &str) -> bool {
+    let mut builds = BUILT_IN.build.iter().map(|build| &*build.marker);
+    marker != ENVIRONMENT && (OTHER_MARKERS.contains(&marker) || builds.any(|one| one == marker))
 }
 
 impl SameFiles {
@@ -536,7 +543,12 @@ impl<'a> Assessor<'a, '_> {
             Some(path.strip_prefix(&self.catalog.home).ok()?.to_owned())
         };
         let is_installed = |name: &OsStr| name == "node_modules" || is_hidden(name);
-        let own = find(i, OsStr::new(".")).filter(|_| inside(i).is_some());
+        // `python -m venv .` makes the project itself the environment.
+        let is_project = |folder| {
+            let mut markers = self.projects.get(&folder).into_iter().copied().flatten();
+            markers.any(|marker| is_of_project(marker))
+        };
+        let own = find(i, OsStr::new(".")).filter(|_| inside(i).is_some() && !is_project(i));
         own.or_else(|| {
             let entry = find(parent?, name)?;
             (!inside(parent?)?.iter().any(is_installed)).then_some(entry)

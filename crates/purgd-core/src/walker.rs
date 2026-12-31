@@ -22,7 +22,7 @@ pub use sensitive::user_homes;
 pub const LARGE_FILE: u64 = 100_000_000;
 
 /// These make a folder a project too, but purgd knows no build output for them.
-const OTHER_MARKERS: [&str; 2] = [".git", "go.mod"];
+pub(crate) const OTHER_MARKERS: [&str; 4] = [".git", "go.mod", "requirements.txt", "setup.py"];
 
 /// A scan to run. Everything it finds is in [`Scan`].
 pub struct Walk<'a> {

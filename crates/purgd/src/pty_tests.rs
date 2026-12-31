@@ -704,18 +704,18 @@ fn a_picture_is_replaced_and_never_wiped() {
     let mut session = Session::purgd(&demo, "trash", 80, 24);
     session.wait_for("q leave");
     session.press(" ");
-    session.wait_for("r restores 1 item");
+    session.wait_for("deletes 1 item");
     session.press("d");
-    session.wait_for("Keep them");
+    session.wait_for("Keep it");
     session.press("\r");
-    session.wait_for("r restores 1 item");
+    session.wait_for("deletes 1 item");
     never_empty(&session.terminal);
     // A key that changes nothing draws nothing.
     let mut drawn_by = |keys: &str, is_ticked: bool| {
         let before = session.terminal.pictures.len();
         session.press(keys);
         session.wait_until(keys, |terminal| {
-            terminal.text().contains("r restores 1 item") == is_ticked
+            terminal.text().contains("deletes 1 item") == is_ticked
         });
         session.terminal.pictures.len() - before
     };
@@ -1395,9 +1395,9 @@ fn deleting_in_the_list_asks_and_a_no_keeps_the_ticks() {
         .iter()
         .any(|line| line.contains('›') && line.contains("Item 10"));
     session.press(" ");
-    session.wait_for("r restores 1 item");
+    session.wait_for("deletes 1 item");
     session.press("d");
-    session.wait_for("Keep them");
+    session.wait_for("Keep it");
     // The question is about one item, and the list isn't there too.
     let text = session.terminal.text();
     assert!(
@@ -1410,10 +1410,10 @@ fn deleting_in_the_list_asks_and_a_no_keeps_the_ticks() {
     );
     // The first choice is to keep it.
     session.press("\r");
-    session.wait_for("r restores 1 item");
+    session.wait_for("deletes 1 item");
     assert_eq!(moved(&demo), 2);
     session.press("d");
-    session.wait_for("Keep them");
+    session.wait_for("Keep it");
     session.press("\x1b[D\r");
     let (status, left) = session.end();
     assert!(status.success(), "{left:#?}");
@@ -1443,7 +1443,7 @@ fn restoring_from_the_list_says_what_came_back_and_what_did_not() {
     keys.sort();
     let down = |many: usize| "\x1b[B".repeat(many);
     session.press(&(down(keys[0]) + " " + &down(keys[1] - keys[0]) + " "));
-    session.wait_for("r restores 2 items");
+    session.wait_for("deletes 2 items");
     session.press("r");
     let (status, left) = session.end();
     let text = left.join("\n");
@@ -1472,7 +1472,7 @@ fn ctrl_c_while_restoring_says_what_came_back() {
     let mut session = Session::purgd(&demo, "trash", 100, 40);
     session.wait_for("q leave");
     session.press(" \x1b[B \x1b[B ");
-    session.wait_for("r restores 3 items");
+    session.wait_for("deletes 3 items");
     let log = Connection::open(demo.path(".local/share/purgd/purgd.db")).unwrap();
     log.execute_batch("BEGIN IMMEDIATE").unwrap();
     // Together, so that Ctrl+C is there when purgd looks at the keys after the first picture.
@@ -1709,7 +1709,7 @@ fn the_whole_path_is_there_before_deleting_for_good() {
     assert!(demo.plain("trash restore npm pip yarn thumbnails").is_done);
     assert!(demo.plain("clean pip --yes").is_done);
     let mut session = Session::purgd(&demo, "trash delete pip", 100, 40);
-    session.wait_for("Keep them");
+    session.wait_for("Keep it");
     assert_eq!(session.terminal.text().matches(".cache/pip").count(), 1);
     session.press("\x1b[D\r");
     let (status, left) = session.end();
@@ -1719,7 +1719,7 @@ fn the_whole_path_is_there_before_deleting_for_good() {
 /// purgd at the point where the system asks for the password, in the window that it writes to.
 fn at_the_password(demo: &Demo) -> Session {
     let mut session = Session::purgd(demo, "remove slack", 100, 30);
-    session.wait_for("or keep its data?");
+    session.wait_for("and keep its data?");
     let terminal = ttyname(&session.theirs, Vec::new()).unwrap();
     let terminal = terminal.into_string().unwrap();
     let ask = format!("echo 'Password:' > {terminal}\nread -r answer < {terminal}\n");
@@ -1751,7 +1751,7 @@ fn the_picture_is_whole_after_the_system_asked_for_the_password() {
         let left = left.join("\n");
         assert!(left.contains(end) && !left.contains("Password"), "{left}");
         assert_eq!(
-            left.matches("removed with apt").count(),
+            left.matches("✓   317 kB   Slack").count(),
             usize::from(answer == "right\n")
         );
     }

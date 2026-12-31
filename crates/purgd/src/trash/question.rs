@@ -48,13 +48,13 @@ impl Question {
         ];
         let bytes = size(items.iter().map(|item| item.bytes).sum());
         let delete = format!("Delete {bytes} for good");
-        let buttons = [(Style::Danger, &*delete), (Style::Button, "Keep them")];
-        let escape = if self.has_list {
-            "goes back to the list"
-        } else {
-            "keeps them"
+        let them = if items.len() == 1 { "it" } else { "them" };
+        let keep = format!("Keep {them}");
+        let buttons = [(Style::Danger, &*delete), (Style::Button, &*keep)];
+        let keys = match self.has_list {
+            true => "Enter confirms, Esc goes back to the list".to_owned(),
+            false => format!("Enter confirms, Esc keeps {them}"),
         };
-        let keys = format!("Enter confirms, Esc {escape}");
         screen.question(&question, "", &buttons, self.button, &keys)
     }
 }

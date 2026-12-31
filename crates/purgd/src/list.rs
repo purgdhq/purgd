@@ -38,7 +38,7 @@ pub struct List<'v> {
     is_folder: bool,
     /// What the names are.
     title: &'static str,
-    /// Of the last column.
+    /// Of the last column. Empty if there is none.
     last_title: &'static str,
     order: Order,
     view: View,
@@ -161,6 +161,11 @@ impl<'v> List<'v> {
 
     pub fn titled(self, title: &'static str) -> Self {
         Self { title, ..self }
+    }
+
+    pub fn without_last_column(self) -> Self {
+        let last_title = "";
+        Self { last_title, ..self }
     }
 
     pub fn for_plan(self) -> Self {

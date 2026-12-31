@@ -126,7 +126,8 @@ impl List {
         };
         let titles = [Vec::new(), columns.titles("Item", "Moved", sorted)];
         let ticked = self.ticked();
-        let step = (!ticked.is_empty()).then(|| format!("r restores {}", sum(&ticked)));
+        let step =
+            (!ticked.is_empty()).then(|| format!("r restores or d deletes {}", sum(&ticked)));
         let keys = self.nodes.about_keys("r restores, d deletes for good");
         let table = Table {
             head: head(bytes, screen).into_iter().chain(titles).collect(),

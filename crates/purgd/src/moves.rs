@@ -10,7 +10,7 @@ use purgd_core::store::Status;
 
 use crate::screen::rows::{AGE, Columns, GAP, START, Shown, room_for_names};
 use crate::screen::{
-    FEW, Line, Screen, Span, bar, bold, dim, green, plain, red, width_of_line, yellow,
+    FEW, Line, NAME, Screen, Span, Style, bar, bold, dim, green, plain, red, width_of_line, yellow,
 };
 use crate::text::{size, split, width_of, wrap};
 
@@ -25,6 +25,8 @@ pub struct Row {
 
 pub struct Moves {
     rows: Vec<Row>,
+    /// Where the notes start.
+    widest: usize,
     /// How many of the last rows purgd doesn't know.
     unknown: usize,
     /// For each thing that moves, in this order, the row that it is in.
@@ -44,12 +46,18 @@ enum State {
 
 impl Moves {
     /// In each part, the largest rows come first.
-    pub fn new(rows: Vec<Row>, order: Vec<usize>, unknown: usize) -> Self {
+    pub fn new(mut rows: Vec<Row>, order: Vec<usize>, unknown: usize) -> Self {
+        let widest = rows.iter().map(|row| width_of(&row.name)).max();
+        let widest = widest.unwrap_or(0).min(NAME);
+        for row in &mut rows {
+            row.note = note(row, &row.note, widest);
+        }
         let mut left = vec![0; rows.len()];
         order.iter().for_each(|row| left[*row] += 1);
         let states = left.into_iter().map(State::Waiting).collect();
         Self {
             rows,
+            widest,
             unknown,
             order,
             states: Mutex::new(states),
@@ -96,9 +104,13 @@ impl Moves {
         };
     }
 
-    /// All that moves, as far as the user scrolled. The window has so many `others` lines.
-    pub fn asked(&self, others: usize, screen: &Screen) -> Vec<Line> {
-        let rows = self.rows.iter().map(|row| lines(row, waiting(row), screen));
+    /// All that moves, as far as the user scrolled. The window has so many `others` lines. What
+    /// needs a look can be `kept`.
+    pub fn asked(&self, is_kept: bool, others: usize, screen: &Screen) -> Vec<Line> {
+        let rows = self.rows.iter().map(|row| match row.needs_look && is_kept {
+            true => kept(row, note(row, "kept", self.widest), screen),
+            false => lines(row, waiting(row), screen),
+        });
         let first = self.first.load(Ordering::Relaxed);
         let (first, lines) = self.fit(&rows.collect::<Vec<_>>(), first, others, screen);
         self.first.store(first, Ordering::Relaxed);
@@ -211,6 +223,26 @@ impl Moves {
         let details = screen.first_that_fits(&details, width_of_line(&start));
         [start, details].concat()
     }
+}
+
+/// In a column of its own, for all rows.
+fn note(row: &Row, text: &str, widest: usize) -> String {
+    match text.is_empty() {
+        true => String::new(),
+        false => " ".repeat(widest.saturating_sub(width_of(&row.name))) + text,
+    }
+}
+
+/// It stays, so it is dim.
+fn kept(row: &Row, note: String, screen: &Screen) -> Vec<Line> {
+    let name = row.name.clone();
+    let row = Row { name, note, ..*row };
+    let mut lines = lines(&row, plain(""), screen);
+    lines
+        .iter_mut()
+        .flatten()
+        .for_each(|span| span.0 = Style::Dim);
+    lines
 }
 
 fn below_names(text: String) -> Line {
@@ -336,14 +368,14 @@ mod tests {
         let screen = screen(50);
         let mut seen = String::new();
         for _ in 0..9 {
-            let rows = texts(moves.asked(18, &screen));
+            let rows = texts(moves.asked(false, 18, &screen));
             let is_more = rows[0].ends_with('↑') || rows.last().unwrap().ends_with('↓');
             assert!(rows.len() <= 5 && is_more, "{rows:?}");
             let name = |row: &String| row.trim_end_matches(['↑', '↓']).trim().to_owned();
             seen += &rows.iter().map(name).collect::<String>();
             moves.scroll(true);
         }
-        moves.asked(18, &screen);
+        moves.asked(false, 18, &screen);
         assert!(*moves.first.get_mut() < 5, "no further than the last one");
         for name in ["one", &long, "three", "four", "five"] {
             assert!(seen.contains(name), "no {name} in {seen}");
@@ -367,7 +399,7 @@ mod tests {
             moves.rows[4].needs_look = true;
             let (screen, mut seen) = (screen(60), String::new());
             for _ in 0..9 {
-                let rows = texts(moves.asked(others, &screen));
+                let rows = texts(moves.asked(false, others, &screen));
                 assert!(rows.len() <= 23 - others, "{rows:?}");
                 let heading = "   purgd doesn't know these, so make sure you check them:";
                 let at = rows.iter().position(|row| row == heading).unwrap();

@@ -15,8 +15,8 @@ use super::table::folder_of;
 use super::tree::What;
 use crate::moves::{Moves, Row};
 use crate::remove::about_data;
-use crate::screen::{Line, NAME, Screen, Style, bold, plain};
-use crate::text::{count, names, size, width_of};
+use crate::screen::{Line, Screen, Style, bold, plain};
+use crate::text::{count, names, size};
 
 /// What was ticked, once that was checked.
 pub(super) struct Going {
@@ -41,6 +41,11 @@ pub(super) enum Answer {
 impl Going {
     pub(super) fn is_empty(&self) -> bool {
         self.nodes.is_empty()
+    }
+
+    /// Whether the button that the user is on keeps what needs a look.
+    fn is_kept(&self) -> bool {
+        matches!(self.answers()[self.button], Answer::Safe)
     }
 
     /// In the order of the buttons.
@@ -87,10 +92,10 @@ impl List<'_> {
             .map(|(at, (i, _))| (*i, at))
             .collect();
         let order = nodes.iter().map(|i| places[&row_of(i)]).collect();
+        let has = |group| nodes.iter().any(|i| self.tree.group(*i) == group);
         let going = Going {
             moves: Moves::new(self.names(rows, screen), order, unknown),
-            has_choice: self.is_for_all
-                && nodes.iter().any(|i| self.tree.group(*i) == Group::Review),
+            has_choice: self.is_for_all && has(Group::App) && has(Group::Review),
             plan,
             nodes,
             button: 0,
@@ -112,27 +117,15 @@ impl List<'_> {
         for name in &names {
             *number.entry(&**name).or_insert(0) += 1;
         }
-        let has_app = rows.iter().any(|(i, _)| self.tree.is_app(*i));
-        let widest = names.iter().map(|name| width_of(name)).max().unwrap_or(0);
         let rows = rows.into_iter().zip(&names).map(|((i, bytes), name)| {
             let name = match number[&**name] {
                 1 if !self.is_unknown(i) => name.clone(),
                 _ => screen.tidy(&self.tree.finding(i).path),
             };
-            let note = match self.app_of(i) {
-                Some(app) => format!("removed with {}", app.app.tool.name()),
-                None if has_app => "to the Trash".to_owned(),
-                None => self.kept_in(i, screen).unwrap_or_default(),
-            };
-            let space = widest.saturating_sub(width_of(&name)).min(NAME);
-            let note = match note.is_empty() {
-                true => note,
-                false => " ".repeat(space) + &note,
-            };
             Row {
                 bytes,
                 name,
-                note,
+                note: self.kept_in(i, screen).unwrap_or_default(),
                 needs_look: matches!(self.tree.group(i), Group::Review | Group::Unknown),
             }
         });
@@ -218,46 +211,27 @@ impl List<'_> {
     /// Only what goes, all of it.
     pub(super) fn question(&self, going: &Going, screen: &Screen) -> Vec<Line> {
         let (head, below) = (self.head(screen), self.below_question(going, screen));
-        let rows = going.moves.asked(head.len() + 2 + below.len(), screen);
+        let rows = going
+            .moves
+            .asked(going.is_kept(), head.len() + 2 + below.len(), screen);
         let gap = vec![Vec::new()];
         [head, gap.clone(), rows, gap, below].concat()
     }
 
+    /// As tall for every button, so that nothing jumps when the user turns to another one.
     fn below_question(&self, going: &Going, screen: &Screen) -> Vec<Line> {
-        let bytes = size(self.bytes(going, |_| true));
-        let apps = self.apps_in(going);
-        let (mut question, more, yes) = match &apps[..] {
-            [] => {
-                let what = format!("{}, {bytes}", count(going.moves.len(), "item"));
-                let question = [plain("Move "), bold(what), plain(" to the Trash?")];
-                (question, String::new(), "Move to Trash")
+        let apps = match going.has_choice {
+            true => {
+                let apps = self.tree.found.apps.iter();
+                apps.map(|leaver| leaver.app.app.name.clone()).collect()
             }
-            apps => {
-                let what = format!("{}, {bytes}", names(apps, apps.len(), " and "));
-                let more = match apps.len() {
-                    1 => "The app can't be restored from the Trash. You can install it again.",
-                    _ => "The apps can't be restored from the Trash. You can install them again.",
-                };
-                let gone = going.nodes.iter().filter_map(|i| self.app_of(*i));
-                let data = gone.filter_map(|app| match apps.len() {
-                    1 => about_data(app, "Its"),
-                    _ => about_data(app, &format!("{}'s", app.app.name)),
-                });
-                let more = data.collect::<String>() + more;
-                ([plain("Remove "), bold(what), plain("?")], more, "Remove")
-            }
+            false => self.apps_in(going),
         };
-        let (whose, keep) = match self.tree.found.apps.len() {
-            1 => ("its", "Keep its data"),
-            _ => ("their", "Keep their data"),
+        let (yes, keep) = match apps.len() {
+            0 => ("Move to Trash", ""),
+            1 => ("Remove", "Keep its data"),
+            _ => ("Remove", "Keep their data"),
         };
-        if going.has_choice {
-            question = [
-                plain("Remove "),
-                bold(format!("everything, {bytes}")),
-                plain(format!(", or keep {whose} data?")),
-            ];
-        }
         let buttons = going.answers().iter().map(|answer| match answer {
             Answer::Safe => (Style::Danger, keep),
             Answer::All if going.has_choice => (Style::Danger, "Remove everything"),
@@ -265,11 +239,61 @@ impl List<'_> {
             Answer::None => (Style::Button, "Cancel"),
         });
         let buttons: Vec<_> = buttons.collect();
-        let mut lines = Vec::new();
-        lines.extend(self.notes(screen));
-        let keys = "Enter confirms, Esc edits the list";
-        lines.extend(screen.question(&question, &more, &buttons, going.button, keys));
-        lines
+        let lines = |is_kept, gap| {
+            let (question, more) = self.asks(going, &apps, is_kept);
+            let more = more + &"\n".repeat(gap);
+            let keys = "Enter confirms, Esc edits the list";
+            screen.question(&question, &more, &buttons, going.button, keys)
+        };
+        let is_kept = going.is_kept();
+        let mut below = lines(is_kept, 0);
+        let missing = match going.has_choice {
+            true => lines(!is_kept, 0).len().saturating_sub(below.len()),
+            false => 0,
+        };
+        if missing > 0 {
+            below = lines(is_kept, missing + 1);
+        }
+        [self.notes(screen), below].concat()
+    }
+
+    /// The question and what is below it, about all of it or without what is kept.
+    fn asks(&self, going: &Going, apps: &[String], is_kept: bool) -> (Line, String) {
+        let goes = |i: usize| !is_kept || self.tree.group(i) != Group::Review;
+        let bytes = size(self.bytes(going, |number| goes(going.nodes[number])));
+        if apps.is_empty() {
+            let what = format!("{}, {bytes}", count(going.moves.len(), "item"));
+            let question = vec![plain("Move "), bold(what), plain(" to the Trash?")];
+            return (question, String::new());
+        }
+        let (app, whose, them) = match apps.len() {
+            1 => ("app", "its", "it"),
+            _ => ("apps", "their", "them"),
+        };
+        let all = names(apps, apps.len(), " and ");
+        let (what, end) = match going.has_choice {
+            true if is_kept => (all, format!(", and keep {whose} data?")),
+            true => (all + " and everything", "?".to_owned()),
+            false => (all, "?".to_owned()),
+        };
+        let question = vec![
+            plain("Remove "),
+            bold(format!("{what}, {bytes}")),
+            plain(end),
+        ];
+        let gone = going.nodes.iter().filter_map(|i| self.app_of(*i));
+        let data = gone.filter_map(|app| match apps.len() {
+            1 => about_data(app, "Its"),
+            _ => about_data(app, &format!("{}'s", app.app.name)),
+        });
+        let mut more: String = data.collect();
+        let mut files = going.nodes.iter().filter(|i| self.app_of(**i).is_none());
+        if files.any(|i| goes(*i)) {
+            let whose = if apps.len() == 1 { "Its" } else { "Their" };
+            more += &format!("{whose} files go to the Trash. ");
+        }
+        more += &format!("The {app} can't be restored, but you can install {them} again.");
+        (question, more)
     }
 
     /// The names of the apps that go.

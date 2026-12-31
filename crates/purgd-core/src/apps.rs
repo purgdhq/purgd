@@ -275,7 +275,7 @@ impl Leaving {
             _ => format!("{package} from {}", tool.name()),
         };
         match &self.others[..] {
-            _ if self.is_gone => format!("{start}, removed already"),
+            _ if self.is_gone => "Removed, but these files stayed".to_owned(),
             // Snap would refuse if anything needed it.
             [] if self.data.is_some() || self.is_file() => start,
             [] => format!("{start}, nothing else needs it"),

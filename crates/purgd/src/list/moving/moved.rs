@@ -256,7 +256,11 @@ impl List<'_> {
         }
         if gone.apps.is_empty() {
             // They are often large, and the user moved them for the space.
-            if done.any(|number| self.tree.group(gone.going.nodes[number]) == Group::Unknown) {
+            let is_for_space = |number: usize| {
+                let has_apps = !self.tree.found.apps.is_empty();
+                has_apps || self.tree.group(gone.going.nodes[number]) == Group::Unknown
+            };
+            if done.any(is_for_space) {
                 let title = plain("To free the space, empty the Trash with");
                 screen.advise_with(next, &[title], "purgd trash");
             }

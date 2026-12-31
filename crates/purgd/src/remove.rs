@@ -240,20 +240,23 @@ fn left_behind(engine: &Engine, screen: &mut Screen, is_yes: bool) -> Outcome {
             screen.json(&json!(apps.collect::<Vec<_>>()));
             return Ok(true);
         }
-        let text = match found.apps.len() {
-            0 => "No app that is gone left anything that purgd knows of.".to_owned(),
-            1 => "Found 1 app that is gone, but left something".to_owned(),
-            many => format!("Found {many} apps that are gone, but left something"),
+        let items: Vec<_> = found.apps.iter().map(|app| app.whole).collect();
+        let sizes = items.iter().map(|item| report.items[*item].finding.freed);
+        let bytes = size(sizes.sum());
+        let text = match &found.apps[..] {
+            [] => "Found nothing from removed apps".to_owned(),
+            [only] => format!("{} is gone, but left {bytes}", only.app.app.name),
+            many => format!("{} removed apps left {bytes}", many.len()),
         };
         let head = vec![Vec::new(), vec![green("✓  "), plain(text)]];
         if found.apps.is_empty() {
             screen.print_all(head[1..].to_vec());
             return Ok(true);
         }
-        let items: Vec<_> = found.apps.iter().map(|app| app.whole).collect();
         let mut list = List::new(&found, &report, rows(&items), &HashSet::new(), false)
             .below(head.clone())
-            .titled("App");
+            .titled("App")
+            .without_last_column();
         if !screen.can_ask {
             screen.print_all([head, vec![Vec::new()], list.lines(screen)].concat());
             return Ok(true);

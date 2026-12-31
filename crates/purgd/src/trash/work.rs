@@ -51,7 +51,7 @@ impl<'w> Work<'w> {
     pub(super) fn ask(&mut self, screen: &mut Screen) -> Answer {
         let picture = |work: &Self, screen: &Screen| {
             let below = work.question.lines(&work.items, screen);
-            let rows = work.moves.asked(work.others(screen), screen);
+            let rows = work.moves.asked(false, work.others(screen), screen);
             work.page(0, rows, below, screen)
         };
         let press = |work: &mut Self, key| {

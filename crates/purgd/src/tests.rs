@@ -521,8 +521,11 @@ fn a_whole_clean() {
     ]);
 
     let one = [SPACE, Key::Char('r')];
-    demo.show("trash", Some(100), &one)
-        .has(&["[✓]", "┃ r restores 1 item, 4 MB", "✓  Restored "]);
+    demo.show("trash", Some(100), &one).has(&[
+        "[✓]",
+        "┃ r restores or d deletes 1 item, 4 MB",
+        "✓  Restored ",
+    ]);
     // The keys are named there already.
     let list = demo.show("trash", Some(100), &[Key::Escape]).text;
     assert!(
@@ -2044,7 +2047,7 @@ fn a_folder_in_the_trash_opens_only_to_look_and_s_sorts_it() {
     let keys = [SORT, Key::Right, Key::Down, Key::Left, SPACE, LEAVE];
     demo.show("trash", Some(100), &keys).has(&[
         " › [✓]    3 MB ▶ VS Code downloads ",
-        "┃ r restores 1 item, 3 MB",
+        "┃ r restores or d deletes 1 item, 3 MB",
     ]);
 }
 
@@ -2241,10 +2244,10 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     let cancel = [Key::Right, Key::Right, YES];
     for keys in [&[LEAVE][..], &cancel, &[Key::Escape, CLEAN, LEAVE]] {
         demo.show("remove slack", Some(90), keys).has(&[
-            "   Slack  9 MB  Installed with apt.\n\n        317 kB   Slack ",
-            "\n    !     6 MB   Slack settings and data  to the Trash\n",
-            "\n    !     3 MB   Slack cache              to the Trash\n\n",
-            "?  Remove everything, 9 MB, or keep its data?\n   The app can't be restored",
+            "   Slack  9 MB  Installed with apt.\n\n        317 kB   Slack\n",
+            "\n          6 MB   Slack settings and data  kept\n",
+            "\n          3 MB   Slack cache              kept\n\n",
+            "?  Remove Slack, 317 kB, and keep its data?\n   The app can't be restored",
             "\n  [ Keep its data ]    Remove everything      Cancel",
             "Nothing was removed.",
         ]);
@@ -2269,17 +2272,18 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     let cache = [Key::Escape, Key::Down, Key::Down, SPACE, CLEAN, YES];
     let shown = demo.show("remove slack", Some(90), &cache);
     shown.has(&[
-        "?  Remove Slack, 3 MB?\n   The app can't be restored from the Trash.",
-        "Slack        removed with apt\n",
-        "Slack cache  to the Trash\n",
+        "?  Remove Slack, 3 MB?\n   Its files go to the Trash. The app can't be restored, but",
+        "Slack cache\n",
         "✓  Removed Slack, 3 MB\n   Its other files stayed, 6 MB. To delete them: purgd remove\n",
         "purgd trash",
     ]);
     assert!(shown.is_done && !demo.path(".cache/slack").exists());
     assert!(demo.path(".config/Slack/storage").exists());
     demo.plain("history").has(&["Removed for good", "Slack"]);
-    demo.plain("remove")
-        .has(&["Found 1 app that is gone", "Slack settings and data"]);
+    demo.plain("remove").has(&[
+        "✓  Slack is gone, but left 6 MB\n",
+        "Slack settings and data",
+    ]);
     // The card says what is true now. The path is only there if it is one.
     demo.show("remove", Some(90), &[YES, LEAVE]).has(&[
         "What Slack left. slack-desktop from apt was removed already.",
@@ -2310,7 +2314,7 @@ fn the_question_can_keep_the_data_of_an_app() {
     }
     let demo = Demo::with_apps();
     demo.show("remove slack clock", Some(90), &[YES])
-        .has(&["or keep their data?", "✓  Removed Slack and Clock, "]);
+        .has(&["and keep their data?", "✓  Removed Slack and Clock, "]);
     assert!(both.iter().all(|path| demo.path(path).exists()));
 
     // What has to stay says why, and "everything" leaves it.
@@ -2325,7 +2329,7 @@ fn the_question_can_keep_the_data_of_an_app() {
     let shown = demo.show("remove slack", Some(200), &[Key::Right, YES]);
     let why = "!  ~/.config/Slack stays. Can't be cleaned as a whole, \
         because this has to stay:\n   ~/.config/Slack/mine\n";
-    shown.has(&[why, "Remove everything, 3 MB, or"]);
+    shown.has(&[why, "Remove Slack and everything, 3 MB?"]);
     assert!(shown.is_done && demo.path(both[0]).exists() && !demo.path(both[1]).exists());
     // With nothing left to choose, it is the usual question.
     let demo = protected();
@@ -2337,8 +2341,52 @@ fn the_question_can_keep_the_data_of_an_app() {
     let demo = Demo::with_apps();
     let _running = Running::holding(&demo.path(".config/Slack/storage"));
     let shown = demo.show("remove slack", Some(200), &[Key::Right, YES]);
-    shown.has(&["!  ~/.config/Slack stays. ", "Remove everything, 3 MB, or"]);
+    shown.has(&["!  ~/.config/Slack stays. ", "Slack and everything, 3 MB?"]);
     assert!(demo.path(both[0]).exists() && !demo.path(both[1]).exists());
+}
+
+/// The rows say what happens to them with the button that the user is on.
+#[test]
+fn the_question_follows_the_button_and_nothing_jumps() {
+    let demo = Demo::with_apps();
+    for columns in [40, 60, 80, 90] {
+        let ask = |keys: &[Key]| {
+            let shown = demo.show("remove slack", Some(columns), keys);
+            shown.text[shown.text.rfind("        317 kB").unwrap()..].to_owned()
+        };
+        let kept = ask(&[Key::Right, Key::Left, LEAVE]);
+        let all = ask(&[Key::Right, LEAVE]);
+        let button = |text: &str| {
+            text.lines()
+                .position(|line| line.contains("Keep its data "))
+        };
+        assert_eq!(button(&kept), button(&all), "{kept}{all}");
+        assert!(
+            kept.contains("and keep its") && !kept.contains("!  "),
+            "{kept}"
+        );
+        assert_eq!(all.matches("    !     ").count(), 2, "{all}");
+        assert!(
+            !all.contains("kept") && all.contains("Its files go"),
+            "{all}"
+        );
+    }
+}
+
+#[test]
+fn what_apps_left_is_named_with_its_size() {
+    let demo = Demo::with_apps();
+    demo.plain("remove")
+        .has(&["✓  Found nothing from removed apps\n"]);
+    demo.plain("remove slack clock --yes");
+    demo.add(".var/app/org.example.Clock/data/a", 2_000_000);
+    let shown = demo.show("remove", Some(90), &[SPACE, CLEAN, YES]);
+    shown.has(&[
+        "✓  2 removed apps left 1",
+        "   Removed, but these files stayed\n",
+        "┃ To free the space, empty the Trash with purgd trash",
+    ]);
+    assert!(!shown.text.contains("Last changed"), "{}", shown.text);
 }
 
 /// Safety rule 3: what an app left is ticked at once, but not what has to stay.
@@ -2409,7 +2457,7 @@ fn remove_with_yes_takes_only_the_named_apps() {
         );
         // The question names it.
         let shown = demo.show("remove slack", Some(90), &[LEAVE]);
-        shown.has(&["Slack, plugin            removed with apt"]);
+        shown.has(&["635 kB   Slack, plugin\n"]);
     };
     with_plugin("remove clock slack --yes");
 

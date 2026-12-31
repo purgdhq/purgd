@@ -68,7 +68,7 @@ impl List<'_> {
     fn columns_for(&self, widest: usize, screen: &Screen) -> Columns {
         let last = self.last_width(screen);
         match self.last_title {
-            LAST_CHANGED => Columns::new(widest, last, screen),
+            LAST_CHANGED | "" => Columns::new(widest, last, screen),
             // Only that tells two with the same name apart.
             _ => Columns::with_both(widest, last, screen),
         }
@@ -87,12 +87,14 @@ impl List<'_> {
             Last::Text(text) => width_of(&text).min(most),
             Last::Folder(text) => width_of(&text),
         });
-        widths.max().unwrap_or(0).max(AGE)
+        let least = if self.last_title.is_empty() { 0 } else { AGE };
+        widths.max().unwrap_or(0).max(least)
     }
 
     /// In the last column.
     fn last(&self, i: usize, is_open: bool, screen: &Screen) -> Last {
         let text = match (&self.tree.nodes[i].what, self.tree.holds(i)) {
+            _ if self.last_title.is_empty() => "",
             (What::Shared(shared), _) => &shared.when,
             (_, Some(Holds::Duplicates)) => COMMAND,
             (_, Some(Holds::Rest)) if self.tree.report.is_everything() => "purgd explain",
@@ -188,7 +190,7 @@ impl List<'_> {
         if let Some(app) = finding
             .app
             .as_ref()
-            .filter(|app| self.tree.group(i) == Group::App && !app.is_file())
+            .filter(|app| self.tree.group(i) == Group::App && (app.is_gone || !app.is_file()))
         {
             return screen.about_row("", &about(app), "");
         }

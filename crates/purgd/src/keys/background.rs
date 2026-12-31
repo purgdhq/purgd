@@ -27,15 +27,19 @@ fn asked() -> MutexGuard<'static, Option<Asked>> {
 
 /// Only the first time.
 pub(super) fn ask() {
+    // A signal that ends purgd comes before the question, or takes the answer.
+    let _taken = super::taken();
     let mut asked = asked();
     // The console of Linux has no answer, and older ones would show the question.
     if asked.is_none() && env::var_os("TERM").is_some_and(|term| term != "linux") {
-        super::write(QUESTION);
         *asked = Some(Asked {
             at: Instant::now(),
             is_answered: false,
             shade: None,
         });
+        // Not held while the terminal may take no output.
+        drop(asked);
+        super::write(QUESTION);
     }
 }
 

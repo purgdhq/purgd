@@ -469,6 +469,17 @@ impl Session {
         self.read_all();
     }
 
+    /// By Ctrl+Z.
+    #[track_caller]
+    fn wait_until_stopped(&self) {
+        let state = format!("/proc/{}/stat", self.child.id());
+        let start = Instant::now();
+        while !fs::read_to_string(&state).unwrap().contains(") T ") {
+            thread::sleep(Duration::from_millis(10));
+            assert!(start.elapsed() < Duration::from_secs(30), "still running");
+        }
+    }
+
     #[track_caller]
     fn is_as_before(&mut self) {
         self.read_all();
@@ -1608,12 +1619,7 @@ fn stopping_and_going_on_draws_it_again() {
             true => session.press(CTRL_Z),
             false => session.send(Signal::TSTP),
         }
-        let state = format!("/proc/{}/stat", session.child.id());
-        let start = Instant::now();
-        while !fs::read_to_string(&state).unwrap().contains(") T ") {
-            thread::sleep(Duration::from_millis(10));
-            assert!(start.elapsed() < Duration::from_secs(30), "still running");
-        }
+        session.wait_until_stopped();
         session.is_as_before();
         assert!(session.terminal.text().trim_end().ends_with(START));
         session.terminal.read(b"Stopped\r\n");
@@ -1846,5 +1852,32 @@ fn a_late_answer_of_the_terminal_never_reaches_the_shell() {
         let text = session.terminal.text();
         assert!(text.contains("The Trash is empty.") && !text.contains("rgb"));
         assert_eq!(ioctl_fionread(&session.theirs).unwrap(), 0);
+    }
+}
+
+#[test]
+fn a_late_answer_never_reaches_the_shell_after_a_signal() {
+    let demo = Demo::new();
+    // While purgd reads keys, and while it is busy.
+    for (words, text) in [("slow", "step"), ("gap", "Shown")] {
+        let (term, hup) = (Signal::TERM, Signal::HUP);
+        for signal in [term, hup, Signal::INT, Signal::QUIT, Signal::TSTP] {
+            let mut session = Session::purgd(&demo, words, 80, 24);
+            session.answer = "";
+            session.wait_for(text);
+            session.wait_until("question", |terminal| terminal.questions == 1);
+            session.send(signal);
+            thread::sleep(Duration::from_millis(300));
+            session.press("\x1b]11;rgb:0000/0000/0000\x07\x1b[?6c");
+            if signal == Signal::TSTP {
+                session.wait_until_stopped();
+                session.is_as_before();
+            } else {
+                assert_eq!(session.finish().signal(), Some(signal.as_raw()));
+            }
+            let shown = session.terminal.text();
+            assert!(!shown.contains("^["), "{words}, {signal:?}: {shown}");
+            assert_eq!(ioctl_fionread(&session.theirs).unwrap(), 0);
+        }
     }
 }

@@ -2,7 +2,7 @@
 
 mod background;
 
-use std::io::{IsTerminal, PipeReader, PipeWriter, Read, Stdin, Write, pipe, stdin, stdout};
+use std::io::{IsTerminal, PipeReader, PipeWriter, Read, Write, pipe, stdin, stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -58,6 +58,10 @@ impl Drawn {
 }
 
 static TAKEN: Mutex<Option<Taken>> = Mutex::new(None);
+
+/// Whoever reads a key or an answer holds this until it is whole, as a signal can take the answer
+/// while keys are read. Never waits for `TAKEN`.
+static READING: Mutex<()> = Mutex::new(());
 
 static WATCH: OnceLock<Option<Watch>> = OnceLock::new();
 
@@ -120,13 +124,12 @@ pub fn wake() {
     }
 }
 
-pub fn taken() -> MutexGuard<'static, Option<Taken>> {
-    TAKEN.lock().unwrap_or_else(|error| error.into_inner())
+fn reading() -> MutexGuard<'static, ()> {
+    READING.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-/// Before the terminal is given back.
-pub fn take_answer() {
-    Keys { stdin: stdin() }.take_answer();
+pub fn taken() -> MutexGuard<'static, Option<Taken>> {
+    TAKEN.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 /// How long after its first byte the rest of a key can come.
@@ -151,9 +154,7 @@ pub enum Key {
     Char(char),
 }
 
-pub struct Keys {
-    stdin: Stdin,
-}
+pub struct Keys(());
 
 impl Keys {
     /// `None` if nobody can press keys here. Takes over a picture that was `drawn` without keys.
@@ -176,7 +177,7 @@ impl Keys {
         });
         taken.is_reading = true;
         taken.take();
-        Some(Self { stdin })
+        Some(Self(()))
     }
 
     /// The answer comes among the keys, and `shade` has it then.
@@ -184,24 +185,14 @@ impl Keys {
         background::ask();
     }
 
-    /// Before somebody else reads what is typed: the answer isn't for them.
-    fn take_answer(&self) {
-        while let Some(left) = background::left() {
-            match self.byte(Some(left), &mut None) {
-                None | Some(CTRL_C) => break,
-                Some(ESCAPE) => drop(self.after_escape()),
-                Some(_) => {}
-            }
-        }
-    }
-
     /// Forgets what was typed before anybody saw what it would answer. Returns whether Ctrl+C was
     /// in there.
     pub fn forget_typed(&self) -> bool {
-        let next = || self.byte(Some(Duration::ZERO), &mut None);
+        let _reading = reading();
+        let next = || byte(Some(Duration::ZERO));
         let mut bytes = iter::from_fn(next).inspect(|byte| {
             if *byte == ESCAPE && background::left().is_some() {
-                self.after_escape();
+                after_escape();
             }
         });
         bytes.any(|byte| byte == CTRL_C)
@@ -211,75 +202,96 @@ impl Keys {
     pub fn next(&self, wait: Option<Duration>) -> Option<Key> {
         let watch = WATCH.get().and_then(Option::as_ref);
         let mut wake = watch.map(|watch| &watch.wake.0);
-        let key = match self.byte(wait, &mut wake)? {
+        if !is_ready(wait, &mut wake) {
+            return None;
+        }
+        let _reading = reading();
+        let key = match byte(Some(Duration::ZERO))? {
             CTRL_C => Key::Interrupt,
             CTRL_Z => {
-                self.take_answer();
                 // Like the terminal, also to a script that waits for purgd. `obey` does the rest.
                 let _ = kill_current_process_group(Signal::TSTP);
                 return None;
             }
             b'\r' | b'\n' => Key::Enter,
-            ESCAPE => return self.after_escape(),
+            ESCAPE => return after_escape(),
             byte => Key::Char(byte.into()),
         };
         Some(key)
     }
+}
 
-    /// Arrows send two more. The key itself sends nothing after it.
-    fn after_escape(&self) -> Option<Key> {
-        let next = || self.byte(MORE_OF_ANSWER, &mut None);
-        let first = background::left().map_or(MORE, |_| MORE_OF_ANSWER);
-        let key = match self.byte(first, &mut None) {
-            Some(b'[' | b'O') => match self.byte(MORE, &mut None)? {
-                b'A' => Key::Up,
-                b'B' => Key::Down,
-                b'C' => Key::Right,
-                b'D' => Key::Left,
-                b'?' => {
-                    if iter::from_fn(next).any(|byte| byte == b'c') {
-                        background::end();
-                    }
-                    return None;
-                }
-                _ => return None,
-            },
-            Some(b']') => {
-                let is_more = |byte: &u8| ![ESCAPE, 7].contains(byte);
-                let mut is_whole = false;
-                let bytes = iter::from_fn(next).take_while(|byte| {
-                    is_whole = !is_more(byte);
-                    !is_whole
-                });
-                let answer: Vec<_> = bytes.collect();
-                if is_whole {
-                    background::set(&answer);
+/// Before somebody else reads what is typed: the answer isn't for them.
+pub fn take_answer() {
+    let _reading = reading();
+    while let Some(left) = background::left() {
+        match byte(Some(left)) {
+            None | Some(CTRL_C) => break,
+            Some(ESCAPE) => drop(after_escape()),
+            Some(_) => {}
+        }
+    }
+}
+
+/// Arrows send two more. The key itself sends nothing after it.
+fn after_escape() -> Option<Key> {
+    let next = || byte(MORE_OF_ANSWER);
+    let first = background::left().map_or(MORE, |_| MORE_OF_ANSWER);
+    let key = match byte(first) {
+        Some(b'[' | b'O') => match byte(MORE)? {
+            b'A' => Key::Up,
+            b'B' => Key::Down,
+            b'C' => Key::Right,
+            b'D' => Key::Left,
+            b'?' => {
+                if iter::from_fn(next).any(|byte| byte == b'c') {
+                    background::end();
                 }
                 return None;
             }
-            _ => Key::Escape,
-        };
-        Some(key)
-    }
+            _ => return None,
+        },
+        Some(b']') => {
+            let is_more = |byte: &u8| ![ESCAPE, 7].contains(byte);
+            let mut is_whole = false;
+            let bytes = iter::from_fn(next).take_while(|byte| {
+                is_whole = !is_more(byte);
+                !is_whole
+            });
+            let answer: Vec<_> = bytes.collect();
+            if is_whole {
+                background::set(&answer);
+            }
+            return None;
+        }
+        _ => Key::Escape,
+    };
+    Some(key)
+}
 
-    fn byte(&self, wait: Option<Duration>, wake: &mut Option<&PipeReader>) -> Option<u8> {
-        let wait = wait.and_then(|wait| Timespec::try_from(wait).ok());
-        let mut ready = vec![PollFd::new(&self.stdin, PollFlags::IN)];
-        ready.extend(wake.map(|wake| PollFd::new(wake, PollFlags::IN)));
-        if retry_on_intr(|| poll(&mut ready, wait.as_ref())).ok()? == 0 {
-            return None;
-        }
-        if ready[0].revents().is_empty() {
-            let _ = wake.as_mut()?.read(&mut [0; 64]);
-            return None;
-        }
-        let mut byte = [0];
-        // Not through Rust's own buffer, which `poll` doesn't see.
-        match rustix::io::read(&self.stdin, &mut byte) {
-            Ok(1) => Some(byte[0]),
-            // The terminal is gone.
-            _ => Some(CTRL_C),
-        }
+fn is_ready(wait: Option<Duration>, wake: &mut Option<&PipeReader>) -> bool {
+    let wait = wait.and_then(|wait| Timespec::try_from(wait).ok());
+    let stdin = stdin();
+    let mut ready = vec![PollFd::new(&stdin, PollFlags::IN)];
+    ready.extend(wake.map(|wake| PollFd::new(wake, PollFlags::IN)));
+    let count = retry_on_intr(|| poll(&mut ready, wait.as_ref()));
+    let is_ready = !ready[0].revents().is_empty();
+    if let (false, Ok(1..), Some(wake)) = (is_ready, count, wake) {
+        let _ = wake.read(&mut [0; 64]);
+    }
+    is_ready
+}
+
+fn byte(wait: Option<Duration>) -> Option<u8> {
+    if !is_ready(wait, &mut None) {
+        return None;
+    }
+    let mut byte = [0];
+    // Not through Rust's own buffer, which `poll` doesn't see.
+    match rustix::io::read(stdin(), &mut byte) {
+        Ok(1) => Some(byte[0]),
+        // The terminal is gone.
+        _ => Some(CTRL_C),
     }
 }
 
@@ -405,8 +417,9 @@ fn obey(signal: i32, mut is_back: bool) -> bool {
         _ => {
             if signal != SIGTSTP {
                 // A terminal that takes no output must not keep purgd alive.
+                let most = Duration::from_secs(1) + background::left().unwrap_or_default();
                 thread::spawn(move || {
-                    thread::sleep(Duration::from_secs(1));
+                    thread::sleep(most);
                     end(signal);
                 });
                 end_agent();
@@ -414,6 +427,7 @@ fn obey(signal: i32, mut is_back: bool) -> bool {
             // Held until the end, so that nothing changes the terminal again.
             let mut taken = taken();
             if let Some(taken) = &mut *taken {
+                take_answer();
                 write(&taken.give_back());
             }
             end(signal);

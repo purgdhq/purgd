@@ -613,6 +613,39 @@ fn from_pacman() -> Fixture {
         .text("me/.config/mousepad/a", "mine")
 }
 
+/// `removed` is what the tool was told, for the three packages that `about` names.
+fn check_all_of_mousepad_goes(fixture: &Fixture, about: &str, removed: &str) {
+    let engine = engine(fixture);
+    let found = leaving(&engine, &["mousepad"]).unwrap();
+    let expected = owned(&[
+        (Group::App, "usr/share/applications/mousepad.desktop"),
+        (Group::Review, "me/.config/mousepad"),
+    ]);
+    assert_eq!(rows(&found, fixture), expected);
+    assert_eq!(found.apps[0].app.about(), about);
+
+    let plan = plan_all(&found);
+    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    assert_eq!((action.result, action.bytes), (Status::Done, 3 * 310_000));
+    let told = fs::read_to_string(fixture.root().join("removed")).unwrap();
+    assert_eq!(told, removed);
+    assert_eq!(common::moved(&engine, &plan).len(), 1);
+}
+
+/// The file `needs` says after the question that more would go.
+fn check_more_would_go(fixture: &Fixture, needs: &str, text: &str) {
+    let engine = engine(fixture);
+    let found = leaving(&engine, &["mousepad"]).unwrap();
+    let plan = plan_all(&found);
+    fs::write(fixture.root().join(needs), text).unwrap();
+    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
+    let Status::Failed(why) = action.result else {
+        panic!("{action:?}");
+    };
+    assert!(why.error.contains("has changed since it was shown"));
+    assert!(!fixture.root().join("removed").exists());
+}
+
 #[test]
 fn pacman_removes_an_app_with_all_that_needs_it_and_nothing_else() {
     let fixture = from_pacman().text(
@@ -621,24 +654,8 @@ fn pacman_removes_an_app_with_all_that_needs_it_and_nothing_else() {
     );
     let fixture = fixture.with_pacman_package("top", &["usr/bin/top"]);
     let engine = engine(&fixture);
-    let found = leaving(&engine, &["mousepad"]).unwrap();
-    let expected = owned(&[
-        (Group::App, "usr/share/applications/mousepad.desktop"),
-        (Group::Review, "me/.config/mousepad"),
-    ]);
-    assert_eq!(rows(&found, &fixture), expected);
-    let about = found.apps[0].app.about();
-    assert_eq!(
-        about,
-        "mousepad from pacman, these go too: mousepad-more, top"
-    );
-
-    let plan = plan_all(&found);
-    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
-    assert_eq!((action.result, action.bytes), (Status::Done, 3 * 310_000));
-    let removed = fs::read_to_string(fixture.root().join("removed")).unwrap();
-    assert_eq!(removed, "mousepad mousepad-more top\n");
-    assert_eq!(common::moved(&engine, &plan).len(), 1);
+    let about = "mousepad from pacman, these go too: mousepad-more, top";
+    check_all_of_mousepad_goes(&fixture, about, "mousepad mousepad-more top\n");
     assert!(engine.apps(&["base".to_owned()]).is_err());
 }
 
@@ -685,21 +702,7 @@ fn pacman_keeps_what_the_system_needs() {
 
 #[test]
 fn pacman_stops_if_more_would_go_than_was_shown() {
-    let fixture = from_pacman();
-    let engine = engine(&fixture);
-    let found = leaving(&engine, &["mousepad"]).unwrap();
-    let plan = plan_all(&found);
-    fs::write(
-        fixture.root().join("pacman-needs"),
-        "mousepad mousepad-more\n",
-    )
-    .unwrap();
-    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
-    let Status::Failed(why) = action.result else {
-        panic!("{action:?}");
-    };
-    assert!(why.error.contains("has changed since it was shown"));
-    assert!(!fixture.root().join("removed").exists());
+    check_more_would_go(&from_pacman(), "pacman-needs", "mousepad mousepad-more\n");
 }
 
 /// Like `from_pacman`, but from dnf. One has an epoch in its version.
@@ -737,24 +740,10 @@ sudo-1-1.fc45.x86_64\t/usr/share/applications/sudo.desktop\n";
 #[test]
 fn dnf_removes_an_app_with_all_that_needs_it_and_nothing_else() {
     let fixture = from_dnf("mousepad libmousepad0\nlibmousepad0 top\n");
-    let engine = engine(&fixture);
-    let found = leaving(&engine, &["mousepad"]).unwrap();
-    let expected = owned(&[
-        (Group::App, "usr/share/applications/mousepad.desktop"),
-        (Group::Review, "me/.config/mousepad"),
-    ]);
-    assert_eq!(rows(&found, &fixture), expected);
-    let about = found.apps[0].app.about();
-    assert_eq!(about, "mousepad from dnf, these go too: libmousepad0, top");
-
-    let plan = plan_all(&found);
-    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
-    assert_eq!((action.result, action.bytes), (Status::Done, 3 * 310_000));
-    let removed = fs::read_to_string(fixture.root().join("removed")).unwrap();
     let names = ["libmousepad0-0.7", "mousepad-2:0.7", "top-1"];
-    let expected = names.map(|name| format!("{name}-1.fc45.x86_64\n")).concat();
-    assert_eq!(removed, expected);
-    assert_eq!(common::moved(&engine, &plan).len(), 1);
+    let removed = names.map(|name| format!("{name}-1.fc45.x86_64\n")).concat();
+    let about = "mousepad from dnf, these go too: libmousepad0, top";
+    check_all_of_mousepad_goes(&fixture, about, &removed);
 }
 
 #[test]
@@ -785,17 +774,7 @@ fn dnf_keeps_what_the_system_needs() {
 
 #[test]
 fn dnf_stops_if_more_would_go_than_was_shown() {
-    let fixture = from_dnf("");
-    let engine = engine(&fixture);
-    let found = leaving(&engine, &["mousepad"]).unwrap();
-    let plan = plan_all(&found);
-    fs::write(fixture.root().join("dnf-needs"), "mousepad top\n").unwrap();
-    let action = engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
-    let Status::Failed(why) = action.result else {
-        panic!("{action:?}");
-    };
-    assert!(why.error.contains("has changed since it was shown"));
-    assert!(!fixture.root().join("removed").exists());
+    check_more_would_go(&from_dnf(""), "dnf-needs", "mousepad top\n");
 }
 
 /// Cider in one file, with two entries in the menu, and an app that isn't one.

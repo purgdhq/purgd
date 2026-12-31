@@ -626,7 +626,7 @@ comes-back = true
 
 [[entry]]
 name = "pnpm store"
-kind = "Package caches"
+kind = "none"
 path = "~/.local/share/pnpm/store"
 verdict = "review"
 what = "Packages that pnpm shares between your projects. Newer versions of pnpm also keep the programs in it that you installed with pnpm add -g"
@@ -1795,8 +1795,18 @@ name = "App logs"
 kind = "Logs and crash reports"
 path = "~/.config/*/logs"
 verdict = "review"
-what = "What an app wrote down. In some apps, such as HexChat, these are your chats"
+what = "What an app wrote down"
 if-removed = "You can't look up older messages or problems of the app any more"
+comes-back = false
+condition = "Only you know whether you still want to read them"
+
+[[entry]]
+name = "HexChat chats"
+kind = "none"
+path = "~/.config/hexchat/logs"
+verdict = "review"
+what = "Your chats in HexChat"
+if-removed = "You can't read your older chats any more"
 comes-back = false
 condition = "Only you know whether you still want to read them"
 
@@ -2191,7 +2201,7 @@ comes-back = true
 
 [[entry]]
 name = "Winetricks downloads"
-kind = "Games and Windows programs"
+kind = "none"
 path = "~/.cache/winetricks"
 verdict = "review"
 what = "Windows parts that Winetricks downloaded, and those it asked you to download"

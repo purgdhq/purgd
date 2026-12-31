@@ -107,7 +107,9 @@ fn a_kind_has_one_row_for_what_is_safe_and_one_for_what_needs_a_look() {
 #[test]
 fn shared_files_have_a_row_that_says_when_they_go() {
     let mut fixture = files(&[(".cache/uv/archive/a", 3 * MB), (".cache/uv/b", MB)]);
-    for (project, when) in [("harbor", "both"), ("tides", "all 3")] {
+    let two = "Files in Python environment (harbor) and uv cache";
+    let three = "Files in Python environment (harbor), Python environment (tides) and 1 more";
+    for (project, name, when) in [("harbor", two, "both"), ("tides", three, "all 3")] {
         fixture = fixture
             .file(
                 &format!("me/{project}/pyproject.toml"),
@@ -125,7 +127,7 @@ fn shared_files_have_a_row_that_says_when_they_go() {
         let Some(Row::Shared(shared)) = all.rows.last() else {
             panic!("no shared row");
         };
-        assert_eq!(shared.finding.entry.name, "Shared with the uv cache");
+        assert_eq!(shared.finding.entry.name, name);
         assert_eq!(shared.when, format!("only free if {when} go"));
         assert!((3 * MB..4 * MB).contains(&shared.finding.freed));
         assert!(shared.finding.clean.is_none());

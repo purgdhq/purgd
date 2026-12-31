@@ -183,13 +183,17 @@ impl Found<'_> {
             if bytes < SMALL {
                 continue;
             }
-            let name = |i: &usize| &self.assessment.findings[*i].entry.name;
-            let name = match &others[..] {
-                [] => "Shared files".to_owned(),
-                [other] => format!("Shared with the {}", name(other)),
-                [first, more @ ..] => {
-                    format!("Shared with the {} and {} more", name(first), more.len())
-                }
+            let of_kind = users.iter().filter(|i| !others.contains(i));
+            let mut names = of_kind.chain(&others);
+            let mut name = || {
+                names
+                    .next()
+                    .map_or("", |i| &self.assessment.findings[*i].entry.name)
+            };
+            let (one, other) = (name(), name());
+            let name = match users.len() {
+                2 => format!("Files in {one} and {other}"),
+                many => format!("Files in {one}, {other} and {} more", many - 2),
             };
             let when = match users.len() {
                 2 => "only free if both go".to_owned(),

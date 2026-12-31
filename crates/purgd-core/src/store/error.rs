@@ -77,7 +77,7 @@ impl From<&StoreError> for Failure {
             }
             StoreError::Damaged { path } => {
                 let next = format!(
-                    "Move {} elsewhere to start a new one. You lose the list of what was cleaned and what you looked at, but nothing in the Trash.",
+                    "Move {} elsewhere to start a new one. You lose the list of what was cleaned, but nothing in the Trash.",
                     path.display()
                 );
                 return Self::new("purgd's history is damaged.", next);

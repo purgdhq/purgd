@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use purgd_core::hidden::{Disk, Hidden, OtherSwap, explain};
 use purgd_core::platform::{Mount, OpenFiles, Space, current_mounts, parse_mounts, space};
 use purgd_core::walker::Scan;
-use purgd_fixtures::{Fixture, Running};
+use purgd_fixtures::{Fixture, Running, start};
 
 mod common;
 use common::{Mounted, can_mount, run, walk};
@@ -212,7 +212,7 @@ fn hold_deleted(path: &Path, bytes: usize) -> ([Running; 2], u64) {
     let mut other = Command::new("tail");
     other.args(["-f", "/dev/null"]);
     other.stdin(file.try_clone().unwrap());
-    let other = Running(other.spawn().unwrap());
+    let other = Running(start(&mut other).unwrap());
     ([Running::with_stdin(file), other], held)
 }
 

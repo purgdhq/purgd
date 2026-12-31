@@ -15,8 +15,8 @@ use std::time::SystemTime;
 use clap::Parser;
 use purgd_core::catalog::Clean;
 use purgd_core::engine::{Engine, Failure, quote};
-use purgd_core::platform::{Home, Space, parse_mounts};
-use purgd_fixtures::{Fixture, Running};
+use purgd_core::platform::{Home, OpenFiles, Space, parse_mounts};
+use purgd_fixtures::{Fixture, Running, once_started, start};
 use serde_json::{Value, json};
 
 use crate::keys::Key;
@@ -103,6 +103,7 @@ impl Demo {
         engine.program = root.join("me/.local/bin/purgd");
         engine.is_release = true;
         engine.root = root;
+        engine.open_files = || once_started(OpenFiles::current);
         engine
     }
 
@@ -982,7 +983,7 @@ fn an_installer_says_why_it_does_not_wait() {
     command
         .arg(demo.path("Downloads/app.deb"))
         .stdout(Stdio::null());
-    assert!(command.status().unwrap().success());
+    assert!(start(&mut command).unwrap().wait().unwrap().success());
     let explain = demo.plain("explain app.deb");
     explain.has(&["   app.deb  ●", "0.19.0 is installed"]);
 }
@@ -1132,6 +1133,7 @@ fn with_disk(demo: Demo, fs_type: &str, space: fn(&Path) -> Option<Space>) -> De
     let mounts = parse_mounts(line.as_bytes()).unwrap();
     let mut engine = Engine::new(Home::new(root.join("me")), mounts).unwrap();
     (engine.root, engine.space) = (root, space);
+    engine.open_files = demo.engine.open_files;
     Demo { engine, ..demo }
 }
 

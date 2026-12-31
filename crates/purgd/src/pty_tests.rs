@@ -6,7 +6,7 @@ use std::io::{Read, Write, stdin};
 use std::os::fd::AsFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, exit};
+use std::process::{Child, Command, ExitStatus, Stdio, exit};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
@@ -14,7 +14,7 @@ use std::{env, mem, thread};
 
 use clap::Parser;
 use purgd_core::engine::Failure;
-use purgd_fixtures::Fixture;
+use purgd_fixtures::{Fixture, start};
 use rusqlite::Connection;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
@@ -139,7 +139,11 @@ fn codes_in_a_path_never_reach_stderr() {
         ("scan -q", "!  This scan wasn't saved. "),
     ] {
         let mut command = inside_command(this_program(), &fixture.root().join(root), words);
-        let output = command.output().unwrap();
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let output = start(&mut command).unwrap().wait_with_output().unwrap();
         let shown = String::from_utf8(output.stderr).unwrap();
         let line = shown.lines().find(|line| line.starts_with(text));
         assert!(
@@ -314,7 +318,7 @@ impl Session {
         command.stdin(copy()).stdout(copy()).stderr(copy());
         command.env("TERM", "xterm").env_remove("NO_COLOR");
         Self {
-            child: command.spawn().unwrap(),
+            child: start(&mut command).unwrap(),
             ours,
             theirs,
             before,
@@ -1641,8 +1645,12 @@ fn as_process_1_signals_end_it_with_their_code() {
         command
     };
     let works = |way: &&&str| {
-        let done = command(way).arg("true").output();
-        done.is_ok_and(|done| done.status.success())
+        let mut command = command(way);
+        let quiet = command
+            .arg("true")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        start(quiet).is_ok_and(|mut program| program.wait().unwrap().success())
     };
     let Some(way) = ways.iter().find(works) else {
         eprintln!("skipped: a new list of processes needs root or bwrap");

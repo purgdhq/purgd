@@ -13,7 +13,7 @@ use common::{engine, home, write, write_rules};
 use purgd_core::clean::{Plan, Step};
 use purgd_core::engine::{Engine, Failure, Found, Group};
 use purgd_core::store::{Status, What};
-use purgd_fixtures::{Fixture, Running};
+use purgd_fixtures::{Fixture, Running, start};
 
 fn slack() -> Fixture {
     Fixture::new().with_apps()
@@ -924,7 +924,7 @@ fn an_app_image_that_runs_stays() {
     fs::set_permissions(&image, PermissionsExt::from_mode(0o755)).unwrap();
     let mut command = Command::new(&image);
     let command = command.args(["-c", "read line"]).stdin(Stdio::piped());
-    let running = Running(command.spawn().unwrap());
+    let running = Running(start(command).unwrap());
     let engine = engine(&fixture);
     let found = leaving(&engine, &["cider"]).unwrap();
     assert!(found.apps[0].app.why_not_now().is_some());

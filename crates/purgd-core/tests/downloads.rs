@@ -1,19 +1,17 @@
 mod common;
 
 use std::collections::HashSet;
-use std::ffi::CString;
 use std::fs::{self, Permissions};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
-use common::{DAY, disk, home, now, write_rules};
+use common::{DAY, disk, home, now, run, write_rules};
 use purgd_core::clean::Step;
 use purgd_core::engine::{Engine, Failure, Group, Reason};
 use purgd_core::store::Status;
-use purgd_fixtures::{Fixture, Running};
+use purgd_fixtures::{Fixture, Running, start};
 
 const DEB: &[u8] = b"!<arch>\ndebian-binary   0           0     0     100644  4         `\n2.0\n";
 const LARGE: usize = 3_000_000;
@@ -117,14 +115,7 @@ fn nothing_is_followed_and_nothing_hangs() {
     let downloads = home(&fixture).join("Downloads");
     symlink(&real, downloads.join("link.deb")).unwrap();
     fs::hard_link(&real, downloads.join("second-name.deb")).unwrap();
-    let pipe = CString::new(downloads.join("pipe.deb").as_os_str().as_bytes()).unwrap();
-    assert!(
-        Command::new("mkfifo")
-            .arg(pipe.to_str().unwrap())
-            .status()
-            .unwrap()
-            .success()
-    );
+    run("mkfifo", &[&downloads.join("pipe.deb")]);
     assert_eq!(offered(&engine(&fixture)), [""; 0]);
 
     // The folder itself is a link.
@@ -297,7 +288,7 @@ fn a_running_app_image_stays() {
     // Waits for a line that never comes.
     let mut program = Command::new(&path);
     let program = program.args(["-c", "read line"]).stdin(Stdio::piped());
-    let mut program = Running(program.spawn().unwrap());
+    let mut program = Running(start(program).unwrap());
     fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
     let found = offered(&engine(&fixture));
     assert!(program.0.try_wait().unwrap().is_none(), "it has to run");

@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use common::{MB, days_ago, engine, home, write_rules};
+use common::{MB, days_ago, engine, home, open_files, write_rules};
 use purgd_core::clean::Step;
 use purgd_core::engine::{Engine, Found, Group, Report};
 use purgd_core::platform::{Home, parse_mounts};
@@ -310,7 +310,7 @@ fn links_and_other_drives_are_refused() {
     );
     let mounts = parse_mounts(mounts.as_bytes()).unwrap();
     let mut engine = Engine::new(Home::new(home.clone()), mounts).unwrap();
-    engine.root = root;
+    (engine.root, engine.open_files) = (root, open_files);
     for (path, reason) in [
         ("link", "goes through a link"),
         ("link/app", "goes through a link"),

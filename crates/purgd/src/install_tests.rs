@@ -5,7 +5,7 @@ use std::process::Command;
 use std::time::Duration;
 use std::{env, fs, thread};
 
-use purgd_fixtures::Fixture;
+use purgd_fixtures::{Fixture, start};
 use rustix::process::Signal;
 
 use crate::pty_tests::{Gate, Session};
@@ -97,7 +97,7 @@ fn release(version: &str, code: u8) -> Demo {
         cd download && sha256sum $file > SHA256SUMS";
     let mut command = Command::new("sh");
     command.args(["-ec", build]).current_dir(fixture.root());
-    assert!(command.status().unwrap().success());
+    assert!(start(&mut command).unwrap().wait().unwrap().success());
     Demo::of(fixture)
 }
 

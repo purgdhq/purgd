@@ -14,7 +14,7 @@ use crate::catalog::{BUILT_IN, Entry};
 use crate::clean::PlanItem;
 use crate::failure::quote;
 use crate::leftovers::filled;
-use crate::platform::{OpenFiles, id_of, modified};
+use crate::platform::{id_of, modified};
 use crate::store::{Action, Status, What};
 use crate::unknown::Show;
 use crate::walker::last_change;
@@ -35,6 +35,7 @@ impl Engine {
             home: &self.home,
             mounts: &self.mounts,
             catalog: &self.catalog,
+            open_files: self.open_files,
         }
     }
 
@@ -67,7 +68,7 @@ impl Engine {
 
     /// These apps, and what belongs to them. Fails with a reason if one of them has to stay.
     pub fn leaving(&self, apps: &[App]) -> Result<Found<'_>> {
-        let (computer, open) = (self.computer(), OpenFiles::current()?);
+        let (computer, open) = (self.computer(), (self.open_files)()?);
         let installed = Installed::read(computer);
         let (mut seen, mut counted) = (HashSet::new(), BTreeSet::new());
         let apps = apps.iter().filter(|app| seen.insert(app.id()));

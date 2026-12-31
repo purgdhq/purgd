@@ -12,10 +12,10 @@ use purgd_core::catalog::Catalog;
 use purgd_core::clean::Plan;
 use purgd_core::engine::Engine;
 use purgd_core::leftovers::Places;
-use purgd_core::platform::{Family, Home, Mount, OpenFiles};
+use purgd_core::platform::{Family, Home, Mount, OpenFiles, PlatformError};
 use purgd_core::store::{Action, Status};
 use purgd_core::walker::{Scan, Walk};
-use purgd_fixtures::Fixture;
+use purgd_fixtures::{Fixture, once_started, start};
 
 pub fn walk(roots: &[PathBuf], homes: &[Home], mounts: &[Mount]) -> Scan {
     Walk {
@@ -32,8 +32,12 @@ pub fn home(fixture: &Fixture) -> PathBuf {
 
 pub fn engine(fixture: &Fixture) -> Engine {
     let mut engine = Engine::new(Home::new(home(fixture)), Vec::new()).unwrap();
-    engine.root = fixture.root();
+    (engine.root, engine.open_files) = (fixture.root(), open_files);
     engine
+}
+
+pub fn open_files() -> Result<OpenFiles, PlatformError> {
+    once_started(OpenFiles::current)
 }
 
 pub const DAY: i64 = 24 * 60 * 60;
@@ -120,7 +124,8 @@ pub fn disk(path: &Path) -> u64 {
 pub fn run(command: &str, paths: &[&Path]) {
     let mut words = command.split(' ');
     let mut command = Command::new(words.next().unwrap());
-    let status = command.args(words).args(paths).status().unwrap();
+    let program = start(command.args(words).args(paths));
+    let status = program.unwrap().wait().unwrap();
     assert!(status.success(), "{command:?}");
 }
 

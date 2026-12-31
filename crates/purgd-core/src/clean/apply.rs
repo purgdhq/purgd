@@ -122,7 +122,7 @@ fn check(
     match item.source {
         Source::OfApp => {
             let is_beside = item.app.as_ref().is_some_and(|app| app.is_next_to_it(path));
-            return check_of_app(path, is_beside, catalog, &open_files()?, watch);
+            return check_of_app(path, is_beside, catalog, &open_files(computer)?, watch);
         }
         Source::AppFile => check_app_file(item, catalog)?,
         Source::Unknown => {
@@ -133,14 +133,14 @@ fn check(
         _ => check_entry(item, catalog, pins)?,
     }
     match item.last_change {
-        _ if item.source == Source::Copy => check_copy(path, &item.same, catalog, watch),
-        Some(last_change) => check_unchanged(item, last_change, touched, watch),
-        None => check_unused(path, &open_files()?, watch),
+        _ if item.source == Source::Copy => check_copy(path, &item.same, catalog, computer, watch),
+        Some(last_change) => check_unchanged(item, last_change, touched, computer, watch),
+        None => check_unused(path, &open_files(computer)?, watch),
     }
 }
 
-fn open_files() -> Result<OpenFiles, Reason> {
-    Ok(OpenFiles::current().map_err(Failure::from)?)
+fn open_files(computer: Computer) -> Result<OpenFiles, Reason> {
+    Ok((computer.open_files)().map_err(Failure::from)?)
 }
 
 /// An app that is one file, or its entry in the menu.
@@ -159,11 +159,12 @@ fn check_unchanged(
     item: &PlanItem,
     last_change: i64,
     touched: &HashSet<FileId>,
+    computer: Computer,
     watch: Watch,
 ) -> Result<(), Reason> {
     // In one go, as there can be millions of files in it.
     let mut newest = i64::MIN;
-    check_all(&item.path, &open_files()?, watch, &mut |_, meta| {
+    check_all(&item.path, &open_files(computer)?, watch, &mut |_, meta| {
         if !touched.contains(&id_of(meta)) {
             newest = newest.max(walker::last_change(meta));
         }
@@ -209,11 +210,12 @@ fn check_copy(
     path: &Path,
     others: &[PathBuf],
     catalog: &Catalog,
+    computer: Computer,
     watch: Watch,
 ) -> Result<(), Reason> {
     let mut why = None;
     for other in others {
-        match check_same(path, other, catalog, watch) {
+        match check_same(path, other, catalog, computer, watch) {
             Ok(()) => return Ok(()),
             Err(reason) => drop(why.get_or_insert(reason)),
         }
@@ -221,9 +223,15 @@ fn check_copy(
     Err(why.unwrap_or_else(|| Failure::new("No other copy of it stays.", "").into()))
 }
 
-fn check_same(path: &Path, other: &Path, catalog: &Catalog, watch: Watch) -> Result<(), Reason> {
+fn check_same(
+    path: &Path,
+    other: &Path,
+    catalog: &Catalog,
+    computer: Computer,
+    watch: Watch,
+) -> Result<(), Reason> {
     let compared = copies::compare(path, other, catalog, watch.stop, &|_| {})?;
-    let open = open_files()?;
+    let open = open_files(computer)?;
     check_unused(path, &open, watch)?;
     check_unused(other, &open, watch)?;
     // Nothing slow comes between this and the move.

@@ -9,9 +9,9 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::write_rules;
+use common::{run, write_rules};
 use purgd_core::engine::Group;
-use purgd_fixtures::{Fixture, Running};
+use purgd_fixtures::{Fixture, Running, start};
 
 const DPKG_DEB: &str = "/usr/bin/dpkg-deb";
 
@@ -45,8 +45,7 @@ impl Case {
         fs::write(&text, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&text, Permissions::from_mode(0o755)).unwrap();
         // Written by another process, as a program that is open for writing can't start.
-        let copy = Command::new("cp").arg(text).arg(case.program()).status();
-        assert!(copy.unwrap().success());
+        run("cp", &[&text, &case.program()]);
         case
     }
 
@@ -78,7 +77,13 @@ impl Case {
             .args(["--root-owner-group", "--build"])
             .arg(folder)
             .arg(&path);
-        assert!(build.stdout(Stdio::null()).status().unwrap().success());
+        assert!(
+            start(build.stdout(Stdio::null()))
+                .unwrap()
+                .wait()
+                .unwrap()
+                .success()
+        );
         path
     }
 

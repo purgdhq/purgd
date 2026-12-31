@@ -4,11 +4,10 @@ use std::collections::HashSet;
 use std::fs::{self, File, FileTimes, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 
-use common::{DAY, engine, home, now, write_rules};
+use common::{DAY, engine, home, now, open_files, run, write_rules};
 use purgd_core::clean::{Plan, Step};
 use purgd_core::engine::{Engine, Found, Group, Reason, Row};
 use purgd_core::platform::Home;
@@ -215,7 +214,7 @@ fn private_folders_are_never_opened() {
         (name == "XDG_CONFIG_HOME").then(|| folder.clone().into())
     });
     engine = Engine::new(home, Vec::new()).unwrap();
-    engine.root = fixture.root();
+    (engine.root, engine.open_files) = (fixture.root(), open_files);
     fs::set_permissions(other, Permissions::from_mode(0o000)).unwrap();
     let found = engine.scan(&|_| {}).unwrap();
     assert_eq!(found.report().not_compared, 0);
@@ -368,13 +367,7 @@ fn the_other_one_is_checked_again_right_before_the_move() {
             "a pipe",
             |other| {
                 fs::remove_file(other).unwrap();
-                assert!(
-                    Command::new("mkfifo")
-                        .arg(other)
-                        .status()
-                        .unwrap()
-                        .success()
-                );
+                run("mkfifo", &[other]);
             },
             "It",
         ),

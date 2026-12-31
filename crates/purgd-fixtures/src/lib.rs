@@ -23,6 +23,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{PoisonError, RwLock};
 use std::time::SystemTime;
 
 use tempfile::TempDir;
@@ -154,6 +155,21 @@ impl Drop for Fixture {
     }
 }
 
+static STARTING: RwLock<()> = RwLock::new(());
+
+/// Until it was read from the disk, a new program has every file open that this process had then,
+/// so they would be in use. Every test starts its programs here.
+pub fn start(command: &mut Command) -> io::Result<Child> {
+    let _starting = STARTING.write().unwrap_or_else(PoisonError::into_inner);
+    command.spawn()
+}
+
+/// Looks at what programs have open while none is starting.
+pub fn once_started<T>(look: impl FnOnce() -> T) -> T {
+    let _started = STARTING.read().unwrap_or_else(PoisonError::into_inner);
+    look()
+}
+
 /// Another program, which ends with the test, also if that fails.
 pub struct Running(pub Child);
 
@@ -165,7 +181,8 @@ impl Running {
 
     pub fn with_stdin(input: impl Into<Stdio>) -> Self {
         let mut command = Command::new("sleep");
-        Self(command.arg("60").stdin(input).spawn().expect("start sleep"))
+        let command = command.arg("60").stdin(input);
+        Self(start(command).expect("start sleep"))
     }
 }
 

@@ -243,7 +243,7 @@ impl Engine {
         progress: &(dyn Fn(Progress) + Sync),
     ) -> Result<Found<'_>> {
         let roots = self.paths_to_scan()?;
-        let open = OpenFiles::current()?;
+        let open = (self.open_files)()?;
         let (start, began) = (Instant::now(), (self.clock)());
         let mut homes = user_homes(&self.mounts);
         homes.push(self.home.clone());

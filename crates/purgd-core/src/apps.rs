@@ -25,7 +25,7 @@ use crate::clean::{Watch, check_unused};
 use crate::dpkg::Status;
 use crate::failure::{Failure, Reason, quote};
 use crate::key_file::KeyFile;
-use crate::platform::{Home, Mount, OpenFiles, entries};
+use crate::platform::{Home, Mount, OpenFiles, PlatformError, entries};
 use crate::run::{Ended, as_root};
 use crate::walker::{Scan, Walk};
 
@@ -115,6 +115,8 @@ pub struct Computer<'c> {
     pub home: &'c Home,
     pub mounts: &'c [Mount],
     pub catalog: &'c Catalog,
+    /// See [`Engine::open_files`](crate::engine::Engine::open_files).
+    pub open_files: fn() -> Result<OpenFiles, PlatformError>,
 }
 
 /// All that is installed.

@@ -39,7 +39,9 @@ use crate::copies;
 use crate::downloads::InUse;
 pub use crate::failure::{Failure, Reason, quote};
 use crate::hidden::Hidden;
-use crate::platform::{Family, Home, Mount, MountKind, OpenFiles, Space, mount_holding, space};
+use crate::platform::{
+    Family, Home, Mount, MountKind, OpenFiles, PlatformError, Space, mount_holding, space,
+};
 use crate::store::{Action, Store, StoreError};
 use crate::trash::Trash;
 use crate::walker::{Scan, clock, now};
@@ -55,6 +57,8 @@ pub struct Engine {
     pub now: fn() -> i64,
     /// In nanoseconds since 1970. Tests can't change the clock.
     pub clock: fn() -> i64,
+    /// Tests wait here for the programs that they start.
+    pub open_files: fn() -> Result<OpenFiles, PlatformError>,
     /// Where this program is, except in tests.
     pub program: PathBuf,
     /// One of the files that the installer downloads. Those are built with this variable.
@@ -106,6 +110,7 @@ impl Engine {
             space,
             now,
             clock,
+            open_files: OpenFiles::current,
             program: env::current_exe().unwrap_or_default(),
             is_release: option_env!("PURGD_RELEASE").is_some(),
             mounts,

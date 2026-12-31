@@ -9,7 +9,7 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
-use common::{Mounted, can_mount, disk, judge, run, walk};
+use common::{Mounted, can_mount, disk, judge, open_files, run, walk};
 use purgd_core::apps::Computer;
 use purgd_core::assess::{Rows, assess};
 use purgd_core::catalog::Catalog;
@@ -19,7 +19,7 @@ use purgd_core::platform::{Family, Home, OpenFiles};
 use purgd_core::store::{Action, Status, Store};
 use purgd_core::trash::Trash;
 use purgd_core::walker::{Folder, Scan, Totals};
-use purgd_fixtures::{Fixture, Running};
+use purgd_fixtures::{Fixture, Running, start};
 
 static RUN: AtomicBool = AtomicBool::new(false);
 
@@ -64,6 +64,7 @@ impl Setup {
             home: &self.home,
             mounts: &[],
             catalog: &self.catalog,
+            open_files,
         };
         let trash = Trash::new(&self.home, &[]);
         apply(plan, &self.catalog, computer, &trash, store, &RUN, on_item)
@@ -416,7 +417,7 @@ fn what_is_in_use_stays_and_the_rest_moves() {
     let _other = Running::holding(&setup.path("me/.cache/pip/a/b"));
     let mut program = Command::new("sleep");
     let program = program.arg("60").current_dir(setup.path("me/env"));
-    let _program = Running(program.spawn().unwrap());
+    let _program = Running(start(program).unwrap());
     let results = setup.apply(&plan);
     let errors: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
     assert_eq!(errors.len(), 2, "{errors:?}");

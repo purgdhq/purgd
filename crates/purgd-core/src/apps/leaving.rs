@@ -6,7 +6,6 @@ use std::sync::atomic::AtomicBool;
 use super::{App, Computer, Installed, Leaving, Result, Tool};
 use super::{apt, dnf, flatpak, package, pacman, snap};
 use crate::failure::Failure;
-use crate::platform::OpenFiles;
 use crate::run::Ended;
 
 impl Leaving {
@@ -52,7 +51,7 @@ impl Leaving {
         if let Some(error) = computer.catalog.rules_error() {
             return Err(error.into());
         }
-        let open = OpenFiles::current()?;
+        let open = (computer.open_files)()?;
         let installed = Installed::read(computer);
         let now = installed.leaving(&self.app, computer, &open, &mut BTreeSet::new(), stop)?;
         if let Some(why) = now.why_not_now() {

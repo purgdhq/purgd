@@ -1564,12 +1564,18 @@ fn long_names_are_shortened_in_what_stays() {
     let shown = demo.show(&restore, Some(60), &[]).text;
     let (_, names) = shown.split_once(", 3 items\n").unwrap();
     let all = names.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (twice, long_one) = all.rsplit_once(" and ").unwrap();
+    let all = all.replace(" and ", ", ");
+    // In the order of the seconds that they were moved in.
+    let mut names: Vec<_> = all.split(", ").collect();
+    names.sort_unstable();
+    let [twice @ .., long_one] = &names[..] else {
+        panic!("{shown}");
+    };
+    assert_eq!(twice, ["Twice (a)", "Twice (b)"]);
     assert!(
         long_one.contains('…') && width_of(long_one) <= 40,
         "{shown}"
     );
-    assert_eq!(twice, "Twice (a), Twice (b)");
     // Whole for a script.
     assert!(demo.plain(&format!("{clean} --yes")).is_done);
     demo.plain(&restore).has(&[long]);

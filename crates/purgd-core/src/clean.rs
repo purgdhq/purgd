@@ -173,7 +173,6 @@ pub struct PlanItem {
 }
 
 impl PlanItem {
-    /// Then its package tool removes it, and it can't come back from the Trash.
     /// Its tool removes it for good.
     pub fn system(&self) -> Option<System> {
         match self.entry.clean {
@@ -182,6 +181,7 @@ impl PlanItem {
         }
     }
 
+    /// Then its package tool removes it, and it can't come back from the Trash.
     pub fn is_app(&self) -> bool {
         self.source == Source::App
     }

@@ -59,8 +59,8 @@ pub enum Source {
 /// In JSON only what helps a person decide.
 #[derive(Debug, Serialize)]
 pub struct Finding<'a> {
-    #[serde(skip)]
     /// `None` for leftovers and downloads.
+    #[serde(skip)]
     pub about: Option<About>,
     #[serde(serialize_with = "crate::lossy")]
     pub path: PathBuf,

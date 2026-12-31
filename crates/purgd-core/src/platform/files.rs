@@ -33,7 +33,6 @@ impl FileState {
 /// The system counts in these, whatever the filesystem uses.
 pub(crate) const BLOCK: u64 = 512;
 
-/// The space that it takes, which can be less than its length.
 /// About something in an open folder, which has no path to look at.
 pub(crate) mod stat {
     use rustix::fs::{FileType, Stat};
@@ -57,6 +56,7 @@ pub(crate) mod stat {
     }
 }
 
+/// The space that it takes, which can be less than its length.
 pub(crate) fn on_disk(meta: &Metadata) -> u64 {
     meta.blocks() * BLOCK
 }

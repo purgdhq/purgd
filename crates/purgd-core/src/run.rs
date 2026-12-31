@@ -284,9 +284,7 @@ impl Agent {
         receiver.recv_timeout(MOST_WAIT).ok()?;
         Some(agent)
     }
-}
 
-impl Agent {
     /// For a service that purgd asks. The desktop comes first, if it can ask.
     pub fn for_service(tools: &Path) -> Option<Self> {
         match geteuid().is_root() {

@@ -18,8 +18,8 @@ Weakening one needs the maintainer's yes first.
 4. **Check again right before each item moves:** same as in the scan, inside the allowed root, no symlink in the path, same filesystem, not protected, not open in a program. If a check fails, the item stays and purgd says why. Programs that can't be checked are named in `purgd scan -v`.
 5. **Never follow symlinks, count hardlinks once, walk each filesystem separately.** External, network, container and virtual mounts are skipped unless the user names them.
 6. **Never list private places** (`~/.ssh`, `~/.gnupg`, keyrings, browser profiles, password stores). Size only.
-7. **Never run anything found on disk.** purgd only starts the system's package tools, `journalctl`, `rm` for crash reports, `pkexec`, `pkttyagent` and `curl`, by full path, with fixed arguments and checked names, and never through a shell. The one script is its own built-in `install.sh`, for `purgd update` after a yes.
-8. **Root only through polkit**, for fixed actions and exactly the packages and crash reports in the question. No `sudo`. purgd never sees the password.
+7. **Never run anything found on disk.** purgd only starts the system's package tools, `journalctl`, `rm` for crash reports, `pkexec`, `pkttyagent` and `curl`, by full path, with fixed arguments and checked names, and never through a shell. Of snapd itself it only asks to remove old versions of snaps, exactly those in the question. The one script is its own built-in `install.sh`, for `purgd update` after a yes.
+8. **Root only through polkit**, for fixed actions and exactly the packages, old snap versions and crash reports in the question. No `sudo`. purgd never sees the password.
 9. **Local first.** No telemetry, no account. The network is only for new versions of purgd.
 10. **Every clean, restore, removal and deletion is logged**, before and after. Only when the disk is full may a Trash deletion go first, with a warning.
 11. **User rules never outrank these.** They only reach inside the home, can't make a private or Protected place cleanable, and can't run commands. If any rule protects a path, it stays.

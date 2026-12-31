@@ -689,7 +689,8 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     let explain = demo.plain("explain film.mp4");
     explain.has(&[
         "Exact duplicate",
-        "~/Videos/holiday.mp4, every byte compared",
+        "What it is     The same file as ~/Videos/holiday.mp4.\n",
+        "If it goes     You still have the other one.\n",
         "with purgd clean ~/Downloads/film.mp4\n",
     ]);
     let (json, _) = demo.json("explain film.mp4");
@@ -801,8 +802,9 @@ fn duplicates_only_go_if_the_user_ticks_them() {
     let demo = with_duplicates();
     demo.plain("scan");
     let rows = [
-        "6 MB ▼ holiday.mp4, 3 copies",
-        "2 MB   │ Desktop, as scan.jpg ",
+        "6 MB ▼ holiday.mp4                   3 copies\n",
+        "3 MB   │ holiday.mp4                 Music\n",
+        "2 MB   │ scan.jpg                    Desktop\n",
     ];
     let explain = demo.plain("explain duplicates");
     explain
@@ -821,7 +823,7 @@ fn duplicates_only_go_if_the_user_ticks_them() {
     demo.refuses("clean --yes ~/Desktop/scan.jpg", &["Needs a look first"]);
     let shown = demo.show("clean duplicates", Some(100), &[LEAVE]);
     assert!(
-        !shown.has(&rows[..1]).text.contains("[✓]"),
+        !shown.has(&["6 MB ▼ holiday.mp4 "]).text.contains("[✓]"),
         "{}",
         shown.text
     );
@@ -838,6 +840,15 @@ fn duplicates_only_go_if_the_user_ticks_them() {
         .has(&["A folder that purgd doesn't know."]);
 }
 
+#[test]
+fn a_copy_in_the_same_folder_only_has_another_name() {
+    let demo = Demo::new();
+    demo.add("Music/song.flac", 3_000_000);
+    demo.add("Music/song(1).flac", 3_000_000);
+    demo.plain("explain ~/Music/song(1).flac")
+        .has(&["The same file as ~/Music/song.flac. Only the name is different.\n"]);
+}
+
 /// Safety rule 3.
 #[test]
 fn the_last_copy_without_a_tick_has_no_box() {
@@ -846,19 +857,23 @@ fn the_last_copy_without_a_tick_has_no_box() {
     let words = "clean duplicates";
     // All but the one in the best place, and none again.
     let shown = demo.show(words, Some(100), &[SPACE, SPACE, LEAVE]);
-    shown.has(&["[✓]    6 MB ▼ holiday.mp4", "          3 MB   │ Videos "]);
+    shown.has(&[
+        "[✓]    6 MB ▼ holiday.mp4                   3 copies",
+        "          3 MB   │ holiday.mp4                 Videos, kept",
+        "   3 files with the same content\n",
+    ]);
     let last = &shown.text[shown.text.rfind("Size").unwrap()..];
-    assert!(!last.contains("[✓]") && !last.contains("kept"), "{last}");
-    // The title and the ages are in the same place all the time.
+    assert!(!last.contains("[✓]") && !last.contains(", kept"), "{last}");
+    // The title and the folders are in the same place all the time.
     let column = |line: &str, text: &str| line.split_once(text).map(|(start, _)| width_of(start));
     let places = |text: &str| -> HashSet<_> {
         let lines = shown.text.lines();
         lines.filter_map(|line| column(line, text)).collect()
     };
-    assert_eq!(places("Last changed").len(), 1);
+    assert_eq!(places("Folder").len(), 1);
     assert_eq!(
-        [places("today"), places("kept")],
-        [places("Last changed"), places("Last changed")]
+        [places("Music"), places("Videos")],
+        [places("Folder"), places("Folder")]
     );
 
     // The one in the best place can go too, but then another one stays.
@@ -876,7 +891,9 @@ fn the_last_copy_without_a_tick_has_no_box() {
     demo.show(words, Some(100), &keys).has(&[
         "!  One has to stay.",
         "[-]    6 MB ▼ holiday.mp4",
-        "3 MB   Videos/holiday.mp4",
+        "   ~/Videos/holiday.mp4, last changed today\n",
+        "3 MB   Videos/holiday.mp4   kept in Music\n",
+        "3 MB   Desktop/holiday.mp4  kept in Music\n",
         "Moved 6 MB, 2 items to the Trash",
     ]);
     let is_there = |path: &str| demo.path(path).exists();

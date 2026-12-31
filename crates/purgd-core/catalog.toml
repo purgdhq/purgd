@@ -2472,12 +2472,12 @@ exact = "Exact duplicate"
 name = "Possible duplicate"
 verdict = "review"
 what = "A file that looks the same as another one of yours"
-if-removed = "Only this one goes"
+if-removed = "You still have the other one"
 comes-back = false
 condition = "Only you know whether you need both, and a program can need this one"
 
 [copies.all]
-name = "<file>, <number> copies"
+name = "<file>"
 verdict = "review"
 what = "A file that you seem to have more than once. Every byte is compared before one moves"
 if-removed = "Only the copies that you tick go, and one always stays"

@@ -1,6 +1,7 @@
 //! The rows of the list, and the line below it about the one that the user is on.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use purgd_core::engine::{Group, Holds, Order};
 
@@ -40,10 +41,9 @@ impl List<'_> {
         if self.tree.is_app(i) {
             return "The app itself".to_owned();
         }
-        if let Some(same) = self.tree.nodes[i].outer
-            && self.tree.held_by(i) == Some(Holds::Copies)
-        {
-            return self.place_of_copy(i, same, screen);
+        if self.tree.held_by(i) == Some(Holds::Copies) {
+            let name = finding.path.file_name().unwrap_or_default();
+            return name.to_string_lossy().into_owned();
         }
         let path = finding.path.strip_prefix(&self.tree.found.folder);
         match path {
@@ -65,21 +65,10 @@ impl List<'_> {
     pub(super) fn title_of(&self, i: usize, screen: &Screen) -> String {
         let finding = self.tree.finding(i);
         match finding.may_be_duplicate_of {
+            _ if self.tree.held_by(i).is_some() => self.name(i, screen),
             Some(_) if self.tree.was_seen(i) => finding.exact_name().to_owned(),
             Some(_) => finding.entry.name.clone(),
             None => self.name(i, screen),
-        }
-    }
-
-    /// Its folder, and its name if that isn't the one of the file.
-    fn place_of_copy(&self, i: usize, same: usize, screen: &Screen) -> String {
-        let path = &self.tree.finding(i).path;
-        let best = &self.tree.finding(self.tree.members(same)[0]).path;
-        let folder = screen.in_home(path.parent().unwrap_or(path));
-        let name = path.file_name().unwrap_or_default();
-        match Some(name) == best.file_name() {
-            true => folder,
-            false => format!("{folder}, as {}", name.to_string_lossy()),
         }
     }
 
@@ -100,7 +89,7 @@ impl List<'_> {
         };
         let top = self.tree.nodes.top().iter();
         let all = top.flat_map(|i| [std::slice::from_ref(i), self.tree.members(*i)].concat());
-        let widths = all.map(|i| match self.last(i, true) {
+        let widths = all.map(|i| match self.last(i, true, screen) {
             Last::Age => 0,
             Last::Text(text) => width_of(&text).min(most),
         });
@@ -108,23 +97,31 @@ impl List<'_> {
     }
 
     /// In the last column.
-    fn last(&self, i: usize, is_open: bool) -> Last {
+    fn last(&self, i: usize, is_open: bool, screen: &Screen) -> Last {
         let text = match (&self.tree.nodes[i].what, self.tree.holds(i)) {
             (What::Shared(shared), _) => &shared.when,
             (_, Some(Holds::Duplicates)) => COMMAND,
             (_, Some(Holds::Rest)) if self.tree.report.is_everything() => "purgd explain",
             (_, Some(Holds::InUse)) if is_open => "Used by",
-            (_, Some(Holds::Rest | Holds::InUse | Holds::Copies)) => "",
+            (_, Some(Holds::Rest | Holds::InUse)) => "",
+            (_, Some(Holds::Copies)) => &format!("{} copies", self.tree.members(i).len()),
             _ if self.tree.is_in_use(i) => return Last::Text(used_by(self.tree.finding(i))),
-            _ if self.tree.is_last_copy(i) => "kept",
+            _ if self.tree.held_by(i) == Some(Holds::Copies) => {
+                let kept = if self.tree.is_last_copy(i) {
+                    ", kept"
+                } else {
+                    ""
+                };
+                &(folder_of(&self.tree.finding(i).path, screen) + kept)
+            }
             _ => return Last::Age,
         };
         Last::Text(text.to_owned())
     }
 
     /// The same as it is shown. A part of a command is none, and the card has it too.
-    fn last_text(&self, i: usize, is_open: bool, columns: &Columns) -> String {
-        match self.last(i, is_open) {
+    fn last_text(&self, i: usize, is_open: bool, columns: &Columns, screen: &Screen) -> String {
+        match self.last(i, is_open, screen) {
             Last::Age => ago(self.tree.finding(i).newest),
             Last::Text(text) if text.starts_with("purgd ") && !columns.has_room(&text) => {
                 String::new()
@@ -151,7 +148,7 @@ impl List<'_> {
             bytes: self.tree.finding(i).freed,
             place,
             name: self.row_name(i, screen),
-            last: self.last_text(i, node.is_open, columns),
+            last: self.last_text(i, node.is_open, columns, screen),
             is_kept: self.tree.is_kept(i),
         }
     }
@@ -185,7 +182,8 @@ impl List<'_> {
         match self.order {
             Order::Largest => Sorted::Size,
             Order::Safest => Sorted::Safety,
-            Order::Oldest => Sorted::Time("oldest first"),
+            Order::Oldest if self.last_title == LAST_CHANGED => Sorted::Time("oldest first"),
+            Order::Oldest => Sorted::Unseen("oldest first"),
         }
     }
 
@@ -202,7 +200,9 @@ impl List<'_> {
         let text = match (&node.what, self.tree.holds(i)) {
             _ if self.tree.is_in_use(i) => "Quit the program, then press r to scan again",
             (_, Some(Holds::Duplicates)) => "Choose them with purgd clean duplicates",
-            (_, Some(Holds::Copies)) => "They look the same, and one always stays",
+            (_, Some(Holds::Copies)) => {
+                &format!("{} files with the same content", self.tree.members(i).len())
+            }
             (_, Some(Holds::Kind)) => &self.names_inside(i, screen),
             (What::Shared(_), _) | (_, Some(_)) => &*finding.entry.what,
             _ => "",
@@ -237,6 +237,9 @@ impl List<'_> {
         let more = match (why, stays) {
             (Some(why), _) => format!(", {why}"),
             (_, Some(stays @ 1..)) => format!(", {} stays", size(stays)),
+            _ if self.tree.held_by(i) == Some(Holds::Copies) => {
+                format!(", last changed {}", ago(finding.newest))
+            }
             _ => String::new(),
         };
         screen.about_row(&what, &screen.tidy(&finding.path), &more)
@@ -258,7 +261,7 @@ impl List<'_> {
     pub fn all_rows(&mut self, screen: &Screen) -> Vec<Line> {
         self.tree.nodes.open_all();
         let (columns, going) = (self.columns(screen), HashMap::new());
-        let titles = columns.titles(self.title, LAST_CHANGED, self.sorted_by());
+        let titles = columns.titles(self.title, self.last_title, self.sorted_by());
         let rows = self.tree.nodes.rows().iter();
         let rows = rows.map(|i| columns.row(false, self.row(*i, &going, &columns, screen)));
         [titles].into_iter().chain(rows).collect()
@@ -285,7 +288,7 @@ impl List<'_> {
                     ..Place::default()
                 },
                 name: name(i),
-                last: self.last_text(i, true, &columns),
+                last: self.last_text(i, true, &columns, screen),
                 ..self.row(i, &going, &columns, screen)
             };
             let (row, finding) = (columns.row(false, row), self.tree.finding(i));
@@ -294,7 +297,12 @@ impl List<'_> {
                 false => screen.row_with_path(row, &screen.tidy(&finding.path)),
             }
         });
-        let titles = columns.titles(self.title, LAST_CHANGED, self.sorted_by());
+        let titles = columns.titles(self.title, self.last_title, self.sorted_by());
         [titles].into_iter().chain(rows).collect()
     }
+}
+
+/// "Downloads".
+pub(super) fn folder_of(path: &Path, screen: &Screen) -> String {
+    screen.in_home(path.parent().unwrap_or(path))
 }

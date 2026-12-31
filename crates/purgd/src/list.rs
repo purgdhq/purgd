@@ -17,6 +17,7 @@ use purgd_core::engine::{
 
 use self::moving::{Answer, Going};
 pub use self::moving::{as_json, reason};
+use self::table::LAST_CHANGED;
 use self::tree::{Tree, What};
 use crate::Outcome;
 use crate::explain::comparing;
@@ -37,6 +38,8 @@ pub struct List<'v> {
     is_folder: bool,
     /// What the names are.
     title: &'static str,
+    /// Of the last column.
+    last_title: &'static str,
     order: Order,
     view: View,
     /// What was ticked and can't go, until the next key.
@@ -98,7 +101,8 @@ impl<'v> List<'v> {
     /// Of the files that the user has more than once. Nothing starts ticked.
     pub fn of_duplicates(found: &'v Found<'v>, report: &'v Report<'v>) -> Self {
         let tree = Tree::new(found, report, found.copies(report), &HashSet::new());
-        let mut list = Self::of(tree, "File, and where it is", false, Order::Largest);
+        let mut list = Self::of(tree, "File", false, Order::Largest);
+        list.last_title = "Folder";
         let first = list.here();
         list.tree.nodes.turn_open(first, true);
         list
@@ -111,6 +115,7 @@ impl<'v> List<'v> {
             trash: None,
             is_folder,
             title,
+            last_title: LAST_CHANGED,
             order,
             view: View::List,
             refused: Vec::new(),

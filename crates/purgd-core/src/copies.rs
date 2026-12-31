@@ -21,6 +21,7 @@ use crate::catalog::{BUILT_IN, Catalog, Entry};
 use crate::clean::shares_all;
 use crate::downloads::{Image, Search, has_synced, is_mounted, is_named, is_unfinished};
 use crate::downloads::{menu_entries, mounted_images};
+use crate::engine::SMALL;
 use crate::platform::{id_of, on_disk};
 use crate::walker::NotedFile;
 use compare::open_in_place;
@@ -122,9 +123,23 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>, time: Duration) 
         }
         let others = others.into_iter();
         let others = others.map(|file| finding(&file, best.path.clone()));
-        let others = others.filter_map(|copy| add_one(copy, &places, findings));
+        let others = others.filter_map(|copy| {
+            let around = *around(&copy.path, &places)?;
+            can_go_alone(findings.get(around)?).then_some((copy, around))
+        });
         let others: Vec<_> = others.collect();
-        (!others.is_empty()).then_some(SameFiles { best, others })
+        let bytes: u64 = others.iter().map(|(copy, _)| copy.freed).sum();
+        if bytes < SMALL {
+            return None;
+        }
+        let paths = others.iter().map(|(copy, _)| copy.path.clone()).collect();
+        for (copy, around) in others {
+            add_one(copy, around, findings);
+        }
+        Some(SameFiles {
+            best,
+            others: paths,
+        })
     });
     LeftOut {
         same: same.collect(),
@@ -154,26 +169,19 @@ fn can_go_alone(around: &Finding) -> bool {
 }
 
 /// Takes its size off the folder of the user that it is in. Any other folder can go with all that
-/// is inside, so there the copy still counts. Returns its path if it was added.
-fn add_one(
-    copy: Finding<'static>,
-    places: &HashMap<PathBuf, usize>,
-    findings: &mut Vec<Finding>,
-) -> Option<PathBuf> {
-    let i = *around(&copy.path, places)?;
-    let around = findings.get_mut(i).filter(|around| can_go_alone(around))?;
-    let path = copy.path.clone();
+/// is inside, so there the copy still counts.
+fn add_one(copy: Finding<'static>, i: usize, findings: &mut Vec<Finding>) {
+    let around = &mut findings[i];
     if around.source == Source::Unknown && around.path == copy.path {
         // Now purgd knows it, and its space was taken off already.
         let outer = around.outer;
         *around = Finding { outer, ..copy };
-        return Some(path);
+        return;
     } else if around.is_main_folder() {
         around.freed = around.freed.saturating_sub(copy.freed);
     }
     let outer = Some(i);
     findings.push(Finding { outer, ..copy });
-    Some(path)
 }
 
 /// For each folder of the scan, whether nothing in it counts: projects, and programs.

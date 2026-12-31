@@ -49,6 +49,8 @@ pub enum Sorted {
     Safety,
     /// The newest or the oldest first, for a window without a column for it.
     Time(&'static str),
+    /// The same where the last column says something else.
+    Unseen(&'static str),
 }
 
 /// The part of a list that is in the window.
@@ -98,6 +100,7 @@ impl Columns {
         let item = match sorted {
             Sorted::Safety if item == "Item" => "Item, safest first".to_owned(),
             Sorted::Time(first) if !has_time => format!("{item}, {first}"),
+            Sorted::Unseen(first) => format!("{item}, {first}"),
             _ => item.to_owned(),
         };
         let last = match self.last {

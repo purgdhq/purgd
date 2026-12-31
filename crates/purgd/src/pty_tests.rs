@@ -941,7 +941,7 @@ fn a_copy_is_compared_when_it_is_opened() {
     let mut session = Session::purgd(&demo, "clean ~/Downloads/v.mp4", 100, 40);
     session.wait_for("Possible duplicate");
     session.press("\r");
-    session.wait_for("every byte compared");
+    session.wait_for("The same file as ~/Documents/v.mp4.");
     never_empty(&session.terminal);
     session.press(" ");
     session.wait_for("c cleans 1 item, 2 MB");

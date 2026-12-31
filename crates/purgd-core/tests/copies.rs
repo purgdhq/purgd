@@ -16,6 +16,8 @@ use purgd_core::store::Status;
 use purgd_fixtures::{Fixture, Running};
 
 const SIZE: usize = 1_200_000;
+/// Of a file that takes one block.
+const SMALL_COPIES: usize = 250;
 const DEB: &[u8] = b"!<arch>\ndebian-binary   ";
 
 fn text(start: &[u8]) -> Vec<u8> {
@@ -559,7 +561,10 @@ fn small_files_are_read_whole() {
     // Up to three parts, and one byte more.
     for length in [1, 4096, 5000, 3 * 4096, 3 * 4096 + 1] {
         let mut text = vec![7; length];
-        write(&fixture, &format!("Desktop/{length}"), &text);
+        // So many that they take more than 1 MB together.
+        for i in 0..SMALL_COPIES {
+            write(&fixture, &format!("Desktop/{length}-{i}"), &text);
+        }
         write(&fixture, &format!("Documents/{length}"), &text);
         // Of the last one, right between two parts.
         text[if length > 3 * 4096 {
@@ -571,7 +576,7 @@ fn small_files_are_read_whole() {
     }
     let found = copies(&engine(&fixture));
     let on_desktop = found.iter().filter(|(copy, _)| copy.starts_with("Desktop"));
-    assert_eq!(on_desktop.count(), 5);
+    assert_eq!(on_desktop.count(), 5 * SMALL_COPIES);
     // Only of the largest a part was left out.
     let others: Vec<_> = found
         .iter()
@@ -580,12 +585,37 @@ fn small_files_are_read_whole() {
     assert_eq!(others, [&pair("Music/12289", "Documents/12289")]);
 }
 
+/// What counts is what is free once all but one of a file are gone.
+#[test]
+fn what_frees_less_than_1_mb_is_left_out() {
+    let fixture = Fixture::new();
+    for (copies, name) in [(1, "one"), (4, "many")] {
+        write(
+            &fixture,
+            &format!("Documents/{name}"),
+            &text(name.as_bytes())[..300_000],
+        );
+        for i in 0..copies {
+            let path = format!("Downloads/{i}/{name}");
+            write(&fixture, &path, &text(name.as_bytes())[..300_000]);
+        }
+    }
+    let engine = engine(&fixture);
+    let expected = [0, 1, 2, 3].map(|i| pair(&format!("Downloads/{i}/many"), "Documents/many"));
+    assert_eq!(copies(&engine), expected);
+    assert_eq!(engine.scan(&|_| {}).unwrap().report().duplicates.items, 4);
+}
+
 #[test]
 fn whole_folders_that_are_there_twice_are_left_out() {
     let fixture = Fixture::new();
     for name in ["a", "in/b", "in/deep/c"] {
         for folder in ["Pictures/2020", "Documents/Backup/2020", "Desktop"] {
-            write(&fixture, &format!("{folder}/{name}"), name.as_bytes());
+            write(
+                &fixture,
+                &format!("{folder}/{name}"),
+                &text(name.as_bytes()),
+            );
         }
     }
     let engine = engine(&fixture);

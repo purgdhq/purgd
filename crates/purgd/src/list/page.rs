@@ -1,6 +1,5 @@
 //! What is on the screen: the list with its keys, one item, or the question.
 
-use super::table::LAST_CHANGED;
 use super::tree::Tick;
 use super::{List, View};
 use crate::card::card;
@@ -80,7 +79,7 @@ impl List<'_> {
             true => lines.extend(self.head.iter().skip(2).cloned()),
             false => lines.truncate(2),
         }
-        let titles = columns.titles(self.title, LAST_CHANGED, self.sorted_by());
+        let titles = columns.titles(self.title, self.last_title, self.sorted_by());
         lines.extend([Vec::new(), titles]);
         let mut notes = self.notes(screen);
         if !notes.is_empty() {

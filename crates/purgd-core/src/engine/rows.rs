@@ -231,7 +231,7 @@ impl Found<'_> {
             }
             let name = same.best.path.file_name().unwrap_or_default();
             let mut entry = BUILT_IN.copies.all.clone();
-            entry.name = format!("{}, {} copies", name.to_string_lossy(), others.len() + 1);
+            entry.name = name.to_string_lossy().into_owned();
             if let Some(why) = entry.condition.as_mut().filter(|_| self.has_copied_folders) {
                 *why += ". Whole folders that are there twice are left out";
             }

@@ -46,13 +46,14 @@ fn about(
 ) -> Vec<Line> {
     let entry = &finding.entry;
     let mut about = Vec::new();
-    // A user's rule doesn't have to say this.
-    if !entry.what.is_empty() {
-        about.push(fact("What it is", sentence(&entry.what)));
-    }
-    if let Some(other) = &finding.may_be_duplicate_of {
-        let text = format!("{}, every byte compared", screen.tidy(other));
-        about.push(fact("The same as", text));
+    // A user's rule doesn't have to say what it is.
+    let what = match &finding.may_be_duplicate_of {
+        Some(other) => same_as(other, &finding.path, screen),
+        None if entry.what.is_empty() => String::new(),
+        None => sentence(&entry.what),
+    };
+    if !what.is_empty() {
+        about.push(fact("What it is", what));
     }
     if let Some(why) = &details.why_not {
         let name = if details.in_parts {
@@ -122,6 +123,15 @@ fn about(
         ));
     }
     about
+}
+
+/// A card is only there once every byte was compared.
+fn same_as(other: &Path, path: &Path, screen: &Screen) -> String {
+    let same = format!("The same file as {}.", screen.tidy(other));
+    match other.parent() == path.parent() {
+        true => same + " Only the name is different.",
+        false => same,
+    }
 }
 
 fn shared(finding: &Finding, details: &Details, screen: &Screen) -> Vec<Line> {

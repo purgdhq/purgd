@@ -6,11 +6,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use purgd_core::clean::{Plan, PlanItem, Step};
-use purgd_core::engine::{Failure, Group, Leaving, Reason};
+use purgd_core::engine::{Failure, Group, Holds, Leaving, Reason};
 use purgd_core::store::Action;
 use serde_json::json;
 
 use super::List;
+use super::table::folder_of;
 use super::tree::What;
 use crate::moves::{Moves, Row};
 use crate::remove::about_data;
@@ -121,7 +122,7 @@ impl List<'_> {
             let note = match self.app_of(i) {
                 Some(app) => format!("removed with {}", app.app.tool.name()),
                 None if has_app => "to the Trash".to_owned(),
-                None => String::new(),
+                None => self.kept_in(i, screen).unwrap_or_default(),
             };
             let space = widest.saturating_sub(width_of(&name)).min(NAME);
             let note = match note.is_empty() {
@@ -136,6 +137,19 @@ impl List<'_> {
             }
         });
         rows.collect()
+    }
+
+    /// Of a duplicate, where one of it stays.
+    fn kept_in(&self, i: usize, screen: &Screen) -> Option<String> {
+        let mut other = self.tree.finding(i).may_be_duplicate_of.as_deref()?;
+        if let Some(same) = self.tree.nodes[i].outer
+            && self.tree.holds(same) == Some(Holds::Copies)
+        {
+            let mut copies = self.tree.members(same).iter();
+            let kept = copies.find(|copy| !self.tree.nodes[**copy].is_on)?;
+            other = &self.tree.finding(*kept).path;
+        }
+        Some(format!("kept in {}", folder_of(other, screen)))
     }
 
     /// "Games/Witcher 3".

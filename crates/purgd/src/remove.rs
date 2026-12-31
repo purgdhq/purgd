@@ -52,11 +52,21 @@ pub fn remove(engine: &Engine, screen: &mut Screen, args: &RemoveArgs) -> Outcom
             apps => (apps.iter().map(|app| app.whole).collect(), "App"),
         };
         // If a name means several, only the user can say which.
-        let ticked = if is_clear {
+        let mut ticked = if is_clear {
             safe(&found, &report)
         } else {
             HashSet::new()
         };
+        if !can_ask {
+            // It stays while it runs, and so does all that belongs to it.
+            let running = found
+                .apps
+                .iter()
+                .filter(|leaver| leaver.app.why_not_now().is_some());
+            for item in running.flat_map(|leaver| &leaver.items) {
+                ticked.remove(item);
+            }
+        }
         let mut list = List::new(&found, &report, rows(&items), &ticked, false)
             .below(vec![Vec::new(), head(&found, &report, is_clear, screen)])
             .titled(title);

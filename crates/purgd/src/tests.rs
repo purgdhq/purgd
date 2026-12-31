@@ -2434,6 +2434,58 @@ fn an_app_without_a_package_tool_is_removed() {
     assert!(removed.is_done && !demo.path(".local/zed.app").exists());
 }
 
+#[test]
+fn a_list_without_a_terminal_says_that_an_app_runs() {
+    let fixture = Fixture::new().with_apps().with_script_app();
+    let shell = fs::read("/bin/sh").unwrap();
+    let programs = [
+        "me/Applications/Cider.AppImage",
+        "usr/bin/slack",
+        "usr/local/lib/vicinae/usr/bin/vicinae",
+    ];
+    let programs = programs.map(|path| fixture.root().join(path));
+    fs::create_dir_all(programs[0].parent().unwrap()).unwrap();
+    for program in &programs {
+        fs::write(program, &shell).unwrap();
+        fs::set_permissions(program, Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut image = shell.clone();
+    image[8..11].copy_from_slice(b"AI\x02");
+    fs::write(&programs[0], image).unwrap();
+    let demo = Demo::of(fixture);
+    let running = programs.each_ref().map(|program| {
+        let mut command = Command::new(program);
+        let command = command.args(["-c", "read line"]).stdin(Stdio::piped());
+        Running(start(command).unwrap())
+    });
+    let names = [
+        ("cider", "Cider.AppImage"),
+        ("slack", "slack"),
+        ("vicinae", "vicinae"),
+    ];
+    for (app, program) in names {
+        let shown = demo.plain(&format!("remove {app}"));
+        shown.has(&[&format!("In use by {program}")]);
+        assert!(!shown.text.contains("[✓]"), "{}", shown.text);
+    }
+    // Of several, only the others have a tick.
+    let both = demo.plain("remove slack clock");
+    let rows = both.text.lines().filter(|line| line.contains("Slack"));
+    let rows: Vec<_> = rows.collect();
+    assert!(
+        !rows.is_empty() && rows.iter().all(|row| !row.contains("[✓]")),
+        "{}",
+        both.text
+    );
+    both.has(&["In use by slack", "[✓]", "Clock"]);
+    drop(running);
+    for (app, _) in names {
+        let shown = demo.plain(&format!("remove {app}"));
+        shown.has(&["[✓]"]);
+        assert!(!shown.text.contains("In use by"), "{}", shown.text);
+    }
+}
+
 /// Names get shorter before a command goes.
 #[test]
 fn a_long_command_is_there_at_80_columns() {

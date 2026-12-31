@@ -285,6 +285,7 @@ impl Found<'_> {
                 Some(Finding {
                     app: Some(app.clone()),
                     last_change: changed,
+                    in_use: app.in_use.clone(),
                     ..Finding::new(Source::AppFile, entry, path.to_owned(), id, bytes, newest)
                 })
             });

@@ -205,6 +205,11 @@ impl<'v> Tree<'v> {
         self.group(i) == Group::App && self.can_tick(i) && !is_file
     }
 
+    pub(super) fn is_running_app(&self, i: usize) -> bool {
+        let app = self.finding(i).app.as_ref();
+        self.group(i) == Group::App && app.is_some_and(|app| app.why_not_now().is_some())
+    }
+
     /// What this row stands for, such as all of an app or all copies of a file.
     pub(super) fn members(&self, i: usize) -> &[usize] {
         let parts = self.nodes[i].parts.as_deref();

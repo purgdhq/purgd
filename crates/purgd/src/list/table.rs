@@ -128,6 +128,10 @@ impl List<'_> {
             _ if self.tree.finding(i).system().is_some() => "",
             (_, Some(Holds::Copies)) => &format!("{} copies", self.tree.members(i).len()),
             _ if self.tree.is_in_use(i) => return Last::Text(used_by(self.tree.finding(i))),
+            // With a question, that says it.
+            _ if !screen.can_ask && self.tree.is_running_app(i) => {
+                &format!("In use by {}", used_by(self.tree.finding(i)))
+            }
             _ if self.tree.held_by(i) == Some(Holds::Copies) => {
                 let kept = if self.tree.is_last_copy(i) {
                     ", kept"

@@ -1,7 +1,6 @@
 //! The rows of the list, and the line below it about the one that the user is on.
 
 use std::collections::HashMap;
-use std::mem;
 
 use purgd_core::engine::{Group, Order, Report};
 
@@ -11,7 +10,7 @@ use crate::duplicates::COMMAND;
 use crate::explain::used_by;
 use crate::remove::about;
 use crate::scan::SMALL;
-use crate::screen::rows::{AGE, Columns, GAP, Place, Sorted, room_for_names};
+use crate::screen::rows::{AGE, Columns, GAP, Place, Row, Sorted, room_for_names};
 use crate::screen::{Line, Screen, Span, bold, dim, green, plain, yellow};
 use crate::text::{ago, count, size, width_of};
 
@@ -49,13 +48,15 @@ impl List<'_> {
     /// Of a row. In one folder, items are called by where they are.
     pub(super) fn name(&self, i: usize, screen: &Screen) -> String {
         let finding = self.tree.finding(i);
-        if let What::Part(part) = &self.tree.node(i).what {
+        if let What::Part(part) = &self.tree.nodes[i].what {
             return part.name.clone();
         }
         if self.tree.is_app(i) {
             return "The app itself".to_owned();
         }
-        let same = self.tree.outer(i).filter(|outer| self.tree.is_same(*outer));
+        let same = self.tree.nodes[i]
+            .outer
+            .filter(|outer| self.tree.is_same(*outer));
         if let Some(same) = same {
             return self.place_of_copy(i, same, screen);
         }
@@ -79,7 +80,7 @@ impl List<'_> {
     pub(super) fn title_of(&self, i: usize, screen: &Screen) -> String {
         let finding = self.tree.finding(i);
         match finding.may_be_duplicate_of {
-            Some(_) if self.tree.node(i).was_seen => finding.exact_name().to_owned(),
+            Some(_) if self.tree.was_seen(i) => finding.exact_name().to_owned(),
             Some(_) => finding.entry.name.clone(),
             None => self.name(i, screen),
         }
@@ -99,18 +100,18 @@ impl List<'_> {
 
     /// Also for what is in a closed row, so that nothing moves to the side.
     pub(super) fn columns(&self, screen: &Screen) -> Columns {
-        let (top, tree) = (self.tree.top(), &self.tree);
+        let (top, tree) = (self.tree.nodes.top(), &self.tree);
         let groups = top
             .iter()
             .filter(|i| tree.is_same(**i) || tree.is_all_in_use(**i));
         let inside = groups.flat_map(|i| tree.members(*i));
-        let width = |i: &usize| width_of(&self.name(*i, screen)) + 2 * tree.node(*i).depth;
+        let width = |i: &usize| width_of(&self.name(*i, screen)) + 2 * tree.nodes[*i].depth;
         let widest = top.iter().chain(inside).map(width).max();
         Columns::new(widest.unwrap_or(0), self.last_width(screen), screen)
     }
 
     fn last_width(&self, screen: &Screen) -> usize {
-        let top = self.tree.top().iter();
+        let top = self.tree.nodes.top().iter();
         let widths = top.map(|i| match self.tree.is_duplicates(*i) {
             true => COMMAND.len(),
             false if self.tree.is_all_in_use(*i) => {
@@ -152,28 +153,24 @@ impl List<'_> {
     pub(super) fn row(
         &self,
         i: usize,
-        is_here: bool,
         going: &HashMap<usize, u64>,
         columns: &Columns,
         screen: &Screen,
-    ) -> Line {
-        let node = self.tree.node(i);
+    ) -> Row {
+        let node = &self.tree.nodes[i];
         let place = Place {
             depth: node.depth,
             opens: node.opens,
             is_open: node.is_open,
         };
-        let (finding, mark) = (
-            self.tree.finding(i),
-            self.mark(i, self.tree.tick(i, going), screen),
-        );
-        let (name, last) = (self.name(i, screen), self.last(i, node.is_open, columns));
-        let mut row = columns.row(is_here, mark, finding.freed, place, &name, last);
-        if self.tree.is_last_copy(i) {
-            let spans = row[1..].iter_mut();
-            spans.for_each(|span| *span = dim(mem::take(&mut span.1)));
+        Row {
+            mark: self.mark(i, self.tree.tick(i, going), screen),
+            bytes: self.tree.finding(i).freed,
+            place,
+            name: self.name(i, screen),
+            last: self.last(i, node.is_open, columns),
+            is_kept: self.tree.is_last_copy(i),
         }
-        row
     }
 
     /// Green only ever means safe. What can't be ticked itself has no box.
@@ -229,7 +226,7 @@ impl List<'_> {
 
     /// Where it is, and what else there is to know.
     pub(super) fn about(&self, i: usize, going: &HashMap<usize, u64>, screen: &Screen) -> Line {
-        let (finding, node) = (self.tree.finding(i), self.tree.node(i));
+        let (finding, node) = (self.tree.finding(i), &self.tree.nodes[i]);
         if let Some(app) = finding
             .app
             .as_ref()
@@ -259,7 +256,7 @@ impl List<'_> {
             .filter(|_| is_locked || !node.opens);
         let other = finding.may_be_duplicate_of.as_ref();
         if let (None, Some(other)) = (why, other.filter(|_| node.depth == 0)) {
-            let is = match node.was_seen {
+            let is = match self.tree.was_seen(i) {
                 false => "Possible duplicate, looks the same as ",
                 true => "Exact duplicate, is the same as ",
             };
@@ -268,7 +265,7 @@ impl List<'_> {
         let stays = going
             .get(&i)
             .map(|goes| finding.freed.saturating_sub(*goes));
-        let inside = node.inside.filter(|_| !node.is_open).map(inside);
+        let inside = self.tree.inside(i).filter(|_| !node.is_open).map(inside);
         let more = match (why, stays, inside.flatten()) {
             (Some(why), _, _) => format!(", {why}"),
             (_, Some(1..), _) => format!(", {} stays", size(stays.unwrap_or(0))),
@@ -280,32 +277,35 @@ impl List<'_> {
 
     /// Without keys: every file with all its copies.
     pub fn all_rows(&mut self, screen: &Screen) -> Vec<Line> {
-        self.tree.open_all();
+        self.tree.nodes.open_all();
         let (columns, going) = (self.columns(screen), HashMap::new());
         let titles = columns.titles(self.title, LAST_CHANGED, self.sorted_by());
-        let rows = self.tree.rows().iter();
-        let rows = rows.map(|i| self.row(*i, false, &going, &columns, screen));
+        let rows = self.tree.nodes.rows().iter();
+        let rows = rows.map(|i| columns.row(false, self.row(*i, &going, &columns, screen)));
         [titles].into_iter().chain(rows).collect()
     }
 
     /// Without keys: every item, each with its path.
     pub fn lines(&self, screen: &Screen) -> Vec<Line> {
         let going = self.tree.going_inside();
-        let all = self.tree.top().iter();
+        let all = self.tree.nodes.top().iter();
         let all = all.flat_map(|i| [std::slice::from_ref(i), self.tree.members(*i)].concat());
         let all: Vec<_> = all.collect();
-        let width = |i: &usize| width_of(&self.title_of(*i, screen)) + 2 * self.tree.node(*i).depth;
+        let width =
+            |i: &usize| width_of(&self.title_of(*i, screen)) + 2 * self.tree.nodes[*i].depth;
         let widest = all.iter().map(width).max();
         let columns = Columns::new(widest.unwrap_or(0), self.last_width(screen), screen);
         let rows = all.into_iter().flat_map(|i| {
-            let place = Place {
-                depth: self.tree.node(i).depth,
-                ..Place::default()
+            let row = Row {
+                place: Place {
+                    depth: self.tree.nodes[i].depth,
+                    ..Place::default()
+                },
+                name: self.title_of(i, screen),
+                last: self.last(i, true, &columns),
+                ..self.row(i, &going, &columns, screen)
             };
-            let finding = self.tree.finding(i);
-            let mark = self.mark(i, self.tree.tick(i, &going), screen);
-            let (name, last) = (self.title_of(i, screen), self.last(i, true, &columns));
-            let row = columns.row(false, mark, finding.freed, place, &name, last);
+            let (row, finding) = (columns.row(false, row), self.tree.finding(i));
             match finding.path.as_os_str().is_empty() {
                 true => vec![row],
                 false => screen.row_with_path(row, &screen.tidy(&finding.path)),

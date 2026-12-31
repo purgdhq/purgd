@@ -1972,7 +1972,7 @@ fn a_folder_in_the_trash_opens_only_to_look_and_s_sorts_it() {
         "   [ ]    3 MB ▼ Item 10 ",
         " ›        3 MB   │ large ",
         "          8 kB   │ small ",
-        "   Was at ~/f10/large\n",
+        "   ~/f10/large\n",
         "→ opens, Space ticks, r restores, d deletes for good, s sorts, q leaves",
     ] {
         assert!(last.contains(part), "no {part:?} in {last}");

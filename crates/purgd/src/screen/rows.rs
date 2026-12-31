@@ -31,6 +31,17 @@ pub struct Place {
     pub is_open: bool,
 }
 
+pub struct Row {
+    /// The box, or nothing for what has none.
+    pub mark: Span,
+    pub bytes: u64,
+    pub place: Place,
+    pub name: String,
+    pub last: String,
+    /// It stays, so it is dim.
+    pub is_kept: bool,
+}
+
 /// What a list is sorted by.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Sorted {
@@ -101,15 +112,8 @@ impl Columns {
         vec![start, dim("Size").right(8), dim(gap), item, dim(last)]
     }
 
-    pub fn row(
-        &self,
-        is_here: bool,
-        mark: Span,
-        bytes: u64,
-        place: Place,
-        name: &str,
-        last: String,
-    ) -> Line {
+    pub fn row(&self, is_here: bool, row: Row) -> Line {
+        let Row { place, .. } = row;
         let room = self.name.saturating_sub(2);
         // In a narrow window the deepest ones stand no further in, so that their names have room.
         let depth = place.depth.min(room.saturating_sub(SHORTEST / 2) / 2);
@@ -120,22 +124,26 @@ impl Columns {
             guides = guides.chars().take(GAP.len() + 2 * depth - 2).collect();
             arrow = if place.is_open { "▼ " } else { "▶ " };
         }
-        let name = shorten_name(name, room - 2 * depth);
+        let name = shorten_name(&row.name, room - 2 * depth);
         let name = if place.is_open {
             bold(name)
         } else {
             plain(name)
         };
-        let last = shorten_name(&last, self.last);
-        vec![
+        let last = shorten_name(&row.last, self.last);
+        let mut line = vec![
             if is_here { here(" › ") } else { plain("   ") },
-            mark.left(3),
-            plain(size(bytes)).right(8),
+            row.mark.left(3),
+            plain(size(row.bytes)).right(8),
             dim(guides),
             plain(arrow),
             name.left(self.name - 2 * depth),
             dim(last).left(self.last),
-        ]
+        ];
+        if row.is_kept {
+            line[1..].iter_mut().for_each(|span| span.0 = Style::Dim);
+        }
+        line
     }
 
     /// Where the arrows are.
@@ -276,8 +284,15 @@ mod tests {
             let screen = Screen::new(Box::new(Output::default()), columns, true);
             for (widest, last) in (1..60).flat_map(|name| [(name, AGE), (name, 21), (name, 70)]) {
                 let widths = Columns::new(widest, last, &screen);
-                let (name, place) = ("n".repeat(widest), "p".repeat(last));
-                let row = widths.row(false, plain("[ ]"), 1, Place::default(), &name, place);
+                let row = Row {
+                    mark: plain("[ ]"),
+                    bytes: 1,
+                    place: Place::default(),
+                    name: "n".repeat(widest),
+                    last: "p".repeat(last),
+                    is_kept: false,
+                };
+                let row = widths.row(false, row);
                 let rows = Shown::new(1..3, 4).with_arrows(vec![row.clone(), row], widths.edge());
                 for (row, arrow) in rows.iter().zip(['↑', '↓']) {
                     let width = width_of_line(row);

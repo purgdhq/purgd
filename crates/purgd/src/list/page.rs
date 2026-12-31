@@ -5,6 +5,7 @@ use super::tree::Tick;
 use super::{List, View};
 use crate::card::card;
 use crate::scan::beside_scan;
+use crate::screen::table::Table;
 use crate::screen::{FEW, Line, Screen, Span, dim, label, plain, width_of_line, yellow};
 
 impl List<'_> {
@@ -68,8 +69,7 @@ impl List<'_> {
     /// The list, with what is `below` it. A `sign` shows that something happens to the row that the
     /// user is on.
     pub(super) fn page(&self, sign: Option<Span>, below: Vec<Line>, screen: &Screen) -> Vec<Line> {
-        let (rows, columns) = (self.tree.rows(), self.columns(screen));
-        let going = self.tree.going_inside();
+        let (columns, going) = (self.columns(screen), self.tree.going_inside());
         let mut lines = self.head_with_trash(screen);
         match screen.is_tall() {
             true => lines.extend(self.head.iter().skip(2).cloned()),
@@ -77,53 +77,27 @@ impl List<'_> {
         }
         let titles = columns.titles(self.title, LAST_CHANGED, self.sorted_by());
         lines.extend([Vec::new(), titles]);
-        let mut about = self.about(self.here(), &going, screen);
-        if let Some(notice) = self.notice {
-            about = vec![yellow("!  "), plain(notice)];
-        }
-        if let Some(sign) = sign {
-            about.splice(..1, [sign, plain("  ")]);
-        }
         let mut notes = self.notes(screen);
         if !notes.is_empty() {
             notes.insert(0, Vec::new());
         }
-        let end = [vec![Vec::new(), about], notes, below].concat();
-        let rest = self.rest(screen);
-        let all = rows.len() + usize::from(rest.is_some());
-        // The last line belongs to the last row.
-        let at = if self.at + 1 == rows.len() {
-            all - 1
-        } else {
-            self.at
+        let table = Table {
+            head: lines,
+            about: self.about(self.here(), &going, screen),
+            notice: self.notice.map(str::to_owned),
+            rest: self.rest(screen),
+            below: [notes, below].concat(),
+            columns: &columns,
         };
-        let shown = screen.shown(at, all, lines.len() + end.len());
-        let numbers = shown.rows.clone();
-        // One more than there are items is the line of the rest.
-        let rows = numbers.map(|place| match rows.get(place) {
-            Some(i) => self.row(*i, place == self.at, &going, &columns, screen),
-            None => rest.clone().unwrap_or_default(),
-        });
-        let rows = shown.with_arrows(rows.collect(), columns.edge());
-        [lines, rows, end].concat()
+        let row = |i| self.row(i, &going, &columns, screen);
+        table.lines(&self.tree.nodes, &row, sign, screen)
     }
 
     pub(super) fn keys(&self, screen: &Screen) -> Vec<Line> {
         let step = self
             .is_ticked()
             .then(|| format!("c {} {}", self.verb(), self.ticked()));
-        let mut nodes = self.tree.rows().iter().map(|i| self.tree.node(*i));
-        let opens = if nodes.any(|node| node.opens) {
-            " → opens,"
-        } else {
-            ""
-        };
-        let sorts = if self.tree.top().len() > 1 {
-            " s sorts,"
-        } else {
-            ""
-        };
-        let keys = format!("↑↓ move,{opens} Space ticks, Enter explains,{sorts} q leaves");
+        let keys = self.tree.nodes.about_keys("Enter explains");
         screen.below_list(&keys, step)
     }
 

@@ -11,6 +11,7 @@ mod install_tests;
 mod keys;
 mod list;
 mod moves;
+mod outline;
 #[cfg(test)]
 mod pty_tests;
 mod remove;

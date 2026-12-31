@@ -8,22 +8,8 @@ use purgd_core::catalog::Clean;
 use purgd_core::engine::{Found, Group, Order, Part, Report};
 use purgd_core::walker::now;
 
+use crate::outline::Outline;
 use crate::text::count;
-
-/// What `Tree::nodes` holds. Nothing that is ticked is inside something else that is ticked.
-pub(super) struct Node<'v> {
-    pub(super) what: What<'v>,
-    outer: Option<usize>,
-    pub(super) depth: usize,
-    pub(super) opens: bool,
-    /// How many folders and files are inside, once the user was on its row.
-    pub(super) inside: Option<(usize, usize)>,
-    parts: Option<Vec<usize>>,
-    pub(super) is_open: bool,
-    is_on: bool,
-    /// Its card was open in this list.
-    pub(super) was_seen: bool,
-}
 
 pub(super) enum What<'v> {
     /// By its number in the report.
@@ -50,26 +36,12 @@ pub(super) enum Tick {
 pub(super) struct Tree<'v> {
     pub(super) found: &'v Found<'v>,
     pub(super) report: &'v Report<'v>,
-    nodes: Vec<Node<'v>>,
-    top: Vec<usize>,
-    /// The nodes that are visible, from top to bottom.
-    rows: Vec<usize>,
-}
-
-impl<'v> Node<'v> {
-    fn new(what: What<'v>, outer: Option<(usize, usize)>, opens: bool) -> Self {
-        Self {
-            what,
-            outer: outer.map(|(outer, _)| outer),
-            depth: outer.map_or(0, |(_, depth)| depth + 1),
-            opens,
-            inside: None,
-            parts: None,
-            is_open: false,
-            is_on: false,
-            was_seen: false,
-        }
-    }
+    /// Nothing that is ticked is inside something else that is ticked.
+    pub(super) nodes: Outline<What<'v>>,
+    /// How many folders and files are in those that the user was on.
+    inside: HashMap<usize, (usize, usize)>,
+    /// Those whose card was open.
+    seen: HashSet<usize>,
 }
 
 impl<'v> Tree<'v> {
@@ -79,60 +51,55 @@ impl<'v> Tree<'v> {
         items: &[usize],
         ticked: &HashSet<usize>,
     ) -> Self {
-        let node = |item: &usize, outer| Node {
-            is_on: ticked.contains(item),
-            ..Node::new(What::Item(*item), outer, found.opens(&report.items[*item]))
-        };
-        let mut nodes: Vec<_> = items.iter().map(|item| node(item, None)).collect();
+        let mut nodes = Outline::new();
+        let opens = |item: &usize| found.opens(&report.items[*item]);
+        for item in items {
+            let i = nodes.add(What::Item(*item), opens(item));
+            nodes[i].is_on = ticked.contains(item);
+        }
         for (i, item) in items.iter().enumerate() {
             if let Some(leaver) = found.apps.iter().find(|leaver| leaver.whole == *item) {
-                let first = nodes.len();
-                nodes.extend(leaver.items.iter().map(|item| node(item, Some((i, 0)))));
-                nodes[i].parts = Some((first..nodes.len()).collect());
-                nodes[i].opens = true;
+                let parts = leaver.items.iter();
+                nodes.add_parts(i, parts.map(|item| (What::Item(*item), opens(item))));
+                let parts = nodes[i].parts.clone().into_iter().flatten();
+                for (part, item) in parts.zip(&leaver.items) {
+                    nodes[part].is_on = ticked.contains(item);
+                }
             }
         }
-        let mut tree = Self {
+        Self::of(found, report, nodes)
+    }
+
+    fn of(found: &'v Found<'v>, report: &'v Report<'v>, mut nodes: Outline<What<'v>>) -> Self {
+        nodes.lay_out();
+        Self {
             found,
             report,
             nodes,
-            top: (0..items.len()).collect(),
-            rows: Vec::new(),
-        };
-        tree.lay_out();
-        tree
+            inside: HashMap::new(),
+            seen: HashSet::new(),
+        }
     }
 
     /// By file, each with its copies, the one in the best place first.
     pub(super) fn of_duplicates(found: &'v Found<'v>, report: &'v Report<'v>) -> Self {
         let copies = report.copies().into_iter();
         let places: HashMap<_, _> = copies.map(|i| (&report.items[i].finding.path, i)).collect();
-        let (mut nodes, mut top) = (Vec::new(), Vec::new());
+        let mut nodes = Outline::new();
         for same in found.same_files() {
             let others = same.others.iter().filter_map(|path| places.get(path));
             let others: Vec<_> = others.copied().collect();
             if others.is_empty() {
                 continue;
             }
-            let i = nodes.len();
-            top.push(i);
             let findings: Vec<_> = others.iter().map(|i| report.items[*i].finding).collect();
             let all = What::Same(Box::new(found.all_of(&same.best, &findings)));
-            nodes.push(Node::new(all, None, true));
+            let i = nodes.add(all, true);
             let copies = [What::Best(&same.best)].into_iter();
             let copies = copies.chain(others.into_iter().map(What::Item));
-            nodes.extend(copies.map(|what| Node::new(what, Some((i, 0)), false)));
-            nodes[i].parts = Some((i + 1..nodes.len()).collect());
+            nodes.add_parts(i, copies.map(|what| (what, false)));
         }
-        let mut tree = Self {
-            found,
-            report,
-            nodes,
-            top,
-            rows: Vec::new(),
-        };
-        tree.lay_out();
-        tree
+        Self::of(found, report, nodes)
     }
 
     /// The last rows: what is in use, and where the duplicates are.
@@ -143,57 +110,26 @@ impl<'v> Tree<'v> {
             let name = format!("In use, {}", count(in_use.len(), "item"));
             let freed = in_use.iter().map(|i| (*i, report.items[*i].finding.freed));
             let bytes = found.bytes(&freed.collect::<Vec<_>>());
-            let i = self.nodes.len();
-            self.top.push(i);
             let all = What::InUse(Box::new(Found::row(name, bytes)));
-            self.nodes.push(Node::new(all, None, true));
+            let i = self.nodes.add(all, true);
             let items = in_use.into_iter().map(What::Item);
-            let items = items.map(|what| Node::new(what, Some((i, 0)), false));
-            self.nodes.extend(items);
-            self.nodes[i].parts = Some((i + 1..self.nodes.len()).collect());
+            self.nodes.add_parts(i, items.map(|what| (what, false)));
         }
         if report.duplicates.items > 0 {
             let all = Found::row("Duplicates".to_owned(), report.duplicates.bytes);
-            self.top.push(self.nodes.len());
-            let all = What::Duplicates(Box::new(all));
-            self.nodes.push(Node::new(all, None, false));
+            self.nodes.add(What::Duplicates(Box::new(all)), false);
         }
-        self.lay_out();
-    }
-
-    pub(super) fn node(&self, i: usize) -> &Node<'v> {
-        &self.nodes[i]
-    }
-
-    pub(super) fn rows(&self) -> &[usize] {
-        &self.rows
-    }
-
-    pub(super) fn top(&self) -> &[usize] {
-        &self.top
-    }
-
-    fn lay_out(&mut self) {
-        let mut next: Vec<_> = self.top.iter().rev().copied().collect();
-        self.rows.clear();
-        while let Some(i) = next.pop() {
-            self.rows.push(i);
-            let node = &self.nodes[i];
-            if node.is_open {
-                next.extend(node.parts.iter().flatten().rev());
-            }
-        }
+        self.nodes.lay_out();
     }
 
     pub(super) fn sort(&mut self, order: Order) {
         let now = now();
-        let mut top = self.top.clone();
+        let mut top = self.nodes.top().to_vec();
         top.sort_by_key(|i| {
             let place = order.place(self.group(*i), self.finding(*i), now);
             (self.is_duplicates(*i), self.is_all_in_use(*i), place)
         });
-        self.top = top;
-        self.lay_out();
+        self.nodes.set_top(top);
     }
 
     /// Of the item that this is, or that it is inside.
@@ -289,54 +225,32 @@ impl<'v> Tree<'v> {
         }
     }
 
-    /// What this is right inside of.
-    pub(super) fn outer(&self, i: usize) -> Option<usize> {
-        self.nodes[i].outer
-    }
-
-    pub(super) fn needs_parts(&self, i: usize) -> bool {
-        self.nodes[i].opens && self.nodes[i].parts.is_none()
-    }
-
     pub(super) fn add_parts(&mut self, i: usize, parts: Vec<Part>) {
-        let first = self.nodes.len();
-        let outer = Some((i, self.nodes[i].depth));
-        self.nodes.extend(parts.into_iter().map(|part| {
+        let parts = parts.into_iter().map(|part| {
             let opens = part.opens;
-            Node::new(What::Part(Box::new(part)), outer, opens)
-        }));
-        self.nodes[i].parts = Some((first..self.nodes.len()).collect());
-    }
-
-    /// Closes every other, except those that it is in.
-    pub(super) fn open(&mut self, i: usize) {
-        self.nodes.iter_mut().for_each(|node| node.is_open = false);
-        let mut next = Some(i);
-        while let Some(i) = next {
-            self.nodes[i].is_open = true;
-            next = self.nodes[i].outer;
-        }
-        self.lay_out();
-    }
-
-    pub(super) fn open_all(&mut self) {
-        self.nodes.iter_mut().for_each(|node| node.is_open = true);
-        self.lay_out();
-    }
-
-    pub(super) fn close(&mut self, i: usize) {
-        self.nodes[i].is_open = false;
-        self.lay_out();
+            (What::Part(Box::new(part)), opens)
+        });
+        self.nodes.add_parts(i, parts);
     }
 
     pub(super) fn set_seen(&mut self, i: usize) {
-        self.nodes[i].was_seen = true;
+        self.seen.insert(i);
+    }
+
+    pub(super) fn was_seen(&self, i: usize) -> bool {
+        self.seen.contains(&i)
+    }
+
+    /// How many folders and files are in it, once the user was on it.
+    pub(super) fn inside(&self, i: usize) -> Option<(usize, usize)> {
+        self.inside.get(&i).copied()
     }
 
     pub(super) fn count_inside(&mut self, i: usize) {
-        if self.nodes[i].opens && self.nodes[i].inside.is_none() && self.members(i).is_empty() {
+        if self.nodes[i].opens && !self.inside.contains_key(&i) && self.members(i).is_empty() {
             let path = &self.finding(i).path;
-            self.nodes[i].inside = Some(self.found.count_inside(path, self.report));
+            let inside = self.found.count_inside(path, self.report);
+            self.inside.insert(i, inside);
         }
     }
 
@@ -351,7 +265,7 @@ impl<'v> Tree<'v> {
 
     /// Everything with a tick of its own.
     pub(super) fn ticked(&self) -> impl Iterator<Item = usize> {
-        let nodes = self.nodes.iter().enumerate();
+        let nodes = self.nodes.nodes().iter().enumerate();
         nodes.filter(|(_, node)| node.is_on).map(|(i, _)| i)
     }
 
@@ -450,7 +364,7 @@ impl<'v> Tree<'v> {
 
     /// All that belongs to apps and isn't Safe.
     pub(super) fn tick_what_needs_a_look(&mut self, is_on: bool) {
-        for i in 0..self.nodes.len() {
+        for i in 0..self.nodes.nodes().len() {
             if self.group(i) == Group::Review && self.can_tick(i) {
                 self.nodes[i].is_on = is_on;
             }

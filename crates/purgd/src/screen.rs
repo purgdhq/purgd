@@ -4,6 +4,7 @@ mod hints;
 pub mod picture;
 pub mod rows;
 mod style;
+pub mod table;
 
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal, Write};

@@ -20,6 +20,7 @@ use self::tree::{Tree, What};
 use crate::Outcome;
 use crate::explain::comparing;
 use crate::keys::Key;
+use crate::outline::Step;
 use crate::scan::{end_if_stopped, in_progress};
 use crate::screen::picture::turn;
 use crate::screen::{Line, Screen, Span, dim};
@@ -38,8 +39,6 @@ pub struct List<'v> {
     /// What has no row. Not if the user named the items.
     rest: Option<Rest>,
     order: Order,
-    /// Among the rows.
-    at: usize,
     view: View,
     /// What was ticked and can't go, until the next key.
     refused: Vec<(PathBuf, Reason)>,
@@ -101,7 +100,8 @@ impl<'v> List<'v> {
     pub fn of_duplicates(found: &'v Found<'v>, report: &'v Report<'v>) -> Self {
         let tree = Tree::of_duplicates(found, report);
         let mut list = Self::of(tree, "File, and where it is", false, Order::Largest);
-        list.turn_open(list.here(), true);
+        let first = list.here();
+        list.tree.nodes.turn_open(first, true);
         list
     }
 
@@ -114,7 +114,6 @@ impl<'v> List<'v> {
             title,
             rest: None,
             order,
-            at: 0,
             view: View::List,
             refused: Vec::new(),
             notice: None,
@@ -154,7 +153,7 @@ impl<'v> List<'v> {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tree.rows().is_empty()
+        self.tree.nodes.rows().is_empty()
     }
 
     pub fn hinting_duplicates(self) -> Self {
@@ -207,30 +206,19 @@ impl<'v> List<'v> {
     }
 
     fn here(&self) -> usize {
-        self.tree.rows()[self.at]
+        self.tree.nodes.here()
     }
 
     fn sort(&mut self, order: Order) {
         self.order = order;
         self.tree.sort(order);
-        self.at = 0;
         self.look_here();
-    }
-
-    /// Opens or closes `i`, which is then the row that the user is on.
-    fn turn_open(&mut self, i: usize, is_open: bool) {
-        match is_open {
-            true => self.tree.open(i),
-            false => self.tree.close(i),
-        }
-        let mut rows = self.tree.rows().iter();
-        self.at = rows.position(|row| *row == i).unwrap_or(0);
     }
 
     /// For the line below the list.
     fn look_here(&mut self) {
-        if let Some(i) = self.tree.rows().get(self.at) {
-            self.tree.count_inside(*i);
+        if !self.is_empty() {
+            self.tree.count_inside(self.here());
         }
     }
 
@@ -335,18 +323,6 @@ impl<'v> List<'v> {
             }
             Key::Escape => return Some(Press::Leave),
             Key::Char('c') if self.is_ticked() => return Some(Press::Check),
-            Key::Up => self.at = self.at.saturating_sub(1),
-            Key::Down => self.at = (self.at + 1).min(self.tree.rows().len() - 1),
-            Key::Right => return self.open_or_wait(i),
-            Key::Left => {
-                let open = if self.tree.node(i).is_open {
-                    Some(i)
-                } else {
-                    self.tree.outer(i)
-                };
-                let open = open?;
-                self.turn_open(open, false);
-            }
             Key::Enter => return Some(Press::Explain),
             Key::Char(' ') if self.tree.is_last_copy(i) => self.notice = Some("One has to stay."),
             Key::Char(' ') => {
@@ -354,19 +330,13 @@ impl<'v> List<'v> {
                 self.notice = (!can_tick).then_some("This can't be ticked. Enter says why.");
             }
             Key::Char('s') => return Some(Press::Sort),
-            _ => {}
+            _ => {
+                if let Some(Step::Look) = self.tree.nodes.press(key) {
+                    return Some(Press::Open);
+                }
+            }
         }
         self.look_here();
-        None
-    }
-
-    fn open_or_wait(&mut self, i: usize) -> Option<Press> {
-        if self.tree.needs_parts(i) {
-            return Some(Press::Open);
-        }
-        if self.tree.node(i).opens {
-            self.turn_open(i, true);
-        }
         None
     }
 
@@ -376,7 +346,7 @@ impl<'v> List<'v> {
         let list = &*self;
         let picture =
             |sign: Span, screen: &Screen| list.page(Some(sign), list.keys(screen), screen);
-        let parts = screen.during(&engine.stop, &picture, || match &list.tree.node(i).what {
+        let parts = screen.during(&engine.stop, &picture, || match &list.tree.nodes[i].what {
             What::Item(item) => list.tree.found.parts(&list.tree.report.items[*item]),
             What::Part(part) => list.tree.found.parts_in(part),
             _ => Ok(Vec::new()),
@@ -384,7 +354,7 @@ impl<'v> List<'v> {
         match parts {
             Ok(parts) => {
                 self.tree.add_parts(i, parts);
-                self.turn_open(i, true);
+                self.tree.nodes.turn_open(i, true);
             }
             Err(why) => self.view = View::Card(Err(why)),
         }
@@ -392,7 +362,7 @@ impl<'v> List<'v> {
 
     fn explain(&mut self, engine: &Engine, screen: &mut Screen) {
         let (i, found) = (self.here(), self.tree.found);
-        let details = match &self.tree.node(i).what {
+        let details = match &self.tree.nodes[i].what {
             What::Part(part) => found.explain_part(part),
             What::Same(_) | What::InUse(_) | What::Duplicates(_) => Ok(Details::default()),
             What::Item(_) | What::Best(_) => {
@@ -495,7 +465,7 @@ impl<'v> List<'v> {
     fn plan(&self, is_asked: bool, on_file: &dyn Fn()) -> Plan {
         let (mut whole, mut parts) = (HashSet::new(), Vec::new());
         for i in self.tree.ticked() {
-            match &self.tree.node(i).what {
+            match &self.tree.nodes[i].what {
                 What::Item(item) => drop(whole.insert(*item)),
                 What::Part(part) => parts.push(&part.finding),
                 What::Best(best) => parts.push(best),

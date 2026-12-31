@@ -151,8 +151,8 @@ impl List<'_> {
         if finding.may_be_duplicate_of.is_some() {
             return screen.in_home(&finding.path);
         }
-        let is_part = matches!(self.tree.node(i).what, What::Part(_));
-        match self.tree.outer(i).filter(|_| is_part) {
+        let is_part = matches!(self.tree.nodes[i].what, What::Part(_));
+        match self.tree.nodes[i].outer.filter(|_| is_part) {
             Some(outer) => {
                 format!("{}/{}", self.path_name(outer, screen), self.name(i, screen))
             }
@@ -165,7 +165,7 @@ impl List<'_> {
         let (mut whole, mut parts) = (Vec::new(), 0);
         let units = going.plan.ready().zip(&going.nodes).enumerate();
         for (_, (PlanItem { bytes, .. }, i)) in units.filter(|(number, _)| moves(*number)) {
-            match self.tree.node(*i).what {
+            match self.tree.nodes[*i].what {
                 What::Item(item) => whole.push((item, *bytes)),
                 _ => parts += bytes,
             }
@@ -191,7 +191,7 @@ impl List<'_> {
     pub(super) fn ticked(&self) -> String {
         let (mut whole, mut parts, mut rows) = (Vec::new(), 0, HashSet::new());
         for i in self.tree.ticked() {
-            match self.tree.node(i).what {
+            match self.tree.nodes[i].what {
                 What::Item(item) => whole.push((item, self.tree.finding(i).freed)),
                 _ => parts += self.tree.finding(i).freed,
             }

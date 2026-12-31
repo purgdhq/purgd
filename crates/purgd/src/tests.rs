@@ -213,7 +213,8 @@ fn a_group_says_what_is_in_it() {
         " › [ ]    6 MB ▶ Package caches ",
         "Move 4 items, 7 MB to",
     ]);
-    let question = &shown.text[shown.text.rfind("Ctrl+C stops it.").unwrap()..];
+    // All after the last picture of the list.
+    let question = &shown.text[shown.text.rfind("c cleans ").unwrap()..];
     assert!(!question.contains("Package caches"), "{question}");
 }
 
@@ -489,7 +490,7 @@ fn a_whole_clean() {
     let keys = [Key::Escape, Key::Right, Key::Down, SPACE, CLEAN, YES];
     let shown = demo.show("clean", Some(100), &keys);
     let last = shown.text.rfind("Enter confirms").unwrap();
-    let question = &shown.text[shown.text[..last].rfind("Ctrl+C stops it.").unwrap()..last];
+    let question = &shown.text[shown.text[..last].rfind("c cleans ").unwrap()..last];
     assert!(
         question.contains("          2 MB   pip cache\n"),
         "{question}"
@@ -1434,9 +1435,8 @@ fn a_clean_says_how_old_its_scan_is() {
         .has(&["   From your scan 5 hours ago.\n"]);
     let shown = demo.show("clean", Some(100), &[Key::Escape, Key::Char('r'), LEAVE]);
     let (before, after) = shown.text.split_once("⠋  Scanning").unwrap();
-    // Above the question and the list.
-    let (_, before) = before.rsplit_once("Ctrl+C stops it.").unwrap();
-    assert_eq!(before.matches(old).count(), 2, "{before}");
+    let (question, list) = before.split_once("?  Move ").unwrap();
+    assert!(question.contains(old) && list.contains(old), "{before}");
     assert!(!after.contains("From your scan"), "{after}");
     demo.engine.now = || later(10 * 60 * 60 + 5);
     let shown = demo.show("clean -s", Some(100), &[LEAVE]);

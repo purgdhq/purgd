@@ -2028,7 +2028,6 @@ fn the_card_in_the_trash_is_only_about_its_row_and_asks_before_it_deletes() {
     assert_eq!(demo.json("trash").0, json!([]));
 }
 
-/// Safety rule 3, for what purgd doesn't know.
 /// Each can have work that is nowhere else. It is said before the question is answered, also from
 /// a saved scan.
 #[test]
@@ -2070,6 +2069,7 @@ fn git_projects_in_build_output_are_named() {
         .has(&["Trash?", three]);
 }
 
+/// Safety rule 3, for what purgd doesn't know.
 #[test]
 fn an_unknown_folder_only_goes_with_a_tick_and_ends_the_question() {
     let demo = games();

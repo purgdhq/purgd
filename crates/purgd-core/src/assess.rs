@@ -247,6 +247,13 @@ impl<'a> Finding<'a> {
         name.unwrap_or(&self.entry.name)
     }
 
+    /// Its name in a group, which says what it is: of what was built only the project.
+    pub fn name_in_group(&self) -> &str {
+        let project = self.apart.as_deref();
+        let project = project.filter(|_| self.source == Source::Build);
+        project.unwrap_or(&self.entry.name)
+    }
+
     /// Made by a build tool in the folder of a project, and not that folder itself.
     pub(crate) fn is_in_project(&self) -> bool {
         self.source == Source::Build && self.path.file_name().is_some_and(is_built)
@@ -302,6 +309,12 @@ impl Assessment<'_> {
         let shared = self.shared.iter();
         let shared = shared.filter(|(names, _)| names.iter().all(|name| selection.contains(name)));
         alone.chain(shared.map(|(_, bytes)| *bytes)).sum()
+    }
+
+    /// The space of files with several names, each with the findings that these are in. `None` is
+    /// for names outside of all.
+    pub(crate) fn shared(&self) -> impl Iterator<Item = (&[Option<usize>], u64)> {
+        self.shared.iter().map(|(names, bytes)| (&**names, *bytes))
     }
 
     /// Of files with names in several findings, or in none. No finding has it in its own bytes.

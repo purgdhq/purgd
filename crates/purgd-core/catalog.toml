@@ -18,6 +18,7 @@
 # in-parts    Each thing right inside can go alone. Only where the app does well without any one of
 #             them. Left out, it only goes whole.
 #             Left out too if the names inside say nothing to people.
+# of-desktop  The desktop itself keeps it open. Then nobody can close it, so it has no row.
 # kind        Which [[kind]] it is one of, or "none" if it is never in a group. Everything that
 #             purgd can move needs one. Space on a group ticks all of it, so what takes the
 #             user's own work with it is "none", unless the name of the group says so.
@@ -1411,6 +1412,7 @@ verdict = "safe"
 what = "A list of your fonts"
 if-removed = "Made again when a program starts"
 comes-back = true
+of-desktop = true
 
 [[entry]]
 name = "File search index"
@@ -1420,6 +1422,7 @@ verdict = "review"
 what = "What GNOME uses to find your files"
 if-removed = "Search misses files until the index is made again"
 comes-back = true
+of-desktop = true
 condition = "Only you know whether search may be incomplete for a while"
 
 [[entry]]
@@ -1430,6 +1433,7 @@ verdict = "safe"
 what = "Pictures and descriptions of apps"
 if-removed = "Downloaded again when needed"
 comes-back = true
+of-desktop = true
 
 [[entry]]
 name = "App catalog"
@@ -1439,6 +1443,7 @@ verdict = "safe"
 what = "Descriptions of the apps you can install"
 if-removed = "Downloaded again when needed"
 comes-back = true
+of-desktop = true
 
 [[entry]]
 name = "Graphics cache"
@@ -1448,6 +1453,7 @@ verdict = "safe"
 what = "Graphics code that was prepared for your graphics card"
 if-removed = "Games and 3D programs may stutter at first"
 comes-back = true
+of-desktop = true
 
 [[entry]]
 name = "Graphics cache"
@@ -1457,6 +1463,7 @@ verdict = "safe"
 what = "Graphics code that was prepared for your graphics card"
 if-removed = "Games and 3D programs may stutter at first"
 comes-back = true
+of-desktop = true
 
 [[entry]]
 name = "Graphics cache"
@@ -1466,6 +1473,7 @@ verdict = "safe"
 what = "Graphics code that was prepared for your graphics card"
 if-removed = "Games and 3D programs may stutter at first"
 comes-back = true
+of-desktop = true
 
 [[entry]]
 name = "Graphics cache"
@@ -1475,6 +1483,7 @@ verdict = "safe"
 what = "Code that was prepared to run on your graphics card"
 if-removed = "Programs that calculate on the graphics card start slower once"
 comes-back = true
+of-desktop = true
 
 [[entry]]
 name = "File search index"
@@ -1484,6 +1493,7 @@ verdict = "review"
 what = "What KDE uses to find your files"
 if-removed = "Search misses files until the index is made again"
 comes-back = true
+of-desktop = true
 condition = "Only you know whether search may be incomplete for a while"
 
 [[entry]]

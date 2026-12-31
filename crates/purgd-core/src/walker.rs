@@ -225,12 +225,9 @@ impl Scan {
         Some(at)
     }
 
-    /// Lists the files right in this folder that are large enough. Those with several names count in
+    /// Lists the files right in this folder that take at least this much. Those with several names count in
     /// only one place, which may be another one.
-    pub(crate) fn add_files(&mut self, folder: u32, is_large: &dyn Fn(u64) -> bool) {
-        if !is_large(LARGE_FILE - 1) {
-            return;
-        }
+    pub(crate) fn add_files(&mut self, folder: u32, least: u64) {
         let path = self.path(folder);
         let mut files = Vec::new();
         for entry in entries(&path) {
@@ -238,11 +235,7 @@ impl Scan {
                 continue;
             };
             let totals = Totals::of(&meta);
-            if meta.is_file()
-                && meta.nlink() == 1
-                && totals.disk < LARGE_FILE
-                && is_large(totals.disk)
-            {
+            if meta.is_file() && meta.nlink() == 1 && (least..LARGE_FILE).contains(&totals.disk) {
                 files.push(LargeFile::new(entry.path(), folder, id_of(&meta), totals));
             }
         }

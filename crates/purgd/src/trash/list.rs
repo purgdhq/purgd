@@ -133,7 +133,6 @@ impl List {
             columns: &columns,
             about: self.about(self.nodes.here(), screen),
             notice: self.refused.clone(),
-            rest: None,
             below: screen.below_list(&keys, step),
         };
         table.lines(&self.nodes, &|i| self.row(i), sign, screen)

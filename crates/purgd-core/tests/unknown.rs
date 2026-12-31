@@ -726,7 +726,7 @@ fn any_name_is_only_a_name() {
     let name = OsStr::from_bytes(b"\x1b[2J\n\xff $(x)");
     for path in [home.join(name), home.join("dev").join(name)] {
         fs::create_dir_all(&path).unwrap();
-        fs::write(path.join("a"), vec![1; PART as usize]).unwrap();
+        fs::write(path.join("a"), vec![1; 6 * PART as usize]).unwrap();
     }
     let engine = engine(&fixture);
     let found = engine.scan(&|_| {}).unwrap();

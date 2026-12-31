@@ -45,6 +45,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: Option<&str>) -> Outc
         group,
         finding,
         &details,
+        false,
         screen,
     ));
     let origin = came_from(engine, &found, is_scanned, dim);

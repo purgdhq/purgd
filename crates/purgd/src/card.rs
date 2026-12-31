@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use purgd_core::assess::Finding;
-use purgd_core::engine::{Details, Group};
+use purgd_core::engine::{Details, Group, Reason};
 
 use crate::scan::SMALL;
 use crate::screen::{FEW, Line, Screen, Span, bold, dim, green, label, plain, yellow};
@@ -13,6 +13,7 @@ pub fn card(
     group: Group,
     finding: &Finding,
     details: &Details,
+    is_in_list: bool,
     screen: &Screen,
 ) -> Vec<Vec<Line>> {
     let state = match group {
@@ -32,11 +33,17 @@ pub fn card(
         true => inside(details, screen),
         false => Vec::new(),
     };
-    let about = about(group, finding, details, screen);
+    let about = about(group, finding, details, is_in_list, screen);
     vec![vec![head], about, shared(finding, details, screen), inside]
 }
 
-fn about(group: Group, finding: &Finding, details: &Details, screen: &Screen) -> Vec<Line> {
+fn about(
+    group: Group,
+    finding: &Finding,
+    details: &Details,
+    is_in_list: bool,
+    screen: &Screen,
+) -> Vec<Line> {
     let entry = &finding.entry;
     let mut about = Vec::new();
     // A user's rule doesn't have to say this.
@@ -67,11 +74,13 @@ fn about(group: Group, finding: &Finding, details: &Details, screen: &Screen) ->
         };
         about.push(fact(name, sentence(&entry.if_removed)));
     }
-    // Many files together have none.
+    // A row around others has none.
     if finding.path != Path::new("") {
         about.push(fact("Path", screen.tidy(&finding.path)));
     }
-    about.push(fact("Last changed", ago(finding.newest)));
+    if finding.newest > 0 {
+        about.push(fact("Last changed", ago(finding.newest)));
+    }
     let hidden = &details.hidden_inside;
     if !hidden.names.is_empty() {
         let mut names = hidden.names.clone();
@@ -83,10 +92,20 @@ fn about(group: Group, finding: &Finding, details: &Details, screen: &Screen) ->
     if hidden.has_git {
         about.push(more("Work that was never pushed is only here.".to_owned()));
     }
-    if let Some(programs) = &details.in_use {
+    if let Some(why) = &details.in_use {
+        let text = match why {
+            Reason::InUse(programs) if is_in_list => {
+                let them = if programs.len() == 1 { "it" } else { "them" };
+                format!(
+                    "In use by {}. Close {them}, then press r.",
+                    programs.join(", ")
+                )
+            }
+            _ => why.to_string(),
+        };
         about.push(vec![
             dim("Right now").left(FACT),
-            yellow(format!("!  {programs}")),
+            yellow(format!("!  {text}")),
         ]);
     } else if let (Group::Safe, Some(condition)) = (group, &entry.condition) {
         let condition = condition.strip_prefix("Only when ").unwrap_or(condition);

@@ -1,6 +1,5 @@
 //! What a scan found, in words and sums.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,8 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::find::{find, slug, starts_with_words};
 use super::no_row::NoRow;
-use super::scan::is_large;
-use super::{Failure, Found, Reason, Result};
+use super::{Failure, Found, Reason, Result, SMALL};
 use crate::assess::{About, Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, Size, Verdict};
 use crate::clean::CANNOT_READ;
@@ -49,9 +47,6 @@ pub struct Item<'f> {
     /// Only for what purgd doesn't know: nothing in it can go either.
     #[serde(skip)]
     pub is_locked: bool,
-    /// Under 1 % of all that was looked at.
-    #[serde(skip)]
-    pub is_small: bool,
     #[serde(flatten)]
     pub finding: &'f Finding<'f>,
 }
@@ -133,8 +128,12 @@ pub(super) fn cannot_move(finding: &Finding) -> Option<&'static str> {
 impl Item<'_> {
     /// Whether it takes space that can be free again now. What a program uses has to wait.
     pub(super) fn counts(&self) -> bool {
-        let is_small = self.group == Group::Unknown && self.is_small;
+        let is_small = self.group == Group::Unknown && self.is_small();
         self.finding.freed > 0 && !is_small && !(self.group.can_go() && self.is_in_use())
+    }
+
+    pub(super) fn is_small(&self) -> bool {
+        self.finding.freed < SMALL
     }
 
     pub(super) fn is_copy(&self) -> bool {
@@ -185,7 +184,6 @@ impl Found<'_> {
             },
             group,
             cannot_move: cannot_move.filter(|_| can_be_locked),
-            is_small: !is_large(finding.freed, self.bytes),
             is_locked: lock.is_some_and(|lock| lock.is_for_all || !can_open),
             finding,
         }
@@ -218,34 +216,6 @@ impl Found<'_> {
 }
 
 impl Found<'_> {
-    /// One for a file with all its copies. It never goes itself.
-    pub fn all_of(&self, best: &Finding, others: &[&Finding]) -> Finding<'static> {
-        let name = best.path.file_name().unwrap_or_default();
-        let name = format!("{}, {} copies", name.to_string_lossy(), others.len() + 1);
-        let mut entry = BUILT_IN.copies.all.clone();
-        entry.name = name;
-        if let Some(why) = entry.condition.as_mut().filter(|_| self.has_copied_folders) {
-            *why += ". Whole folders that are there twice are left out";
-        }
-        let bytes = others.iter().map(|copy| copy.freed).sum();
-        let (entry, id) = (Cow::Owned(entry), Default::default());
-        Finding {
-            clean: None,
-            ..Finding::new(Source::Copy, entry, PathBuf::new(), id, bytes, best.newest)
-        }
-    }
-
-    /// For a row that stands for others and never goes itself.
-    pub fn row(name: String, bytes: u64) -> Finding<'static> {
-        let mut entry = Entry::default();
-        entry.name = name;
-        let (entry, id) = (Cow::Owned(entry), Default::default());
-        Finding {
-            clean: None,
-            ..Finding::new(Source::Unknown, entry, PathBuf::new(), id, bytes, 0)
-        }
-    }
-
     pub fn report(&self) -> Report<'_> {
         let findings = self.assessment.findings.iter();
         let items = findings.map(|finding| self.item(finding));

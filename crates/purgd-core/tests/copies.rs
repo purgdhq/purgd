@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use common::{DAY, engine, home, now, write_rules};
 use purgd_core::clean::{Plan, Step};
-use purgd_core::engine::{Engine, Found, Group, Reason};
+use purgd_core::engine::{Engine, Found, Group, Reason, Row};
 use purgd_core::platform::Home;
 use purgd_core::store::Status;
 use purgd_fixtures::{Fixture, Running};
@@ -614,7 +614,16 @@ fn plan(found: &Found, home: &Path, ticked: &[&str]) -> (Plan, Vec<PathBuf>) {
     let parts = found.parts(downloads).unwrap();
     let (mut items, mut picked) = (HashSet::new(), Vec::new());
     let parts = parts.iter().map(|part| &part.finding);
-    let parts = parts.chain(found.same_files().iter().map(|same| &same.best));
+    let copies = found.copies(&report);
+    let inside = copies.iter().flat_map(|row| match row {
+        Row::Around(all) => &all.rows[..],
+        _ => &[],
+    });
+    let best = inside.filter_map(|row| match row {
+        Row::Best(best) => Some(*best),
+        _ => None,
+    });
+    let parts = parts.chain(best);
     let parts: Vec<_> = parts.collect();
     for path in ticked.iter().map(|path| home.join(path)) {
         match at(&path) {

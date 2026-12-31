@@ -199,6 +199,23 @@ pub fn without_codes(text: &str) -> String {
     codes.collect()
 }
 
+/// A row around others opens and explains like all others, but never goes itself.
+#[test]
+fn a_group_says_what_is_in_it() {
+    let demo = Demo::new();
+    let keys = [Key::Enter, Key::Escape, SPACE, SPACE, CLEAN, LEAVE];
+    let shown = demo.show("clean", Some(100), &[&[Key::Escape], &keys[..]].concat());
+    shown.has(&[
+        "   npm cache, pip cache and Yarn cache\n",
+        "    Package caches   ●  Safe ",
+        "What it is     Packages and tools that were downloaded",
+        " › [ ]    6 MB ▶ Package caches ",
+        "Move 4 items, 7 MB to",
+    ]);
+    let question = &shown.text[shown.text.rfind("From your scan").unwrap()..];
+    assert!(!question.contains("Package caches"), "{question}");
+}
+
 #[test]
 fn each_command_shows_its_items() {
     let demo = Demo::new();
@@ -210,7 +227,8 @@ fn each_command_shows_its_items() {
             "scan",
             &[
                 "   Safe 7 MB   Needs a look 4 MB   Unknown 11 MB\n",
-                "[✓]    3 MB   npm cache ",
+                "[✓]    7 MB   Package caches ",
+                "[✓]    3 MB   │ npm cache ",
                 "[!]    4 MB   Rust build output (old-app) ",
                 "          9 MB   Documents ",
                 "~/dev/old-app/target\n",
@@ -286,7 +304,8 @@ fn clean_without_a_terminal_only_shows_the_plan() {
     let shown = demo.plain("clean");
     assert!(!shown.is_done && demo.path(".npm/_cacache/a").exists());
     shown.has(&[
-        "[✓]    3 MB   npm cache",
+        "[✓]    6 MB   Package caches ",
+        "[✓]    3 MB   │ npm cache",
         "[!]    4 MB   Rust build output (old-app)",
     ]);
 }
@@ -468,7 +487,7 @@ fn a_whole_clean() {
         assert!(demo.path(".npm/_cacache/a").exists());
     }
     // Without npm. What needs a look isn't ticked, and only what goes is in the question.
-    let keys = [Key::Escape, SPACE, CLEAN, YES];
+    let keys = [Key::Escape, Key::Right, Key::Down, SPACE, CLEAN, YES];
     let shown = demo.show("clean", Some(100), &keys);
     let last = shown.text.rfind("Enter confirms").unwrap();
     let question = &shown.text[shown.text[..last].rfind("From your scan").unwrap()..last];
@@ -480,7 +499,8 @@ fn a_whole_clean() {
         assert!(!question.contains(stays), "{question}");
     }
     shown.has(&[
-        " › [ ]    3 MB   npm cache",
+        "[-]    6 MB ▼ Package caches",
+        " › [ ]    3 MB   │ npm cache",
         "[!]    4 MB   Rust build output (old-app)",
         "Move 3 items, 4 MB to",
         "✓  Moved 4 MB, 3 items to the Trash",
@@ -754,7 +774,7 @@ fn all_tidy_is_only_said_if_nothing_is_in_use() {
     folder.has(&["Nothing to clean right now", "Run purgd scan ~/.cache\n"]);
     let scan = demo.plain("scan");
     assert!(
-        !scan.has(&["In use, 1 item "]).text.contains("tidy"),
+        !scan.has(&["2 MB   In use "]).text.contains("tidy"),
         "{}",
         scan.text
     );
@@ -881,7 +901,7 @@ fn a_scan_says_where_the_duplicates_are() {
         let rows = shown
             .text
             .lines()
-            .filter(|line| line.contains(" Duplicates "));
+            .filter(|line| line.contains(" Duplicates ") && !line.contains('●'));
         for row in rows {
             let is_whole = row.trim_end().ends_with(command);
             assert!(!row.contains('…') && !row.contains('['), "{row}");
@@ -1188,7 +1208,7 @@ fn a_scan_has_a_row_for_what_is_in_use() {
     let scan = demo.plain("scan");
     scan.has(&[
         "Safe 2 MB",
-        "          9 MB   In use, 3 items                Used by\n",
+        "          9 MB   In use                         Used by\n",
         "          4 MB   │ Rust build output (old-app)  sleep ",
         "~/.npm/_cacache\n",
     ]);
@@ -1214,6 +1234,7 @@ fn a_scan_has_a_row_for_what_is_in_use() {
         let keys = [
             SPACE,
             YES,
+            Key::Escape,
             Key::Right,
             Key::Down,
             SPACE,
@@ -1227,10 +1248,10 @@ fn a_scan_has_a_row_for_what_is_in_use() {
             &[&to_it[..], &keys, &[LEAVE]].concat(),
         );
         shown.has(&[
-            " ›        9 MB ▶ In use, 3 items ",
+            " ›        9 MB ▶ In use ",
             "!  This can't be ticked. Enter says why.\n",
-            "!  Programs have them open, so they stay for now.\n",
-            "          9 MB ▼ In use, 3 items ",
+            "What it is     Things that can go",
+            "          9 MB ▼ In use ",
             " ›        4 MB   │ Rust build output (old-app) ",
             quit,
             "In use by sleep",
@@ -1667,7 +1688,7 @@ fn an_item_opens_into_all_of_its_parts() {
     let keys = [Key::Right, Key::Down, SPACE, Key::Up, CLEAN, YES];
     demo.show("scan", Some(100), &keys).has(&[
         "[✓]   14 MB ▶ VS Code downloads ",
-        "CachedExtensionVSIXs, → opens its 5 files\n",
+        "CachedExtensionVSIXs\n",
         "[✓]    9 MB   │ film.mkv ",
         "[✓]   20 kB   │ 3.png ",
         "[-]   14 MB ▼ VS Code downloads ",
@@ -1892,7 +1913,7 @@ fn an_unknown_folder_only_goes_with_a_tick_and_ends_the_question() {
         "What it is     A folder that purgd doesn't know.\n",
         "Hidden inside  .git\n",
         "Work that was never pushed is only here.\n",
-        "\n   ~/Games/World, → opens its 2 folders\n",
+        "\n   ~/Games/World\n",
         "Move 1 item, 30 MB to",
         "✓  Moved 30 MB, 1 item to the Trash",
     ]);
@@ -1939,14 +1960,14 @@ fn s_sorts_and_ticks_stay_and_a_new_list_starts_with_what_is_safe() {
     };
     let keys = [SORT, SPACE, Key::Down, SORT, SORT, SORT, LEAVE];
     let shown = demo.show("scan", Some(100), &keys);
-    assert!(first(&shown, safest).contains("[✓]    3 MB   npm cache"));
+    assert!(first(&shown, safest).contains("[✓]    6 MB ▶ Package caches"));
     // Back at the largest, which is still ticked.
     assert!(first(&shown, largest).contains("[✓]   38 MB ▶ Games"));
     shown.has(&["Last changed ↓"]);
 
     for (words, keys) in [("scan", &[LEAVE][..]), ("clean", &[Key::Escape, LEAVE])] {
         let shown = demo.show(words, Some(100), keys);
-        assert!(first(&shown, safest).contains("npm cache"), "{words}");
+        assert!(first(&shown, safest).contains("Package caches"), "{words}");
         assert!(!shown.text.contains(largest), "{}", shown.text);
     }
     demo.show("scan", Some(40), &[SORT, SORT, LEAVE])
@@ -2008,7 +2029,7 @@ fn what_has_no_row_is_in_what_stays() {
     let rest = sum(&stays["system"]) + sum(&stays["stays"]) + bytes(&stays["small"]);
     assert_eq!(scan["no_row"]["stays"], stays["stays"]);
     let line = format!(
-        "{}   The system, apps and small things: purgd explain\n",
+        "{}   The rest                      purgd explain\n",
         size(rest)
     );
     demo.plain("scan").has(&[&line]);
@@ -2151,7 +2172,7 @@ fn equal_names_are_told_apart_before_the_yes() {
     let demo = Demo::new();
     demo.add("dev/new-app/Cargo.toml", 10);
     demo.add("dev/new-app/target/a", 5_000_000);
-    let keys = [SPACE, Key::Down, SPACE, CLEAN, LEAVE];
+    let keys = [SPACE, CLEAN, LEAVE];
     demo.show("clean new-app old-app", Some(100), &keys).has(&[
         "5 MB   Rust build output (new-app)\n",
         "4 MB   Rust build output (old-app)\n",

@@ -1,6 +1,7 @@
 //! Patterns for paths: `~` is a home folder, `*` any one name or part of one, and
 //! `**` any number of names, also none. Only text is compared, never the disk.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -159,12 +160,11 @@ impl Pattern {
     /// If this has a `**`, a name in it doesn't count as the `*` of `other`: `~/**/build`
     /// would always be a problem, as an app can have any name.
     pub(super) fn can_hold(&self, other: &Self) -> bool {
-        let is_wide = self.parts.contains(&Part::Any);
-        let parts = other.parts.iter().map(|part| match part {
-            Part::One if is_wide => Part::Names(Vec::new()),
-            part => part.clone(),
-        });
-        let parts: Vec<_> = parts.collect();
+        let mut parts = Cow::Borrowed(&other.parts);
+        if self.parts.contains(&Part::Any) {
+            let ones = parts.to_mut().iter_mut().filter(|part| **part == Part::One);
+            ones.for_each(|part| *part = Part::Names(Vec::new()));
+        }
         (0..=parts.len()).any(|end| overlap(&self.parts, &parts[..end]))
     }
 

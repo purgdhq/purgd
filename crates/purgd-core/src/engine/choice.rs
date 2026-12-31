@@ -55,7 +55,7 @@ impl Report<'_> {
             let is_wanted = has_something || !self.is_everything();
             item.finding.source != Source::Copy
                 && item.counts()
-                && (item.group.can_go() || !item.is_small && !is_all && is_wanted)
+                && (item.group.can_go() || !item.is_small() && !is_all && is_wanted)
         });
         let mut items: Vec<_> = items.map(|(i, _)| i).collect();
         self.sort(&mut items, order);
@@ -75,9 +75,13 @@ impl Report<'_> {
         self.largest_first(|item| item.group == group && item.counts())
     }
 
-    /// What would be there too if no program used it, the largest first.
+    /// What would be there too if no program used it, the largest first. Not what the desktop
+    /// itself uses.
     pub fn in_use(&self) -> Vec<usize> {
-        self.largest_first(|item| item.group.can_go() && item.is_in_use() && item.finding.freed > 0)
+        self.largest_first(|item| {
+            let is_waiting = item.is_in_use() && !item.finding.entry.of_desktop;
+            item.group.can_go() && is_waiting && item.finding.freed > 0
+        })
     }
 
     fn largest_first(&self, is_wanted: impl Fn(&Item) -> bool) -> Vec<usize> {

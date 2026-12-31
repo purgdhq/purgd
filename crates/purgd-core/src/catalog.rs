@@ -76,6 +76,9 @@ pub struct Entry {
     /// their names. Then each can go alone.
     #[serde(skip_serializing)]
     pub in_parts: bool,
+    /// Whether the desktop itself keeps it open, so that nobody can do anything about that.
+    #[serde(skip_serializing)]
+    pub of_desktop: bool,
     #[serde(skip_serializing)]
     pub families: Option<Vec<Family>>,
     /// The name in `user-dirs.dirs` that says where it really is.
@@ -341,8 +344,8 @@ impl Catalog {
     }
 
     fn main_folders(&self) -> impl Iterator<Item = PathBuf> {
-        let main = self.known().filter(|(entry, _)| entry.is_main_folder());
-        main.map(|(_, folder)| folder)
+        let main = self.built_in.iter().filter(|entry| entry.is_main_folder());
+        main.filter_map(|entry| entry.path.as_path())
     }
 
     pub(crate) fn is_main_folder(&self, path: &Path) -> bool {
@@ -386,8 +389,8 @@ impl Catalog {
 
     /// Where files can be copies of each other, with the rank of each.
     pub(crate) fn copy_places(&self) -> impl Iterator<Item = (usize, PathBuf)> {
-        let places = self.known();
-        let places = places.filter_map(|(entry, path)| Some((entry.copy_rank()?, path)));
+        let places = self.built_in.iter();
+        let places = places.filter_map(|entry| Some((entry.copy_rank()?, entry.path.as_path()?)));
         places.filter(|(_, path)| {
             let inside = path.strip_prefix(&self.home).ok();
             inside.is_some_and(|inside| {

@@ -12,8 +12,6 @@ pub struct Table<'t> {
     pub about: Line,
     /// Why a key did nothing, in place of that.
     pub notice: Option<String>,
-    /// What has no row, after the last one.
-    pub rest: Option<Line>,
     /// The keys, and what else is below.
     pub below: Vec<Line>,
 }
@@ -36,14 +34,9 @@ impl Table<'_> {
         }
         let end = [vec![Vec::new(), about], self.below].concat();
         let (rows, at) = (outline.rows(), outline.at());
-        let all = rows.len() + usize::from(self.rest.is_some());
-        // The line of the rest belongs to the last row.
-        let last = if at + 1 == rows.len() { all - 1 } else { at };
-        let shown = screen.shown(last, all, self.head.len() + end.len());
-        let lines = shown.rows.clone().map(|place| match rows.get(place) {
-            Some(i) => self.columns.row(place == at, row(*i)),
-            None => self.rest.clone().unwrap_or_default(),
-        });
+        let shown = screen.shown(at, rows.len(), self.head.len() + end.len());
+        let lines = shown.rows.clone();
+        let lines = lines.map(|place| self.columns.row(place == at, row(rows[place])));
         let lines = shown.with_arrows(lines.collect(), self.columns.edge());
         [self.head, lines, end].concat()
     }

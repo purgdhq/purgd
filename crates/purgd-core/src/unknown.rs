@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::assess::About;
 use crate::catalog::{Catalog, Entry};
 use crate::clean::OUTSIDE;
+use crate::engine::SMALL;
 use crate::platform::is_hidden;
 use crate::walker::Scan;
 
@@ -84,8 +85,6 @@ pub(crate) fn lock(path: &Path, catalog: &Catalog) -> Option<Lock> {
     None
 }
 
-type Test<'t> = dyn Fn(u64) -> bool + 't;
-
 /// What a look is about, which decides what gets a row besides what purgd knows.
 #[derive(Clone, Copy)]
 pub(crate) enum Show<'p> {
@@ -112,9 +111,8 @@ pub struct Rows {
 }
 
 impl Rows {
-    /// Adds files to the scan that are large for what was looked at, although it wasn't told of
-    /// them.
-    pub(crate) fn of(scan: &mut Scan, catalog: &Catalog, show: Show, is_large: &Test) -> Self {
+    /// Adds files to the scan that are large enough for a row, although it wasn't told of them.
+    pub(crate) fn of(scan: &mut Scan, catalog: &Catalog, show: Show) -> Self {
         let holds = match show {
             Show::Everything => holders(scan, catalog),
             Show::Inside(top) => {
@@ -150,7 +148,7 @@ impl Rows {
             .filter(|(_, holds)| **holds)
             .map(|(i, _)| i)
         {
-            scan.add_files(i, is_large);
+            scan.add_files(i, SMALL);
         }
         let folders = (0..).zip(&scan.folders);
         let folders = folders.filter(|(i, folder)| {

@@ -8,7 +8,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use super::{Found, Group, Item, Part, Reason, Result};
 use crate::assess::{Finding, Source};
@@ -26,7 +26,8 @@ pub struct Details {
     /// It never goes whole, but what is inside can.
     pub in_parts: bool,
     /// Why it can't be cleaned right now.
-    pub in_use: Option<String>,
+    #[serde(serialize_with = "as_text")]
+    pub in_use: Option<Reason>,
     pub shared_with: Vec<String>,
     /// Every byte was compared.
     pub exact_duplicate_of: Option<String>,
@@ -77,8 +78,12 @@ pub struct HiddenInside {
 }
 
 /// As the scan saw it, since there can be millions of files in what purgd doesn't know.
-fn seen_in_use(finding: &Finding) -> Option<String> {
-    Reason::in_use(&finding.in_use).map(|reason| reason.to_string())
+fn seen_in_use(finding: &Finding) -> Option<Reason> {
+    Reason::in_use(&finding.in_use)
+}
+
+fn as_text<S: Serializer>(reason: &Option<Reason>, json: S) -> Result<S::Ok, S::Error> {
+    reason.as_ref().map(Reason::to_string).serialize(json)
 }
 
 impl Found<'_> {
@@ -112,8 +117,7 @@ impl Found<'_> {
                 stop: &self.engine.stop,
                 on_file: &|| {},
             };
-            let used = check_unused(&finding.path, &self.open, watch).err();
-            details.in_use = used.map(|reason| reason.to_string());
+            details.in_use = check_unused(&finding.path, &self.open, watch).err();
         }
         if !matches!(item.group, Group::Kept | Group::System | Group::App) {
             details.inside = self.inside(&finding.path).unwrap_or_default();

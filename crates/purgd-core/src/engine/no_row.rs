@@ -6,7 +6,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::scan::is_large;
 use super::{Found, Group, Item, Order, Report, Sum};
 use crate::assess::{About, Finding, Source};
 
@@ -51,14 +50,16 @@ impl Found<'_> {
         let mut left = self.bytes.saturating_sub(shown.sum());
 
         let bytes = self.without_leftovers();
+        let is_large = |bytes: u64| bytes >= self.bytes / 100;
         let (mut stays, mut small) = (BTreeMap::new(), self.smaller);
         for (i, item) in report.items.iter().enumerate() {
             let is_all = item.finding.path == self.folder;
-            if listed.contains(&i) || is_all || bytes[i] == 0 {
+            let is_of_desktop = item.finding.entry.of_desktop;
+            if listed.contains(&i) || is_all || is_of_desktop || bytes[i] == 0 {
                 continue;
             } else if item.group == Group::System && report.is_everything() {
                 left = left.saturating_sub(bytes[i]);
-            } else if is_large(bytes[i], self.bytes) {
+            } else if is_large(bytes[i]) {
                 let key = (item.finding.entry.name.clone(), self.why_it_stays(item));
                 *stays.entry(key).or_default() += bytes[i];
             } else {

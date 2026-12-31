@@ -56,7 +56,12 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         let (items, ticked) = (&choice.items, &choice.ticked);
         let left = left.into_iter();
         let left = left.map(|(item, why)| (report.items[item].finding.path.clone(), why));
-        let mut list = List::new(found, &report, items, ticked, subject.is_folder)
+        let mut rows = found.grouped(&report, items);
+        if choice.is_all {
+            let rest = found.rest(&report, &rows);
+            rows.extend(rest);
+        }
+        let mut list = List::new(found, &report, rows, ticked, subject.is_folder)
             .below(head(engine, &subject))
             .with_left(left.collect());
         if choice.is_all {
@@ -75,9 +80,6 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
             return Err(Failure::new("Nothing was moved.", next));
         }
         list = list.for_plan();
-        if choice.is_all {
-            list = list.with_rest();
-        }
         match list.open(list.is_ticked(), engine, screen)? {
             End::ScanAgain => is_new = true,
             End::Cleaned(is_whole) => return Ok(is_whole),

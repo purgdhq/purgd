@@ -8,6 +8,7 @@ mod no_row;
 mod parts;
 mod remove;
 mod report;
+mod rows;
 mod scan;
 mod trash;
 mod update;
@@ -26,11 +27,11 @@ pub use self::no_row::{NoRow, Stay};
 pub use self::parts::Part;
 pub use self::remove::Leaver;
 pub use self::report::{Group, Item, Report, Rule, Sum};
+pub use self::rows::{Around, Holds, Row, SMALL, Shared};
 pub use self::scan::Progress;
 pub use self::trash::Trashed;
 pub use self::update::Version;
 pub use crate::apps::{App, Data, Leaving, Tool};
-pub use crate::assess::SameFiles;
 use crate::assess::{Assessment, Finding, Source};
 use crate::catalog::{Catalog, RulesError};
 use crate::clean::{self, Checks, Plan, Watch};
@@ -223,11 +224,6 @@ impl Found<'_> {
         plan.keep_one_of(&self.assessment.same, &self.engine.home.path);
         plan.put_apps_first();
         plan
-    }
-
-    /// All sets of files that look the same, in no order.
-    pub fn same_files(&self) -> &[SameFiles] {
-        &self.assessment.same
     }
 
     fn checks<'c>(&'c self, on_file: &'c dyn Fn()) -> Checks<'c> {

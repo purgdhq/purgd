@@ -11,11 +11,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use purgd_core::clean::Plan;
-use purgd_core::engine::{Details, Engine, Failure, Found, Group, Order, Reason, Report};
+use purgd_core::engine::{
+    Details, Engine, Failure, Found, Group, Holds, Order, Reason, Report, Row,
+};
 
 use self::moving::{Answer, Going};
 pub use self::moving::{as_json, reason};
-use self::table::Rest;
 use self::tree::{Tree, What};
 use crate::Outcome;
 use crate::explain::comparing;
@@ -36,8 +37,6 @@ pub struct List<'v> {
     is_folder: bool,
     /// What the names are.
     title: &'static str,
-    /// What has no row. Not if the user named the items.
-    rest: Option<Rest>,
     order: Order,
     view: View,
     /// What was ticked and can't go, until the next key.
@@ -84,21 +83,21 @@ enum Press {
 }
 
 impl<'v> List<'v> {
-    /// `items` are those of a choice, with the ones that start `ticked`.
+    /// `rows` are around the items of a choice, with the ones that start `ticked`.
     pub fn new(
         found: &'v Found<'v>,
         report: &'v Report<'v>,
-        items: &[usize],
+        rows: Vec<Row<'v>>,
         ticked: &HashSet<usize>,
         is_folder: bool,
     ) -> Self {
-        let tree = Tree::new(found, report, items, ticked);
+        let tree = Tree::new(found, report, rows, ticked);
         Self::of(tree, "Item", is_folder, Order::Safest)
     }
 
     /// Of the files that the user has more than once. Nothing starts ticked.
     pub fn of_duplicates(found: &'v Found<'v>, report: &'v Report<'v>) -> Self {
-        let tree = Tree::of_duplicates(found, report);
+        let tree = Tree::new(found, report, found.copies(report), &HashSet::new());
         let mut list = Self::of(tree, "File, and where it is", false, Order::Largest);
         let first = list.here();
         list.tree.nodes.turn_open(first, true);
@@ -112,7 +111,6 @@ impl<'v> List<'v> {
             trash: None,
             is_folder,
             title,
-            rest: None,
             order,
             view: View::List,
             refused: Vec::new(),
@@ -135,21 +133,9 @@ impl<'v> List<'v> {
         Self { trash, ..self }
     }
 
-    /// Says how much has no row.
-    pub fn with_rest(self) -> Self {
-        let rest = Rest::of(self.tree.report);
-        Self { rest, ..self }
-    }
-
     pub fn without_boxes(self) -> Self {
         let has_boxes = false;
         Self { has_boxes, ..self }
-    }
-
-    /// Also what is in use, and where the duplicates are.
-    pub fn with_groups(mut self) -> Self {
-        self.tree.add_groups();
-        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -212,14 +198,6 @@ impl<'v> List<'v> {
     fn sort(&mut self, order: Order) {
         self.order = order;
         self.tree.sort(order);
-        self.look_here();
-    }
-
-    /// For the line below the list.
-    fn look_here(&mut self) {
-        if !self.is_empty() {
-            self.tree.count_inside(self.here());
-        }
     }
 
     pub fn is_ticked(&self) -> bool {
@@ -315,11 +293,8 @@ impl<'v> List<'v> {
     fn press_in_list(&mut self, key: Key) -> Option<Press> {
         let i = self.here();
         match key {
-            Key::Enter | Key::Right | Key::Char(' ') if self.tree.is_duplicates(i) => {
+            Key::Right | Key::Char(' ') if self.tree.holds(i) == Some(Holds::Duplicates) => {
                 self.notice = Some("Choose them with purgd clean duplicates");
-            }
-            Key::Enter if self.tree.is_all_in_use(i) => {
-                self.notice = Some("Programs have them open, so they stay for now.");
             }
             Key::Escape => return Some(Press::Leave),
             Key::Char('c') if self.is_ticked() => return Some(Press::Check),
@@ -336,7 +311,6 @@ impl<'v> List<'v> {
                 }
             }
         }
-        self.look_here();
         None
     }
 
@@ -364,7 +338,7 @@ impl<'v> List<'v> {
         let (i, found) = (self.here(), self.tree.found);
         let details = match &self.tree.nodes[i].what {
             What::Part(part) => found.explain_part(part),
-            What::Same(_) | What::InUse(_) | What::Duplicates(_) => Ok(Details::default()),
+            What::Around(_) | What::Shared(_) => Ok(Details::default()),
             What::Item(_) | What::Best(_) => {
                 let item = found.item(self.tree.finding(i));
                 comparing(engine, screen, &item, |progress| {
@@ -469,7 +443,7 @@ impl<'v> List<'v> {
                 What::Item(item) => drop(whole.insert(*item)),
                 What::Part(part) => parts.push(&part.finding),
                 What::Best(best) => parts.push(best),
-                What::Same(_) | What::InUse(_) | What::Duplicates(_) => {}
+                What::Around(_) | What::Shared(_) => {}
             }
         }
         let found = self.tree.found;

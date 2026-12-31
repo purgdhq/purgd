@@ -27,7 +27,7 @@ impl List<'_> {
                 let parts = match details {
                     Ok(details) => {
                         let group = self.tree.group(i);
-                        card(&name, group, self.tree.finding(i), details, screen)
+                        card(&name, group, self.tree.finding(i), details, true, screen)
                     }
                     Err(why) => {
                         let why = format!("{} {}", why.error, why.next);
@@ -85,7 +85,6 @@ impl List<'_> {
             head: lines,
             about: self.about(self.here(), &going, screen),
             notice: self.notice.map(str::to_owned),
-            rest: self.rest(screen),
             below: [notes, below].concat(),
             columns: &columns,
         };

@@ -840,9 +840,9 @@ fn a_list_stays_where_it_is_while_its_keys_change() {
             session.press(ESCAPE);
             session.wait_for(list_keys);
         }
-        // To npm, which a tick doesn't open.
-        session.press("\x1b[B\x1b[B");
-        session.wait_for("~/.npm/_cacache");
+        // To one that a tick doesn't open.
+        session.press("\x1b[B");
+        session.wait_for("~/.cache/thumbnails");
         let first = list(&session.terminal);
         assert!(first.len() > 2, "{first:?}");
         for (key, ready) in [
@@ -1011,7 +1011,7 @@ fn after_a_yes_the_rows_stay_and_say_what_happened() {
     // npm stays.
     session.press(ESCAPE);
     session.wait_for("Enter explains");
-    session.press(" c");
+    session.press("\x1b[C\x1b[B c");
     session.wait_for("Move 23 items");
     replace(&demo, "f15");
     let before = shown(&session.terminal);

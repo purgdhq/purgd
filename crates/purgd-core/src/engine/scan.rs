@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use super::find::{full_path, slug, starts_with_words};
-use super::{Engine, Failure, Found, Result};
+use super::{Engine, Failure, Found, Result, SMALL};
 use crate::assess::{Assessment, Source, assess};
 use crate::copies::{self, LeftOut};
 use crate::downloads::{self, InUse, Search};
@@ -265,12 +265,12 @@ impl Engine {
             None => Some(versions::pins(&scan, &self.catalog)),
             Some(area) => area.pins.clone(),
         };
-        let rows = self.rows(&mut scan, show, bytes, pins.as_ref());
+        let rows = self.rows(&mut scan, show, pins.as_ref());
         let (mut assessment, left_out, mut downloads_in_use) =
             self.assess(&scan, &open, &homes, &rows);
         assessment.pins = pins.unwrap_or_default();
         lock_what_changed(&mut assessment, began);
-        let smaller = leave_out(&mut assessment, show, bytes, is_wanted);
+        let smaller = leave_out(&mut assessment, show, is_wanted);
         tell_apart(&mut assessment.findings, &self.home.path);
         downloads_in_use.retain(|path, _| is_wanted(path));
         let not_compared = left_out.not_compared.into_iter();
@@ -324,14 +324,8 @@ impl Engine {
     }
 
     /// `bytes` is all that was looked at.
-    fn rows(
-        &self,
-        scan: &mut Scan,
-        show: Show,
-        bytes: u64,
-        pins: Option<&BTreeSet<PathBuf>>,
-    ) -> Rows {
-        let mut rows = Rows::of(scan, &self.catalog, show, &|disk| is_large(disk, bytes));
+    fn rows(&self, scan: &mut Scan, show: Show, pins: Option<&BTreeSet<PathBuf>>) -> Rows {
+        let mut rows = Rows::of(scan, &self.catalog, show);
         if let Some(pins) = pins {
             let old = old_versions(&self.catalog, pins).into_iter();
             let old = old.filter_map(|(path, entry)| Some((scan.find(&path)?, entry)));
@@ -407,27 +401,16 @@ fn lock_what_changed(assessment: &mut Assessment, began: i64) {
 
 /// Only what is wanted gets a row, and what purgd doesn't know only if it is large. Returns how
 /// many were too small.
-fn leave_out(
-    assessment: &mut Assessment,
-    show: Show,
-    bytes: u64,
-    is_wanted: impl Fn(&Path) -> bool,
-) -> usize {
+fn leave_out(assessment: &mut Assessment, show: Show, is_wanted: impl Fn(&Path) -> bool) -> usize {
     let is_named = matches!(show, Show::Itself(_));
     let mut smaller = 0;
     assessment.arrange(|finding| {
-        let is_small =
-            finding.source == Source::Unknown && !is_named && !is_large(finding.freed, bytes);
+        let is_small = finding.source == Source::Unknown && !is_named && finding.freed < SMALL;
         let is_wanted = is_wanted(&finding.path);
         smaller += usize::from(is_small && is_wanted && finding.freed > 0);
         is_wanted && !is_small
     });
     smaller
-}
-
-/// From 1 % of all that was looked at, something gets a row although purgd doesn't know it.
-pub(super) fn is_large(bytes: u64, all: u64) -> bool {
-    bytes > 0 && bytes >= all / 100
 }
 
 /// What was read whole, without counting what is inside twice.

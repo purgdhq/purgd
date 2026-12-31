@@ -14,7 +14,7 @@ use crate::assess::{Finding, Source};
 use crate::catalog::{Clean, Verdict};
 use crate::clean::open_quietly;
 use crate::failure::shown;
-use crate::platform::{entries, id_of, is_folder, on_disk};
+use crate::platform::{id_of, is_folder, on_disk};
 use crate::unknown::{self, HAS_TO_STAY, Lock};
 use crate::walker::{Totals, last_change};
 
@@ -91,22 +91,6 @@ impl Found<'_> {
             true => self.parts_of(&part.finding),
             false => Ok(Vec::new()),
         }
-    }
-
-    /// How many folders and files [`parts`](Self::parts) would have, without a look at any of them.
-    pub fn count_inside(&self, folder: &Path, report: &Report) -> (usize, usize) {
-        let rows = with_rows(report);
-        let (mut folders, mut files) = (0, 0);
-        for entry in entries(folder) {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if !rows.contains(&*entry.path()) {
-                folders += usize::from(kind.is_dir());
-                files += usize::from(kind.is_file());
-            }
-        }
-        (folders, files)
     }
 
     fn parts_of(&self, whole: &Finding) -> Result<Vec<Part>> {

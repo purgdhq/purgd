@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use clap::Args;
-use purgd_core::engine::{App, Data, Engine, Failure, Found, Group, Leaving, Report, quote};
+use purgd_core::engine::{App, Data, Engine, Failure, Found, Group, Leaving, Report, Row, quote};
 use serde_json::json;
 
 use crate::Outcome;
@@ -54,7 +54,7 @@ pub fn remove(engine: &Engine, screen: &mut Screen, args: &RemoveArgs) -> Outcom
         } else {
             HashSet::new()
         };
-        let mut list = List::new(&found, &report, &items, &ticked, false)
+        let mut list = List::new(&found, &report, rows(&items), &ticked, false)
             .below(vec![Vec::new(), head(&found, &report, is_clear)])
             .titled(title);
         if args.yes {
@@ -92,6 +92,10 @@ pub fn remove(engine: &Engine, screen: &mut Screen, args: &RemoveArgs) -> Outcom
             }
         }
     }
+}
+
+fn rows<'f>(items: &[usize]) -> Vec<Row<'f>> {
+    items.iter().map(|item| Row::Item(*item)).collect()
 }
 
 /// What starts ticked: the apps, and what is Safe.
@@ -247,7 +251,7 @@ fn left_behind(engine: &Engine, screen: &mut Screen, is_yes: bool) -> Outcome {
             return Ok(true);
         }
         let items: Vec<_> = found.apps.iter().map(|app| app.whole).collect();
-        let mut list = List::new(&found, &report, &items, &HashSet::new(), false)
+        let mut list = List::new(&found, &report, rows(&items), &HashSet::new(), false)
             .below(head.clone())
             .titled("App");
         if !screen.can_ask {

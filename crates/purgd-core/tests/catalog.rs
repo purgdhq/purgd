@@ -255,6 +255,7 @@ fn rules_with_other_mistakes() {
         ("verdict = 'safe'\nvariable = 'X'", "can't have clean"),
         ("verdict = 'safe'\nknown = ['/x']", "can't have clean"),
         ("verdict = 'safe'\nkind = 'App caches'", "can't have clean"),
+        ("verdict = 'safe'\nof-desktop = true", "can't have clean"),
         ("protect = true\ntick-in-list = false", "unknown field"),
         (
             "verdict = 'safe'\ncolour = 'red'",

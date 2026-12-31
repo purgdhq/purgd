@@ -16,6 +16,11 @@ pub(crate) struct Kind {
 }
 
 impl BuiltIn {
+    pub(crate) fn about_kind(&self, name: &str) -> &str {
+        let kind = self.kind.iter().find(|kind| kind.name == name);
+        kind.map_or("", |kind| &kind.what)
+    }
+
     pub(super) fn read(text: &str) -> Result<Self, String> {
         let mut all: Self = toml::from_str(text).map_err(|error| error.to_string())?;
         if let Some(kind) = all.kind.iter().find(|kind| kind.what.is_empty()) {

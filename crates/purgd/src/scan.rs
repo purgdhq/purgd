@@ -1,5 +1,6 @@
 mod get;
 
+pub use purgd_core::engine::SMALL;
 use purgd_core::engine::{Engine, Found, Group, Report, quote};
 use serde_json::json;
 
@@ -12,9 +13,6 @@ use crate::screen::{
 use crate::text::{count, size};
 use get::took;
 pub use get::{One, end_if_stopped, find_one, in_progress, last_scan, progress, scan_now};
-
-/// Items below this are not worth a line of their own.
-pub const SMALL: u64 = 1_000_000;
 
 /// `folder` is the text that the user gave.
 pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outcome {
@@ -48,13 +46,19 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
         }
         let choice = report.choose(&[], true);
         let (items, ticked) = (&choice.items, &choice.ticked);
-        let mut list = List::new(&found, &report, items, ticked, folder.is_some());
+        let mut rows = found.grouped(&report, items);
+        let rest = found.rest(&report, &rows);
+        rows.extend(
+            [found.in_use(&report), found.duplicates(&report)]
+                .into_iter()
+                .flatten(),
+        );
+        if !rows.is_empty() {
+            rows.extend(rest);
+        }
+        let mut list = List::new(&found, &report, rows, ticked, folder.is_some());
         let trash = in_trash(&report);
-        list = list
-            .below(head.clone())
-            .with_trash(trash.clone())
-            .with_groups()
-            .with_rest();
+        list = list.below(head.clone()).with_trash(trash.clone());
         if let Some(trash) = trash {
             head.splice(1..2, beside_scan(head[1].clone(), &trash, screen));
         }

@@ -1437,7 +1437,7 @@ fn restoring_from_the_list_says_what_came_back_and_what_did_not() {
     let start = shown(&session.terminal);
     let rows: Vec<_> = start
         .iter()
-        .filter(|line| line.contains("▶ Item 1"))
+        .filter(|line| line.contains("] ") && line.contains("Item 1"))
         .collect();
     let place = |name: &str| rows.iter().position(|row| row.contains(name)).unwrap();
     // Only those two.

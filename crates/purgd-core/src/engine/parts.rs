@@ -184,7 +184,7 @@ impl Found<'_> {
             true => unknown::entry(&path, meta.is_dir()),
             false => whole.entry.clone().into_owned(),
         };
-        about.name = format!("{name} from {}", whole.entry.name);
+        about.name = format!("{name} from {}", whole.plain_name());
         let source = if is_own {
             Source::Unknown
         } else {

@@ -58,7 +58,7 @@ impl Engine {
                 let name = cleaned
                     .remove(&key)
                     .map(|name| name.unwrap_or("Moved by purgd".into()));
-                let is_open = |path: &PathBuf| !self.catalog.is_private(path);
+                let is_open = |path: &PathBuf| self.catalog.opens(path, name.as_deref());
                 Trashed {
                     opens: item.is_folder && item.original.as_ref().is_some_and(is_open),
                     id: slug(name.as_deref().unwrap_or(&item.name.to_string_lossy())),

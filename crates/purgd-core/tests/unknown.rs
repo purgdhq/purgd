@@ -757,3 +757,39 @@ fn a_home_inside_a_known_place_has_its_rows() {
     ];
     assert_eq!(names, expected);
 }
+
+/// Equal names end in as much of the folder as tells them apart, and the rest of a scan keeps its
+/// names.
+#[test]
+fn a_project_is_in_the_name_of_what_was_built() {
+    let now = SystemTime::now();
+    let mut fixture = Fixture::new().file("me/.cache/pip/a", 1_000_000, now);
+    for project in ["dev/harbor", "old/harbor", "dev/tides"] {
+        fixture = fixture
+            .file(&format!("me/{project}/Cargo.toml"), 10, now)
+            .file(&format!("me/{project}/target/a"), 1_000_000, now);
+    }
+    let engine = common::engine(&fixture);
+    let found = engine.scan(&|_| {}).unwrap();
+    let report = found.report();
+    let known = report.items.iter().filter(|item| item.group.can_go());
+    let mut known: Vec<_> = known
+        .map(|item| {
+            (
+                &*item.finding.entry.name,
+                item.finding.entry.kind.as_deref(),
+            )
+        })
+        .collect();
+    known.sort();
+    let built = Some("Rust build output");
+    assert_eq!(
+        known,
+        [
+            ("Rust build output, dev/harbor", built),
+            ("Rust build output, old/harbor", built),
+            ("Rust build output, tides", built),
+            ("pip cache", Some("Package caches")),
+        ]
+    );
+}

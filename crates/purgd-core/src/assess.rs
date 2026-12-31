@@ -24,7 +24,7 @@ use crate::walker::{DAY, Scan, Totals};
 pub(crate) struct Build {
     pub marker: String,
     folders: Vec<String>,
-    entry: Entry,
+    pub entry: Entry,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -69,6 +69,9 @@ pub struct Finding<'a> {
     pub source: Source,
     #[serde(flatten)]
     pub entry: Cow<'a, Entry>,
+    /// The end of its name, if that tells it apart from others or says which project it is in.
+    #[serde(skip)]
+    pub apart: Option<String>,
     /// Can be stricter than the entry's. Then `reason` says why.
     #[serde(skip)]
     pub verdict: Verdict,
@@ -112,6 +115,12 @@ pub struct SameFiles {
     pub best: Finding<'static>,
     /// The others, each with a finding.
     pub others: Vec<PathBuf>,
+}
+
+/// Whether a build tool makes folders with this name.
+fn is_built(name: &OsStr) -> bool {
+    let mut folders = BUILT_IN.build.iter().flat_map(|build| &build.folders);
+    folders.any(|folder| name == &**folder)
 }
 
 impl SameFiles {
@@ -208,6 +217,7 @@ impl<'a> Finding<'a> {
             verdict: entry.verdict(),
             clean: Some(entry.clean),
             entry,
+            apart: None,
             reason: None,
             may_be_duplicate_of: None,
             freed,
@@ -225,6 +235,18 @@ impl<'a> Finding<'a> {
     /// One of the user's own folders, such as Documents. What is inside goes one by one.
     pub(crate) fn is_main_folder(&self) -> bool {
         self.source == Source::BuiltIn && self.entry.is_main_folder()
+    }
+
+    /// Its name without the end that tells it apart.
+    pub fn plain_name(&self) -> &str {
+        let end = self.apart.as_deref();
+        let name = end.and_then(|end| self.entry.name.strip_suffix(end)?.strip_suffix(", "));
+        name.unwrap_or(&self.entry.name)
+    }
+
+    /// Made by a build tool in the folder of a project, and not that folder itself.
+    pub(crate) fn is_in_project(&self) -> bool {
+        self.source == Source::Build && self.path.file_name().is_some_and(is_built)
     }
 
     /// The place in every list: the largest first. The path decides between equal ones, as each

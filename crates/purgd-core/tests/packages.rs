@@ -95,7 +95,8 @@ impl Case {
         let found = engine.scan(&|_| {}).unwrap();
         let report = found.report();
         let items = report.items.iter();
-        let items = items.filter(|item| item.finding.entry.name == "Old installer");
+        let items =
+            items.filter(|item| item.finding.entry.kind.as_deref() == Some("Old installers"));
         let mut offered: Vec<_> = items
             .map(|item| {
                 assert_eq!(item.group, Group::Review);

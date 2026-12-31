@@ -211,7 +211,7 @@ fn each_command_shows_its_items() {
             &[
                 "   Safe 7 MB   Needs a look 4 MB   Unknown 11 MB\n",
                 "[✓]    3 MB   npm cache ",
-                "[!]    4 MB   Rust build output ",
+                "[!]    4 MB   Rust build output, old-app ",
                 "          9 MB   Documents ",
                 "~/dev/old-app/target\n",
                 "You can free 7 MB with purgd clean\n",
@@ -285,7 +285,10 @@ fn clean_without_a_terminal_only_shows_the_plan() {
     let demo = Demo::new();
     let shown = demo.plain("clean");
     assert!(!shown.is_done && demo.path(".npm/_cacache/a").exists());
-    shown.has(&["[✓]    3 MB   npm cache", "[!]    4 MB   Rust build output"]);
+    shown.has(&[
+        "[✓]    3 MB   npm cache",
+        "[!]    4 MB   Rust build output, old-app",
+    ]);
 }
 
 /// Other files can be in it.
@@ -478,7 +481,7 @@ fn a_whole_clean() {
     }
     shown.has(&[
         " › [ ]    3 MB   npm cache",
-        "[!]    4 MB   Rust build output",
+        "[!]    4 MB   Rust build output, old-app",
         "Move 3 items, 4 MB to",
         "✓  Moved 4 MB, 3 items to the Trash",
     ]);
@@ -486,7 +489,10 @@ fn a_whole_clean() {
     assert!(!demo.path(".cache/pip").exists() && !demo.path(".cache/yarn").exists());
     // Also right after a scan, and also if it is named: it starts unticked.
     demo.show("clean old-app", Some(100), &[SPACE, CLEAN, YES])
-        .has(&["[!]    4 MB   Rust build output", "Move 1 item, 4 MB to"]);
+        .has(&[
+            "[!]    4 MB   Rust build output, old-app",
+            "Move 1 item, 4 MB to",
+        ]);
     assert!(!demo.path("dev/old-app/target").exists());
     demo.show("scan", Some(100), &[CLEAN, LEAVE]).has(&[
         "Move 1 item, 3 MB to",
@@ -640,13 +646,13 @@ fn an_old_installer_needs_a_look() {
     };
     demo.plain("scan").has(&[
         "Needs a look 7 MB",
-        "[!]    3 MB   Old installer ",
+        "[!]    3 MB   app.deb ",
         "~/Downloads/app.deb\n",
     ]);
     demo.plain("explain app.deb")
         .has(&["●  Needs a look", "with purgd clean ~/Downloads/app.deb\n"]);
     demo.plain("clean --yes");
-    demo.refuses("clean --yes old", &["Needs a look first"]);
+    demo.refuses("clean --yes app.deb", &["Needs a look first"]);
     assert!(demo.path("Downloads/app.deb").exists());
 }
 
@@ -923,7 +929,7 @@ fn an_installer_says_why_it_does_not_wait() {
         .stdout(Stdio::null());
     assert!(command.status().unwrap().success());
     let explain = demo.plain("explain app.deb");
-    explain.has(&["Old installer", "0.19.0 is installed"]);
+    explain.has(&["   app.deb  ●", "0.19.0 is installed"]);
 }
 
 #[test]
@@ -1183,7 +1189,7 @@ fn a_scan_has_a_row_for_what_is_in_use() {
     scan.has(&[
         "Safe 2 MB",
         "          9 MB   In use, 3 items               Used by\n",
-        "          4 MB   │ Rust build output           sleep ",
+        "          4 MB   │ Rust build output, old-app  sleep ",
         "~/.npm/_cacache\n",
     ]);
     let at = |text: &str| scan.text.find(text).unwrap();
@@ -1225,7 +1231,7 @@ fn a_scan_has_a_row_for_what_is_in_use() {
             "!  This can't be ticked. Enter says why.\n",
             "!  Programs have them open, so they stay for now.\n",
             "          9 MB ▼ In use, 3 items ",
-            " ›        4 MB   │ Rust build output ",
+            " ›        4 MB   │ Rust build output, old-app ",
             quit,
             "In use by sleep",
         ]);
@@ -1350,7 +1356,7 @@ fn one_folder_has_its_own_list() {
     for (words, name) in [
         (
             "clean ~/dev/old-app/target",
-            "[!]    4 MB   Rust build output ",
+            "[!]    4 MB   Rust build output, old-app ",
         ),
         ("clean ~/dev/old-app", "[!]    4 MB   target "),
     ] {
@@ -1541,19 +1547,15 @@ fn long_names_are_shortened_in_what_stays() {
     let shown = demo.show(&restore, Some(60), &[]).text;
     let (_, names) = shown.split_once(", 3 items\n").unwrap();
     let all = names.split_whitespace().collect::<Vec<_>>().join(" ");
-    let all: Vec<_> = all
-        .split([','])
-        .flat_map(|part| part.split(" and "))
-        .collect();
-    assert_eq!(all.len(), 3, "{shown}");
-    for name in all {
-        assert!(name.contains('…') && width_of(name.trim()) <= 40, "{shown}");
-    }
-    // The same name twice says nothing, so these have their paths.
-    assert!(!names.contains("Twice"), "{shown}");
+    let (twice, long_one) = all.rsplit_once(" and ").unwrap();
+    assert!(
+        long_one.contains('…') && width_of(long_one) <= 40,
+        "{shown}"
+    );
+    assert_eq!(twice, "Twice, a, Twice, b");
     // Whole for a script.
     assert!(demo.plain(&format!("{clean} --yes")).is_done);
-    demo.plain(&restore).has(&[long, &folder]);
+    demo.plain(&restore).has(&[long]);
 }
 
 #[test]
@@ -1954,35 +1956,39 @@ fn s_sorts_and_ticks_stay_and_a_new_list_starts_with_what_is_safe() {
 #[test]
 fn a_folder_in_the_trash_opens_only_to_look_and_s_sorts_it() {
     let mut demo = Demo::with_rules(&rules_for_filled(""));
-    demo.add("f10/large", 3_000_000);
-    demo.add("f10/small", 5_000);
-    assert!(demo.plain("clean --yes f10").is_done);
+    demo.add(".config/Code/CachedExtensionVSIXs/large", 3_000_000);
+    demo.add(".config/Code/CachedExtensionVSIXs/small", 5_000);
+    assert!(demo.plain("clean --yes vs-code-downloads").is_done);
     demo.add("f11/a", 1_000_000);
     demo.engine.now = || SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs() as i64;
     assert!(demo.plain("clean --yes f11").is_done);
-    // Item 10 is the largest, so it is the first after s.
+    // VS Code is the largest, so it is the first after s.
     let shown = demo.show(
         "trash",
         Some(100),
         &[SORT, Key::Right, Key::Down, SPACE, LEAVE],
     );
-    shown.has(&["Moved ↓", "Size ↓", "[ ]    3 MB ▶ Item 10 "]);
+    shown.has(&["Moved ↓", "Size ↓", "[ ]    3 MB ▶ VS Code downloads "]);
     let last = &shown.text[shown.text.rfind("Size ↓").unwrap()..];
     for part in [
-        "   [ ]    3 MB ▼ Item 10 ",
+        "   [ ]    3 MB ▼ VS Code downloads ",
         " ›        3 MB   │ large ",
         "          8 kB   │ small ",
-        "   ~/f10/large\n",
+        "   ~/.config/Code/CachedExtensionVSIXs/large\n",
         "→ opens, Space ticks, r restores, d deletes for good, s sorts, q leaves",
     ] {
         assert!(last.contains(part), "no {part:?} in {last}");
     }
+    // A scan doesn't open this one, so the Trash doesn't either.
+    assert!(last.contains("  Item 11 ") && !last.contains("▶"), "{last}");
     // Nothing in it can be ticked, so there is nothing to restore.
     assert!(!last.contains("[✓]") && !last.contains('┃'), "{last}");
     // From inside it closes too, and then a tick is for all of it.
     let keys = [SORT, Key::Right, Key::Down, Key::Left, SPACE, LEAVE];
-    demo.show("trash", Some(100), &keys)
-        .has(&[" › [✓]    3 MB ▶ Item 10 ", "┃ r restores 1 item, 3 MB"]);
+    demo.show("trash", Some(100), &keys).has(&[
+        " › [✓]    3 MB ▶ VS Code downloads ",
+        "┃ r restores 1 item, 3 MB",
+    ]);
 }
 
 /// All that a scan looked at is in the list or in what stays, also from the saved scan.
@@ -2139,7 +2145,7 @@ fn names_with_codes_never_reach_the_terminal() {
     assert!(!shown.text.contains('\u{202e}') && !demo.path("Games").join(name).exists());
 }
 
-/// Two items with the same name are called by their paths in the question.
+/// Two projects are called by their names in the question too.
 #[test]
 fn equal_names_are_told_apart_before_the_yes() {
     let demo = Demo::new();
@@ -2147,8 +2153,8 @@ fn equal_names_are_told_apart_before_the_yes() {
     demo.add("dev/new-app/target/a", 5_000_000);
     let keys = [SPACE, Key::Down, SPACE, CLEAN, LEAVE];
     demo.show("clean new-app old-app", Some(100), &keys).has(&[
-        "5 MB   ~/dev/new-app/target\n",
-        "4 MB   ~/dev/old-app/target\n",
+        "5 MB   Rust build output, new-app\n",
+        "4 MB   Rust build output, old-app\n",
     ]);
 }
 

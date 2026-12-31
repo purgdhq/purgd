@@ -501,7 +501,7 @@ fn each_byte_counts_once_and_an_old_installer_is_listed_once() {
         (names, sums, [report.review.items, report.duplicates.items])
     };
     let (installer, copy) = (sums(b"?"), sums(DEB));
-    assert_eq!(installer.0, ["Old installer"]);
+    assert_eq!(installer.0, ["a.deb"]);
     assert_eq!(copy.0, ["Possible duplicate"]);
     assert_eq!(installer.1, copy.1);
     assert_eq!((installer.2, copy.2), ([1, 0], [0, 1]));

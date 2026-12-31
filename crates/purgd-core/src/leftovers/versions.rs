@@ -34,7 +34,7 @@ pub(crate) struct Tool {
     names: Option<String>,
     /// Files in a project that name a version.
     pub pins: Vec<String>,
-    entry: Entry,
+    pub entry: Entry,
 }
 
 /// A tool, and a folder that it keeps its versions in for this user.

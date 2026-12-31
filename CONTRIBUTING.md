@@ -26,6 +26,7 @@ Every place that purgd knows is an entry in `crates/purgd-core/catalog.toml`. Th
 ```toml
 [[entry]]
 name = "Cargo packages"
+kind = "Package caches"
 path = "~/.cargo/registry"
 verdict = "safe-if"
 what = "Rust packages that Cargo downloaded"
@@ -33,6 +34,8 @@ if-removed = "Downloaded again on the next build. Until then you can't build wit
 comes-back = true
 condition = "Only when no Rust project is building"
 ```
+
+`kind` is the group that it has in the list. Pick one that is there, or `none`.
 
 Pick the most careful verdict that is true:
 

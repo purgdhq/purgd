@@ -151,7 +151,7 @@ impl Found<'_> {
     /// What people see of a finding.
     pub fn item<'f>(&self, finding: &'f Finding) -> Item<'f> {
         let (entry, path) = (&finding.entry, &finding.path);
-        let same_name = |other: &&Entry| other.name == entry.name;
+        let same_name = |other: &&Entry| other.name == finding.plain_name();
         // Alone, the name of these could mean another place next time.
         let is_vague = finding.source != Source::BuiltIn
             || !entry.path.is_exact()
@@ -177,7 +177,7 @@ impl Found<'_> {
         let can_be_locked = matches!(group, Group::Immovable | Group::Unknown);
         let can_open = matches!(finding.about, Some(About::Folder(_)));
         Item {
-            id: match slug(&entry.name) {
+            id: match slug(finding.plain_name()) {
                 // Its name could also mean something that purgd knows.
                 _ if is_unknown => shown(path, &self.engine.home.path),
                 name if is_vague => format!("{name}:{}", inside.unwrap_or(path).display()),

@@ -16,6 +16,7 @@ use crate::failure::shown;
 use crate::hidden::{self, Hidden};
 use crate::leftovers::versions::{self, is_pin, is_version, old_versions};
 use crate::leftovers::{self, Places};
+use crate::names::tell_apart;
 use crate::platform::{Home, MountKind, OpenFiles, mount_holding};
 use crate::unknown::{Lock, Rows, Show};
 use crate::walker::{Scan, Walk, user_homes};
@@ -270,6 +271,7 @@ impl Engine {
         assessment.pins = pins.unwrap_or_default();
         lock_what_changed(&mut assessment, began);
         let smaller = leave_out(&mut assessment, show, bytes, is_wanted);
+        tell_apart(&mut assessment.findings, &self.home.path);
         downloads_in_use.retain(|path, _| is_wanted(path));
         let not_compared = left_out.not_compared.into_iter();
         let not_compared = not_compared.filter(|(folder, _)| is_wanted(&scan.path(*folder)));

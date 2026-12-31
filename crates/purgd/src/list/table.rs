@@ -243,7 +243,7 @@ impl List<'_> {
         }
         // There the row only has a path.
         let what = match self.is_folder && self.tree.is_offered(i) {
-            true => format!("{}, ", self.tree.finding(i).entry.name),
+            true => format!("{}, ", finding.plain_name()),
             false => String::new(),
         };
         let is_locked = match &node.what {

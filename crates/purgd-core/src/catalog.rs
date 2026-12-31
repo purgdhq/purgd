@@ -1,3 +1,4 @@
+mod kinds;
 mod pattern;
 mod places;
 mod rules;
@@ -15,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::assess::Build;
 use crate::copies::Copies;
 use crate::downloads::Downloads;
-use crate::leftovers::versions::{Placed, Tool};
+use crate::leftovers::versions::{Placed, Tool, is_version};
 use crate::platform::{Family, is_hidden};
+use kinds::Kind;
 pub use pattern::Pattern;
 pub(crate) use pattern::{Part, is_like};
 pub use rules::RulesError;
@@ -57,6 +59,8 @@ pub enum Clean {
 #[serde(rename_all(deserialize = "kebab-case"))]
 pub struct Entry {
     pub name: String,
+    /// In a list, those of the same one are in a group. `None` if this is never in one.
+    pub kind: Option<String>,
     #[serde(skip_serializing)]
     pub path: Pattern,
     #[serde(skip_serializing)]
@@ -68,7 +72,8 @@ pub struct Entry {
     #[serde(skip_serializing)]
     pub clean: Clean,
     pub tool_command: Option<String>,
-    /// Whether the app does well without any one of the things right inside. Then each can go alone.
+    /// Whether the app does well without any one of the things right inside, and people can read
+    /// their names. Then each can go alone.
     #[serde(skip_serializing)]
     pub in_parts: bool,
     #[serde(skip_serializing)]
@@ -113,6 +118,7 @@ pub(crate) struct BuiltIn {
     app_places: Vec<Pattern>,
     #[serde(rename = "image-places")]
     image_places: Vec<Pattern>,
+    kind: Vec<Kind>,
     sensitive: Vec<Sensitive>,
     pub entry: Vec<Entry>,
     pub build: Vec<Build>,
@@ -144,7 +150,7 @@ pub(crate) struct Leftovers {
 }
 
 pub(crate) static BUILT_IN: LazyLock<BuiltIn> = LazyLock::new(|| {
-    toml::from_str(include_str!("../catalog.toml")).expect("tests check the built-in catalog")
+    BuiltIn::read(include_str!("../catalog.toml")).expect("tests check the built-in catalog")
 });
 
 /// The last part of each has the names.
@@ -354,6 +360,21 @@ impl Catalog {
             let is_protected = found.entry.verdict() == Verdict::Protected;
             is_protected && !found.is_user_rule && !found.entry.is_main_folder()
         })
+    }
+
+    /// Whether the Trash shows what was in this folder: nothing private, and otherwise as in a
+    /// scan. `name` is what purgd called it, as a project is no longer there to tell.
+    pub(crate) fn opens(&self, folder: &Path, name: Option<&str>) -> bool {
+        let is_built = name.is_some_and(|name| {
+            let mut builds = BUILT_IN.build.iter();
+            builds.any(|build| name.starts_with(&build.entry.name))
+        });
+        let known = self.find(folder).filter(|found| {
+            let entry = found.entry;
+            !entry.verdict().stays() && !entry.is_main_folder()
+        });
+        let opens = known.is_none_or(|found| found.entry.in_parts && found.folder == folder);
+        opens && !is_built && !is_version(self, folder) && !self.is_private(folder)
     }
 
     /// Where people keep AppImages.

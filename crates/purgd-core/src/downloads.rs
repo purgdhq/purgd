@@ -20,7 +20,7 @@ use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Entry, is_like};
 use crate::clean::open_quietly;
 use crate::dpkg::Status;
-use crate::leftovers::Places;
+use crate::leftovers::{Places, filled};
 use crate::platform::{FileId, OpenFiles, id_of, on_disk};
 use crate::walker::{DAY, Scan, last_change};
 
@@ -34,17 +34,17 @@ pub(crate) struct Downloads {
     synced_with: Vec<String>,
     /// Names of such folders, if the program leaves nothing in them.
     synced_names: Vec<String>,
-    installer: Vec<Installer>,
+    pub installer: Vec<Installer>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
-struct Installer {
+pub(crate) struct Installer {
     types: Vec<FileType>,
     /// It can be the app itself, which people keep and start here.
     #[serde(default)]
     is_app: bool,
-    entry: Entry,
+    pub entry: Entry,
 }
 
 /// A name can say anything, so the file must have these bytes too.
@@ -155,12 +155,13 @@ fn old_installers(
         if !is_old && why.is_none() || installer.is_app && may_be_used(download) {
             return None;
         }
-        let mut entry = Cow::Borrowed(&installer.entry);
+        let file = download.name.to_string_lossy();
+        let mut entry = filled(&installer.entry, &[("<file>", &file)]);
         if why.is_some() {
             // Not the `reason` of a finding, as that is why something can't be cleaned.
-            entry.to_mut().condition = why;
+            entry.condition = why;
         }
-        Some(download.finding(entry))
+        Some(download.finding(Cow::Owned(entry)))
     });
     old.collect()
 }

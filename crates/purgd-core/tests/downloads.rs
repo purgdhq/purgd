@@ -39,9 +39,10 @@ fn offered(engine: &Engine) -> Vec<String> {
     let report = found.report();
     let items = report.items.iter();
     let items = items.filter(|item| {
-        ["old-installer:", "old-disk", "unused-"]
+        let kind = item.finding.entry.kind.as_deref();
+        ["Old installers", "Old disk images", "Unused AppImages"]
             .iter()
-            .any(|start| item.id.starts_with(start))
+            .any(|one| kind == Some(one))
     });
     let mut names: Vec<_> = items
         .map(|item| {
@@ -420,7 +421,7 @@ fn it_moves_only_with_a_tick_and_comes_back() {
     engine.clean(&plan, &mut |_| {}).unwrap();
     assert!(!path.exists());
     let trash = engine.trash().unwrap();
-    assert_eq!(trash[0].name.as_deref(), Some("Old installer"));
+    assert_eq!(trash[0].name.as_deref(), Some("a.deb"));
     engine.restore(&[&trash[0]], &mut |_| {}).unwrap();
     assert_eq!(fs::metadata(&path).unwrap().len(), LARGE as u64);
 

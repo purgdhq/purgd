@@ -14,6 +14,7 @@ mod failure;
 pub mod hidden;
 mod key_file;
 pub mod leftovers;
+mod names;
 pub mod platform;
 mod run;
 pub use run::end_agent;

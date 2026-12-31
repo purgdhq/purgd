@@ -45,7 +45,7 @@ pub(crate) struct Copies {
     pub programs: Vec<String>,
     /// What it is once every byte was compared.
     pub exact: String,
-    one: Entry,
+    pub one: Entry,
     /// The row for all copies of a file.
     pub all: Entry,
 }

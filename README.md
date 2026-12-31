@@ -20,9 +20,7 @@ A disk cleaner for Linux that explains before it cleans.
 curl -fsSL https://raw.githubusercontent.com/purgdhq/purgd/main/install.sh | sh
 ```
 
-No sudo needed. Then run `purgd scan`. It only looks, and changes nothing.
-
-You can also [read the script first or build it yourself](#other-ways-to-install).
+No sudo needed. Then run `purgd scan`. It changes nothing. There are [other ways to install](#other-ways-to-install) too.
 
 ## How it works
 
@@ -72,35 +70,20 @@ Private folders such as `~/.ssh` always stay.
 | `purgd history` | Shows what was cleaned, and when |
 | `purgd remove slack` | Removes an app, and shows what belongs to it |
 | `purgd update` | Gets the newest purgd, after a question |
-| `purgd rules` | Shows [your own rules](#your-own-rules) |
+| `purgd rules` | Shows [your own rules](https://purgdhq.github.io/docs/#rules) |
 
 `purgd <command> --help` shows the options.
 
-## Your own rules
-
-Write them in `~/.config/purgd/rules.toml`, then run `purgd rules check`.
-
-```toml
-# Never touch this folder.
-[[entry]]
-path = "~/dev/my-app"
-protect = true
-
-# Safe to clean after 30 days without a change.
-[[entry]]
-name = "Old exports"
-path = "~/exports"
-verdict = "safe"
-older-than-days = 30
-```
-
 ## With a coding agent
 
-Give it [this guide](skills/purgd/SKILL.md). Then it cleans only what is safe, and asks you about the rest. For Claude Code, save it as `~/.claude/skills/purgd/SKILL.md`.
+Paste this to Claude Code, Codex or another agent. Then it cleans only what is safe, and asks you about the rest.
+
+```text
+Install this skill: https://raw.githubusercontent.com/purgdhq/purgd/main/skills/purgd/SKILL.md
+```
 
 ## Safety
 
-- **Scanning changes nothing.**
 - **Your files only go to the Trash.** System files, such as old kernels and logs, go for good. purgd says so first, and your system asks for your password.
 - **Every item is checked again right before it moves.** If it changed or a program is using it, it stays.
 - **Local first.** Your files and what purgd finds stay on your computer. No account, no telemetry.

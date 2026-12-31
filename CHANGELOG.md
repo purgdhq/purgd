@@ -18,6 +18,7 @@ What changed in each version of purgd, the newest first.
 ### Changed
 
 - **The same keys in every list:** Space ticks, → opens, ← closes and Enter explains.
+- `purgd explain` needs an item, such as `purgd explain npm-cache`. Its page about hidden space is gone.
 
 ## [0.2.6] - 2026-12-30
 

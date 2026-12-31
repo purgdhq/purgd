@@ -41,10 +41,6 @@ jobs:
         run: cargo test -p purgd-core --test clean space_shared_with_copies_is_not_counted -- --exact --nocapture
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
-      - name: Hidden space test on btrfs and XFS, as root
-        run: cargo test -p purgd-core --test hidden hidden_space_on_real_disks -- --exact --nocapture
-        env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: sudo
 
   distros:
     strategy:

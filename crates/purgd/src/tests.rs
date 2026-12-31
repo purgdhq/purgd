@@ -211,7 +211,7 @@ fn each_command_shows_its_items() {
             &[
                 "   Safe 7 MB   Needs a look 4 MB   Unknown 11 MB\n",
                 "[✓]    3 MB   npm cache ",
-                "[!]    4 MB   Rust build output, old-app ",
+                "[!]    4 MB   Rust build output (old-app) ",
                 "          9 MB   Documents ",
                 "~/dev/old-app/target\n",
                 "You can free 7 MB with purgd clean\n",
@@ -287,7 +287,7 @@ fn clean_without_a_terminal_only_shows_the_plan() {
     assert!(!shown.is_done && demo.path(".npm/_cacache/a").exists());
     shown.has(&[
         "[✓]    3 MB   npm cache",
-        "[!]    4 MB   Rust build output, old-app",
+        "[!]    4 MB   Rust build output (old-app)",
     ]);
 }
 
@@ -481,7 +481,7 @@ fn a_whole_clean() {
     }
     shown.has(&[
         " › [ ]    3 MB   npm cache",
-        "[!]    4 MB   Rust build output, old-app",
+        "[!]    4 MB   Rust build output (old-app)",
         "Move 3 items, 4 MB to",
         "✓  Moved 4 MB, 3 items to the Trash",
     ]);
@@ -490,7 +490,7 @@ fn a_whole_clean() {
     // Also right after a scan, and also if it is named: it starts unticked.
     demo.show("clean old-app", Some(100), &[SPACE, CLEAN, YES])
         .has(&[
-            "[!]    4 MB   Rust build output, old-app",
+            "[!]    4 MB   Rust build output (old-app)",
             "Move 1 item, 4 MB to",
         ]);
     assert!(!demo.path("dev/old-app/target").exists());
@@ -1188,8 +1188,8 @@ fn a_scan_has_a_row_for_what_is_in_use() {
     let scan = demo.plain("scan");
     scan.has(&[
         "Safe 2 MB",
-        "          9 MB   In use, 3 items               Used by\n",
-        "          4 MB   │ Rust build output, old-app  sleep ",
+        "          9 MB   In use, 3 items                Used by\n",
+        "          4 MB   │ Rust build output (old-app)  sleep ",
         "~/.npm/_cacache\n",
     ]);
     let at = |text: &str| scan.text.find(text).unwrap();
@@ -1231,7 +1231,7 @@ fn a_scan_has_a_row_for_what_is_in_use() {
             "!  This can't be ticked. Enter says why.\n",
             "!  Programs have them open, so they stay for now.\n",
             "          9 MB ▼ In use, 3 items ",
-            " ›        4 MB   │ Rust build output, old-app ",
+            " ›        4 MB   │ Rust build output (old-app) ",
             quit,
             "In use by sleep",
         ]);
@@ -1356,7 +1356,7 @@ fn one_folder_has_its_own_list() {
     for (words, name) in [
         (
             "clean ~/dev/old-app/target",
-            "[!]    4 MB   Rust build output, old-app ",
+            "[!]    4 MB   Rust build output (old-app) ",
         ),
         ("clean ~/dev/old-app", "[!]    4 MB   target "),
     ] {
@@ -1552,7 +1552,7 @@ fn long_names_are_shortened_in_what_stays() {
         long_one.contains('…') && width_of(long_one) <= 40,
         "{shown}"
     );
-    assert_eq!(twice, "Twice, a, Twice, b");
+    assert_eq!(twice, "Twice (a), Twice (b)");
     // Whole for a script.
     assert!(demo.plain(&format!("{clean} --yes")).is_done);
     demo.plain(&restore).has(&[long]);
@@ -2153,8 +2153,8 @@ fn equal_names_are_told_apart_before_the_yes() {
     demo.add("dev/new-app/target/a", 5_000_000);
     let keys = [SPACE, Key::Down, SPACE, CLEAN, LEAVE];
     demo.show("clean new-app old-app", Some(100), &keys).has(&[
-        "5 MB   Rust build output, new-app\n",
-        "4 MB   Rust build output, old-app\n",
+        "5 MB   Rust build output (new-app)\n",
+        "4 MB   Rust build output (old-app)\n",
     ]);
 }
 

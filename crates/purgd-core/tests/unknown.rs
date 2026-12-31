@@ -786,9 +786,9 @@ fn a_project_is_in_the_name_of_what_was_built() {
     assert_eq!(
         known,
         [
-            ("Rust build output, dev/harbor", built),
-            ("Rust build output, old/harbor", built),
-            ("Rust build output, tides", built),
+            ("Rust build output (dev/harbor)", built),
+            ("Rust build output (old/harbor)", built),
+            ("Rust build output (tides)", built),
             ("pip cache", Some("Package caches")),
         ]
     );

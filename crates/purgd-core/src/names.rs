@@ -1,4 +1,4 @@
-//! Tells things with the same name apart: "Rust build output, harbor".
+//! Tells things with the same name apart: "Rust build output (harbor)".
 
 use std::collections::HashMap;
 use std::path::{Component, Path};
@@ -52,7 +52,7 @@ pub(crate) fn tell_apart(findings: &mut [Finding], home: &Path) {
         for (i, end) in all.iter().zip(ends(places.collect())) {
             let finding = &mut findings[*i];
             let entry = finding.entry.to_mut();
-            entry.name = format!("{}, {end}", entry.name);
+            entry.name = format!("{} ({end})", entry.name);
             finding.apart = Some(end);
         }
     }

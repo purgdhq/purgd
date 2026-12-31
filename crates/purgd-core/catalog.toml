@@ -19,7 +19,8 @@
 #             them. Left out, it only goes whole.
 #             Left out too if the names inside say nothing to people.
 # kind        Which [[kind]] it is one of, or "none" if it is never in a group. Everything that
-#             purgd can move needs one.
+#             purgd can move needs one. Space on a group ticks all of it, so what takes the
+#             user's own work with it is "none", unless the name of the group says so.
 # families    Only on these distros: apt, dnf, pacman. All, if left out.
 
 # Where apps keep their settings and data, each in a folder of its own, also where the user moved
@@ -81,7 +82,7 @@ what = "Browsers that are only there to test websites"
 
 [[kind]]
 name = "Editors and coding assistants"
-what = "What your editors and coding assistants downloaded, made or saved"
+what = "What your editors and coding assistants downloaded, or made to work faster"
 
 [[kind]]
 name = "Browser caches"
@@ -101,7 +102,7 @@ what = "Models and data for AI programs"
 
 [[kind]]
 name = "Games and Windows programs"
-what = "What games and programs for Windows downloaded, made or saved"
+what = "What games and programs for Windows downloaded or made"
 
 [[kind]]
 name = "Virtual machines"
@@ -302,7 +303,7 @@ families = ["pacman"]
 
 [[entry]]
 name = "yay build files"
-kind = "Package caches"
+kind = "none"
 path = "~/.cache/yay"
 verdict = "review"
 what = "Packages from the AUR that yay downloaded and built, with your changes to their build files"
@@ -313,7 +314,7 @@ condition = "Only you know whether you changed something in there"
 
 [[entry]]
 name = "paru build files"
-kind = "Package caches"
+kind = "none"
 path = "~/.cache/paru"
 verdict = "review"
 what = "Packages from the AUR that paru downloaded and built, with your changes to their build files"
@@ -692,7 +693,7 @@ condition = "Only you know whether everything in there can still be downloaded"
 
 [[entry]]
 name = "Maven packages"
-kind = "Package caches"
+kind = "none"
 path = "~/.m2/repository"
 verdict = "review"
 what = "Packages that Maven downloaded, and those you installed yourself"
@@ -1065,7 +1066,7 @@ comes-back = true
 
 [[entry]]
 name = "Gradle versions"
-kind = "Package caches"
+kind = "none"
 path = "~/.gradle/wrapper/dists"
 verdict = "review"
 what = "Versions of Gradle that your projects downloaded"
@@ -1075,7 +1076,7 @@ condition = "Only you know whether you changed settings in there"
 
 [[entry]]
 name = "Maven versions"
-kind = "Package caches"
+kind = "none"
 path = "~/.m2/wrapper/dists"
 verdict = "review"
 what = "Versions of Maven that your projects downloaded"
@@ -1537,7 +1538,7 @@ condition = "Only when Firefox isn't running"
 
 [[entry]]
 name = "App cache"
-kind = "App caches"
+kind = "none"
 path = "~/.var/app/*/cache"
 verdict = "review"
 what = "Files that a Flatpak app keeps to start and run faster"
@@ -1751,7 +1752,7 @@ condition = "Only you know whether the app keeps more than a cache there"
 
 [[entry]]
 name = "App web cache"
-kind = "App caches"
+kind = "none"
 path = "~/.config/*/Service Worker/CacheStorage"
 verdict = "review"
 what = "What an app saved to work without internet"
@@ -1858,7 +1859,7 @@ comes-back = false
 
 [[entry]]
 name = "Claude Code sessions"
-kind = "Editors and coding assistants"
+kind = "none"
 path = "~/.claude/projects"
 verdict = "review"
 what = "Your past sessions"
@@ -1875,7 +1876,7 @@ comes-back = false
 
 [[entry]]
 name = "Codex sessions"
-kind = "Editors and coding assistants"
+kind = "none"
 path = "~/.codex/sessions"
 verdict = "review"
 what = "Your past sessions"
@@ -1942,7 +1943,7 @@ in-parts = true
 
 [[entry]]
 name = "VS Code project data"
-kind = "Editors and coding assistants"
+kind = "none"
 path = "~/.config/Code/User/workspaceStorage"
 verdict = "review"
 what = "What VS Code and its extensions remember about each project"
@@ -1961,7 +1962,7 @@ condition = "Only when no program that uses Copilot is running"
 
 [[entry]]
 name = "JetBrains cache"
-kind = "Editors and coding assistants"
+kind = "none"
 path = "~/.cache/JetBrains"
 verdict = "review"
 what = "Indexes, caches and Local History of IntelliJ, PyCharm and others"
@@ -1981,7 +1982,7 @@ comes-back = false
 
 [[entry]]
 name = "Android Studio cache"
-kind = "Editors and coding assistants"
+kind = "none"
 path = "~/.cache/Google/AndroidStudio*"
 verdict = "review"
 what = "Indexes, caches, logs and Local History of Android Studio"
@@ -2162,7 +2163,7 @@ condition = "Only when Bottles isn't running"
 
 [[entry]]
 name = "Windows folders from Heroic"
-kind = "Games and Windows programs"
+kind = "none"
 path = "~/Games/Heroic/Prefixes"
 verdict = "review"
 what = "What your games need to run, and what they saved"

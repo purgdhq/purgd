@@ -240,7 +240,10 @@ impl<'a> Finding<'a> {
     /// Its name without the end that tells it apart.
     pub fn plain_name(&self) -> &str {
         let end = self.apart.as_deref();
-        let name = end.and_then(|end| self.entry.name.strip_suffix(end)?.strip_suffix(", "));
+        let name = end.and_then(|end| {
+            let name = self.entry.name.strip_suffix(')')?;
+            name.strip_suffix(end)?.strip_suffix(" (")
+        });
         name.unwrap_or(&self.entry.name)
     }
 

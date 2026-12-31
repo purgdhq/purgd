@@ -46,7 +46,7 @@ You see what goes and its size. Nothing moves until you say yes.
 
 ### 4. Undo
 
-Everything goes to your Trash. Bring it back, or delete it for good to free the space.
+Your files go to the Trash. Bring them back, or delete them for good to free the space.
 
 <img src="docs/images/trash.png" alt="purgd trash: the items that purgd moved, ready to restore" width="640">
 
@@ -56,9 +56,9 @@ Everything goes to your Trash. Bring it back, or delete it for good to free the 
 |---|---|---|
 | **Safe** (green) | Comes back by itself, such as a package cache | Yes |
 | **Needs a look** (amber) | You may still need it, such as build output or an old installer | Never |
-| **Unknown** (white) | purgd can't tell, such as your own folders | Never |
+| **Unknown** (grey) | purgd can't tell, such as your own folders | Never |
 
-Apps, system files and private folders such as `~/.ssh` always stay.
+Private folders such as `~/.ssh` always stay.
 
 ## Commands
 
@@ -67,6 +67,7 @@ Apps, system files and private folders such as `~/.ssh` always stay.
 | `purgd scan` | Shows what takes space, to choose and clean |
 | `purgd explain <item>` | Says what an item is, and what happens if it goes |
 | `purgd clean` | Cleans from your last scan, after you say yes |
+| `purgd clean duplicates` | Shows files you have more than once. One always stays |
 | `purgd trash` | Restores what purgd moved, or deletes it for good |
 | `purgd history` | Shows what was cleaned, and when |
 | `purgd remove slack` | Removes an app, and shows what belongs to it |
@@ -100,7 +101,7 @@ Give it [this guide](skills/purgd/SKILL.md). Then it cleans only what is safe, a
 ## Safety
 
 - **Scanning changes nothing.**
-- **Cleaning only moves things to the Trash,** and only from your home folder.
+- **Your files only go to the Trash.** System files, such as old kernels and logs, go for good. purgd says so first, and your system asks for your password.
 - **Every item is checked again right before it moves.** If it changed or a program is using it, it stays.
 - **Local first.** Your files and what purgd finds stay on your computer. No account, no telemetry.
 

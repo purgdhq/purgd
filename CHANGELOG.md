@@ -6,7 +6,9 @@ What changed in each version of purgd, the newest first.
 
 ### Added
 
-- **Remove apps** with `purgd remove slack`, and see what else belongs to them. For apt, dnf, pacman, Flatpak, Snap and AppImages.
+- **Remove apps** with `purgd remove slack`, and see what else belongs to them. For apt, dnf, pacman, Flatpak, Snap, AppImages and apps from install scripts.
+- **Clean system files:** old kernels, old logs, crash reports, downloaded packages, old snap versions and unused Flatpak runtimes. They go for good, after your password.
+- **Kept by your apps** shows how much each app keeps, and how to remove it.
 - **Find what removed apps left** with `purgd remove`.
 - **Find duplicates** with `purgd clean duplicates`. You choose which go, and one always stays.
 - **Update** with `purgd update`. purgd tells you when there is a new version.
@@ -18,6 +20,7 @@ What changed in each version of purgd, the newest first.
 ### Changed
 
 - **The same keys in every list:** Space ticks, → opens, ← closes and Enter explains.
+- `purgd clean` shows your last scan at once.
 - `purgd explain` needs an item, such as `purgd explain npm-cache`. Its page about hidden space is gone.
 
 ## [0.2.6] - 2026-12-30

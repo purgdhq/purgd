@@ -14,6 +14,7 @@ use std::{env, mem, thread};
 
 use clap::Parser;
 use purgd_core::engine::Failure;
+use purgd_core::platform::OpenFiles;
 use purgd_fixtures::{Fixture, start};
 use rusqlite::Connection;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -109,11 +110,19 @@ fn inside() {
             if without.is_some() {
                 dup2_stdin(File::open("/dev/null").unwrap()).unwrap();
             }
-            let words = without.unwrap_or(words).split(' ');
+            let words = without.unwrap_or(words);
+            let slowly = words.strip_prefix("slowly: ");
+            let words = slowly.unwrap_or(words).split(' ');
             let words = ["purgd"].into_iter().chain(words);
             let cli = Cli::try_parse_from(words).unwrap();
             screen.options = cli.options;
-            let engine = Demo::engine_in(root.into());
+            let mut engine = Demo::engine_in(root.into());
+            if slowly.is_some() {
+                engine.open_files = || {
+                    thread::sleep(Duration::from_secs(1));
+                    OpenFiles::current()
+                };
+            }
             let result = obey(&cli.command.unwrap(), &engine, &mut screen);
             leave(result, screen)
         }
@@ -674,6 +683,55 @@ fn what_was_typed_before_the_question_is_no_answer() {
         assert!(left.last().unwrap().ends_with("Nothing was moved."));
         assert!(demo.path(".npm/_cacache/a").exists());
     }
+}
+
+/// The picture of the question is there at once, and nothing in it moves when the buttons come.
+#[test]
+fn a_question_is_shown_while_it_is_checked() {
+    let demo = long_demo();
+    demo.plain("scan");
+    for (columns, rows) in [(100, 40), (80, 24), (50, 20)] {
+        let start = || {
+            let mut session = Session::purgd(&demo, "slowly: clean", columns, rows);
+            session.wait_for("Checking them");
+            session
+        };
+        let mut session = start();
+        let before = session.terminal.text();
+        assert!(!before.contains("to the Trash?"), "{before}");
+        // Nobody saw a button yet.
+        session.press("\r");
+        session.wait_for("to the Trash?");
+        let after = session.terminal.text();
+        let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        let (before, after) = (lines(&before), lines(&after));
+        let at = after
+            .iter()
+            .position(|line| line.starts_with("?  Move"))
+            .unwrap();
+        assert_eq!(before[..at], after[..at]);
+        assert!(before[at].ends_with("Checking them"), "{before:#?}");
+        session.press("q");
+        assert_eq!(session.end().1, ["Nothing was moved."]);
+
+        // Esc only ends the check.
+        let mut session = start();
+        session.press(ESCAPE);
+        session.wait_for("c cleans");
+        session.press("c");
+        session.wait_for("to the Trash?");
+        session.press(CTRL_C);
+        assert_eq!(session.end().0.code(), Some(130));
+
+        let mut session = start();
+        session.press(CTRL_C);
+        let (status, left) = session.end();
+        assert_eq!(
+            (status.code(), &*left.join("\n")),
+            (Some(130), "Nothing was moved.")
+        );
+    }
+    assert!(demo.path(".npm/_cacache/a").exists());
 }
 
 /// Nothing empty may come between the first picture and the last.

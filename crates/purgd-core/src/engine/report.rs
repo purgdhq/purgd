@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use serde::Serialize;
 
@@ -15,7 +14,6 @@ use crate::clean::CANNOT_READ;
 use crate::downloads::InUse;
 use crate::failure::shown;
 use crate::platform::id_of;
-use crate::store::SavedScan;
 use crate::unknown::{self, HAS_TO_STAY, Lock, ONLY_INSIDE, UNREAD};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -262,35 +260,6 @@ impl Found<'_> {
             items: places.len(),
             bytes: self.assessment.freed(places),
         }
-    }
-
-    /// Keeps where the items are, for the next clean, and of everything also the totals, to compare
-    /// with later. Not of a scan that was stopped or that looked at the places of another one.
-    pub fn save(&self, report: &Report) -> Result<()> {
-        if self.saved.is_some() || self.engine.stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        let store = self.engine.store()?;
-        let items = report.items.iter().enumerate().filter(|(i, item)| {
-            let is_kept = !item.is_small() && Some(*i) != report.trash;
-            let is_of_app = || unknown::app_folder(&item.finding.path, &self.engine.catalog);
-            !item.finding.verdict.stays()
-                || item.finding.is_main_folder()
-                || is_kept && is_of_app().is_some()
-        });
-        let items = items.map(|(_, item)| &item.finding.path);
-        store.save_scan(&SavedScan {
-            folder: self.folder.clone(),
-            time: (self.engine.now)(),
-            knowledge: self.engine.catalog.fingerprint(),
-            items: items.chain(&self.assessment.pins).cloned().collect(),
-        })?;
-        if self.folder.as_os_str().is_empty() {
-            let (_, used) = self.engine.used();
-            let (safe, review) = (report.safe.bytes, report.review.bytes);
-            store.add_scan(used, safe, review, report.kept_bytes)?;
-        }
-        Ok(())
     }
 
     pub fn rules(&self) -> Vec<Rule> {

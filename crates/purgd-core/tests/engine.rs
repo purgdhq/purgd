@@ -122,12 +122,6 @@ fn a_clean_contains_what_is_safe_or_what_was_named() {
 
     // A folder around all of them is none of them.
     assert_eq!(report.look_up("/", &engine.home.path).unwrap(), None);
-
-    // What the plan counts less is less in every sum.
-    let freed = |item: usize| report.items[item].finding.freed;
-    let all = [(npm, freed(npm) - 1_000_000), (pip, freed(pip))];
-    assert_eq!(found.bytes(&all), freed(npm) + freed(pip) - 1_000_000);
-    assert_eq!(found.bytes(&all[1..]), freed(pip));
 }
 
 /// Safety rules 5 and 6 hold in the Trash too.
@@ -208,7 +202,9 @@ fn only_what_purgd_moved_is_ours() {
     }
     let found = engine.scan(&|_| {}).unwrap();
     let choice = found.report().choose(&[], false);
-    let plan = found.plan(&choice.items.into_iter().collect(), false);
+    let plan = found
+        .plan(&choice.items.into_iter().collect(), false)
+        .unwrap();
     engine.clean(&plan, &mut |_| {}).unwrap();
 
     let all = engine.trash().unwrap();
@@ -280,15 +276,12 @@ fn items_are_in_the_order_of_their_paths() {
 
     // The file with two names is only free again if both go.
     let file = common::disk(&me.join(".npm/_cacache/a"));
-    let ready = |items: &[usize]| -> Vec<_> {
-        let items = items.iter();
-        items
-            .map(|item| (*item, report.items[*item].finding.freed))
-            .collect()
-    };
-    let alone = found.bytes(&ready(&[npm])) + found.bytes(&ready(&[inner]));
-    assert_eq!(found.bytes(&ready(&[npm, inner])), alone + file);
-    let plan = found.plan(&[at("~/dev/17/target")].into(), true);
+    let alone = found.freed(&[npm]) + found.freed(&[inner]);
+    assert_eq!(found.freed(&[npm, inner]), alone + file);
+    let plan = found.plan(&[npm, inner].into(), true).unwrap();
+    assert_eq!(plan.freed(|_| true), alone + file);
+    assert_eq!(plan.freed(|i| i == 0) + plan.freed(|i| i == 1), alone);
+    let plan = found.plan(&[at("~/dev/17/target")].into(), true).unwrap();
     assert_eq!(plan.items.len(), 1);
     assert_eq!(
         (&plan.items[0].path, &plan.items[0].step),

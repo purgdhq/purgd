@@ -14,7 +14,7 @@ use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Entry, is_like};
@@ -89,6 +89,7 @@ pub(crate) struct Search<'a> {
     pub stop: &'a AtomicBool,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
 pub(crate) enum InUse {
     Programs(BTreeSet<String>),
     /// As a disk, such as a system image.

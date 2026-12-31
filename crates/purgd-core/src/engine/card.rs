@@ -10,10 +10,10 @@ use std::path::Path;
 
 use serde::{Serialize, Serializer};
 
-use super::{Found, Group, Item, Part, Reason, Result};
-use crate::assess::{Finding, Source};
+use super::{Failure, Found, Group, Item, Part, Reason, Result};
+use crate::assess::Source;
 use crate::catalog::Clean;
-use crate::clean::{CANNOT_READ, NEVER_WHOLE, OUTSIDE, Watch, check_unused};
+use crate::clean::{CANNOT_READ, NEVER_WHOLE, OUTSIDE, Watch, in_use};
 use crate::platform::{is_folder, is_hidden, on_disk};
 use crate::unknown;
 use crate::walker::Scan;
@@ -77,11 +77,6 @@ pub struct HiddenInside {
     pub has_git: bool,
 }
 
-/// As the scan saw it, since there can be millions of files in it.
-fn seen_in_use(finding: &Finding) -> Option<Reason> {
-    Reason::in_use(&finding.in_use)
-}
-
 fn as_text<S: Serializer>(reason: &Option<Reason>, json: S) -> Result<S::Ok, S::Error> {
     reason.as_ref().map(Reason::to_string).serialize(json)
 }
@@ -90,13 +85,21 @@ impl Found<'_> {
     /// Fails if it seemed to be a copy and isn't. `progress` is the one of [`compare`](Self::compare).
     pub fn explain(&self, item: &Item, progress: &dyn Fn(u64)) -> Result<Details> {
         self.compare(item, progress)?;
-        let (findings, finding) = (&self.assessment.findings, item.finding);
-        let place = findings.iter().position(|other| other.path == finding.path);
-        let others = place.map_or(Vec::new(), |place| self.assessment.shared_with(place));
-        let others = others.into_iter().map(|other| match other {
-            Some(other) => findings[other].path.display().to_string(),
-            None => "other folders".to_owned(),
-        });
+        if !self.is_restored() {
+            return self.details(item);
+        }
+        let now = self.again([item.finding.path.clone()].into())?;
+        let at = now.still(item).map_err(Failure::from)?;
+        let details = now.details(&now.item(&now.assessment.findings[at]))?;
+        // Only the whole scan saw the others.
+        Ok(Details {
+            shared_with: self.others_with(item),
+            ..details
+        })
+    }
+
+    fn details(&self, item: &Item) -> Result<Details> {
+        let finding = item.finding;
         let mut details = Details {
             why_not: self.why_not(item),
             in_parts: item.group == Group::Unknown && item.cannot_move.is_some() && !item.is_locked,
@@ -104,25 +107,42 @@ impl Found<'_> {
                 .may_be_duplicate_of
                 .as_ref()
                 .map(|path| path.display().to_string()),
-            shared_with: others.collect(),
+            shared_with: self.others_with(item),
             ..Details::default()
         };
         if finding.source == Source::Unknown {
             details.hidden_inside = self.hidden_inside(&finding.path)?;
         }
-        if finding.about.is_some() || item.group == Group::App {
-            details.in_use = seen_in_use(finding);
-        } else if !matches!(item.group, Group::Kept | Group::System) {
-            let watch = Watch {
-                stop: &self.engine.stop,
-                on_file: &|| {},
-            };
-            details.in_use = check_unused(&finding.path, &self.open, watch).err();
-        }
+        details.in_use = match item.group {
+            Group::App => Reason::in_use(&finding.in_use),
+            Group::Kept | Group::System if finding.about.is_none() => None,
+            _ => {
+                let stop = &self.engine.stop;
+                let watch = Watch {
+                    stop,
+                    ..Watch::default()
+                };
+                in_use(finding, &self.open, watch)
+            }
+        };
         if !matches!(item.group, Group::Kept | Group::System | Group::App) {
             details.inside = self.inside(&finding.path).unwrap_or_default();
         }
         Ok(details)
+    }
+
+    /// The paths of what has names of the same files.
+    fn others_with(&self, item: &Item) -> Vec<String> {
+        let findings = &self.assessment.findings;
+        let place = findings
+            .iter()
+            .position(|other| other.path == item.finding.path);
+        let others = place.map_or(Vec::new(), |place| self.assessment.shared_with(place));
+        let others = others.into_iter().map(|other| match other {
+            Some(other) => findings[other].path.display().to_string(),
+            None => "other folders".to_owned(),
+        });
+        others.collect()
     }
 
     /// The same for something inside an item.
@@ -136,7 +156,7 @@ impl Found<'_> {
                 .clone()
                 .filter(|_| part.cannot_move.is_some()),
             in_parts: part.opens && part.cannot_move.is_some() && !is_locked,
-            in_use: seen_in_use(finding),
+            in_use: Reason::in_use(&finding.in_use),
             ..Details::default()
         };
         // Of what is private only the size is known.

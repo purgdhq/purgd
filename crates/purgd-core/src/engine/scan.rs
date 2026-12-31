@@ -8,12 +8,12 @@ use std::time::Instant;
 
 use super::find::{full_path, slug, starts_with_words};
 use super::{Engine, Failure, Found, Result, SMALL};
-use crate::assess::{Assessment, Source, assess};
+use crate::assess::{Assessment, SameFiles, Source, assess};
 use crate::copies::{self, LeftOut};
 use crate::downloads::{self, InUse, Search};
 use crate::dpkg;
 use crate::failure::shown;
-use crate::leftovers::versions::{self, is_pin, is_version, old_versions};
+use crate::leftovers::versions::{self, is_version, old_versions};
 use crate::leftovers::{self, Places};
 use crate::names::tell_apart;
 use crate::platform::{Home, MountKind, OpenFiles, mount_holding};
@@ -71,29 +71,23 @@ impl Engine {
         Ok(found)
     }
 
-    /// Looks again at every place where the newest scan of this folder, or of everything, found
-    /// something. `None` if there is none from the last day, made with the same rules and purgd.
+    /// The newest scan of everything or of this folder, without looking again. If there is only one
+    /// of more than the folder, that is looked at. `None` if there is none from the last day, made
+    /// with the same rules and purgd.
     pub fn saved(&self, folder: Option<&Path>) -> Result<Option<Found<'_>>> {
         let folder = folder.map(|folder| self.real_path(folder)).transpose()?;
         let folder = folder.unwrap_or_default();
         let knowledge = self.catalog.fingerprint();
-        let Some(saved) = self.store()?.saved_scan(&folder, (self.now)(), knowledge)? else {
+        let scan = self.store()?.saved_scan(&folder, (self.now)(), knowledge)?;
+        let Some(all) = scan.and_then(|scan| self.restored(scan)) else {
             return Ok(None);
         };
-        let (pins, items): (BTreeSet<_>, BTreeSet<_>) = saved
-            .items
-            .into_iter()
-            .partition(|item| is_pin(item) && !item.is_dir());
-        // Inside something that has a row, only that row was saved. Then all of it counts.
-        let is_in_row = items.iter().any(|item| folder.starts_with(item));
-        let items = items.into_iter().filter(|item| item.starts_with(&folder));
-        let items = items.chain(is_in_row.then(|| folder.clone())).collect();
-        let show = match folder.as_os_str().is_empty() {
-            true => Show::Everything,
-            false => Show::Inside(&folder),
-        };
-        let mut found = self.look_at(items, Some(pins), show, &|_| {})?;
-        (found.folder, found.saved) = (folder, Some(saved.time));
+        if all.folder == folder {
+            return Ok(Some(all));
+        }
+        let (items, show) = ([folder.clone()].into(), Show::Inside(&folder));
+        let mut found = self.look_at(items, Some(&all.assessment), show, &|_| {})?;
+        (found.folder, found.saved) = (folder, all.saved);
         Ok(Some(found))
     }
 
@@ -112,12 +106,9 @@ impl Engine {
         {
             return Ok(Some(found));
         }
-        self.look_inside(&path).map(Some)
-    }
-
-    pub(super) fn look_inside(&self, path: &Path) -> Result<Found<'_>> {
-        let path = [path.to_owned()].into();
-        self.look_at(BTreeSet::clone(&path), None, Show::Itself(&path), &|_| {})
+        let path = [path].into();
+        let found = self.look_at(BTreeSet::clone(&path), None, Show::Itself(&path), &|_| {})?;
+        Ok(Some(found))
     }
 
     /// `None` if this is a name. Fails with a reason if purgd doesn't look there.
@@ -206,19 +197,36 @@ impl Engine {
         ))
     }
 
+    /// What a look at only some places can't tell comes from a scan that is `known`.
     pub(super) fn look_at(
         &self,
         items: BTreeSet<PathBuf>,
-        pins: Option<BTreeSet<PathBuf>>,
+        known: Option<&Assessment>,
         show: Show,
         progress: &(dyn Fn(Progress) + Sync),
     ) -> Result<Found<'_>> {
-        let around = items.iter().flat_map(|item| self.catalog.around(item));
         let mut area = Area {
-            around: around.collect(),
+            around: items
+                .iter()
+                .filter_map(|item| self.catalog.around(item))
+                .collect(),
             items,
-            pins,
+            pins: known.map(|known| known.pins.clone()),
         };
+        let copies: Vec<_> = match known {
+            Some(known) => {
+                let same = known.same.iter();
+                let same = same.filter(|same| same.paths().any(|path| area.covers(path)));
+                same.flat_map(SameFiles::paths).map(PathBuf::from).collect()
+            }
+            None => {
+                let items = area.items.iter();
+                items
+                    .flat_map(|item| self.catalog.copies_around(item))
+                    .collect()
+            }
+        };
+        area.around.extend(copies);
         loop {
             let found = self.look(Some(&area), show, progress)?;
             let findings = found.assessment.findings.iter();

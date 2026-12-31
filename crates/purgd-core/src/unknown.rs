@@ -144,6 +144,14 @@ impl Rows {
                 holds.collect()
             }
             Show::Itself(paths) => {
+                // A smaller file isn't in the scan on its own.
+                let files = paths.iter().filter(|path| {
+                    path.starts_with(&catalog.home) && scan.find_any(path).is_none()
+                });
+                let around = files.filter_map(|path| scan.find_any(path.parent()?));
+                for folder in around.collect::<BTreeSet<_>>() {
+                    scan.add_files(folder, 0);
+                }
                 let folders = paths.iter().filter_map(|path| scan.find(path));
                 let files = scan.large_files.iter().enumerate();
                 let files = files.filter(|(_, file)| paths.contains(&file.path));

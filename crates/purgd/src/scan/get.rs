@@ -54,8 +54,8 @@ pub fn scan_now<'e>(
     Ok(found)
 }
 
-/// Looks again at the places from the last scan. Scans if there is none that covers this, or if the
-/// user wants a new one.
+/// What the last scan found. Scans if there is none that covers this, or if the user wants a new
+/// one.
 pub fn last_scan<'e>(
     engine: &'e Engine,
     screen: &mut Screen,
@@ -91,19 +91,17 @@ pub fn find_one<'e>(
         return Ok((found, item));
     }
     let found = last_scan(engine, screen, None, false)?;
-    let item = found.report().look_up(text, &home)?;
-    Ok(match item {
-        Some(item) => (found, item),
-        None => {
-            // It can be new since then, or something that has to stay, which isn't saved.
-            let found = match found.saved {
-                Some(_) => scan_now(engine, screen, None)?,
-                None => found,
-            };
-            let item = found.report().find(text, &home)?;
-            (found, item)
-        }
-    })
+    let report = found.report();
+    let item = report.find(text, &home)?;
+    if found.saved.is_none() {
+        drop(report);
+        return Ok((found, item));
+    }
+    let now = screen.working(&engine.stop, &checking, || {
+        found.look_again(&report.items[item])
+    });
+    end_if_stopped(engine)?;
+    now
 }
 
 /// Fails if the user pressed Ctrl+C.

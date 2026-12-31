@@ -259,7 +259,7 @@ impl Found<'_> {
         if let Some(at) = self.scan.find(path) {
             return work(self, at);
         }
-        let found = self.engine.look_inside(path)?;
+        let found = self.again([path.to_owned()].into())?;
         match found.scan.find(path) {
             Some(at) => work(&found, at),
             None => Err(Failure::new(

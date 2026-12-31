@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{Engine, Failure, Found, Result};
@@ -26,7 +26,11 @@ pub struct Leaver {
     /// The app itself, if it isn't gone yet, then what belongs to it.
     pub items: Vec<usize>,
     pub app: Arc<Leaving>,
+    pub(super) folders: Folders,
 }
+
+/// What an app has in the home, each with what it is.
+type Folders = Vec<(PathBuf, Entry)>;
 
 impl Engine {
     pub(super) fn computer(&self) -> Computer<'_> {
@@ -74,7 +78,8 @@ impl Engine {
         let apps = apps.iter().filter(|app| seen.insert(app.id()));
         let leaving =
             apps.map(|app| installed.leaving(app, computer, &open, &mut counted, &self.stop));
-        self.found_of(leaving.collect::<Result<_>>()?, &installed)
+        let leaving = leaving.map(|app| Ok(self.with_folders(app?, &installed)));
+        self.found_of(leaving.collect::<Result<_>>()?)
     }
 
     /// Apps that are gone, but left something. Can be none.
@@ -85,29 +90,32 @@ impl Engine {
         let removed = actions.filter(|action| action.result == Status::Done);
         let removed = removed.filter_map(|action| action.app);
         let gone = installed.gone(removed.collect(), computer);
-        let mut found = self.found_of(gone, &installed)?;
+        let gone = gone.into_iter();
+        let gone = gone.map(|app| self.with_folders(app, &installed));
+        let mut found = self.found_of(gone.collect())?;
         found.apps.retain(|leaver| !leaver.items.is_empty());
         Ok(found)
     }
 
-    fn found_of(&self, apps: Vec<Leaving>, installed: &Installed) -> Result<Found<'_>> {
-        let folders = apps.iter().map(|leaving| {
-            let folders = installed.folders(&leaving.app, self.computer());
-            let folders = folders.into_iter().map(|folder| {
-                let entry = entry_of(&folder, &leaving.app);
-                (folder.path, entry)
-            });
-            folders.collect::<Vec<_>>()
-        });
-        let folders: Vec<_> = folders.collect();
-        let entries: BTreeMap<_, _> = folders.iter().flatten().cloned().collect();
+    /// What the apps have in these folders.
+    pub(super) fn found_of(&self, apps: Vec<(Arc<Leaving>, Folders)>) -> Result<Found<'_>> {
+        let entries: BTreeMap<_, _> = apps
+            .iter()
+            .flat_map(|(_, folders)| folders.clone())
+            .collect();
         let paths: BTreeSet<_> = entries.keys().cloned().collect();
         let mut found = self.look_at(paths, None, Show::OfApps(&entries), &|_| {})?;
-        for (leaving, folders) in apps.into_iter().zip(folders) {
-            let folders = folders.iter().map(|(path, _)| &**path).collect::<Vec<_>>();
-            found.add_app(Arc::new(leaving), &folders);
+        for (leaving, folders) in apps {
+            found.add_app(leaving, folders);
         }
         Ok(found)
+    }
+
+    fn with_folders(&self, app: Leaving, installed: &Installed) -> (Arc<Leaving>, Folders) {
+        let folders = installed.folders(&app.app, self.computer()).into_iter();
+        let folders = folders.map(|folder| (folder.path.clone(), entry_of(&folder, &app.app)));
+        let folders = folders.collect();
+        (Arc::new(app), folders)
     }
 
     /// Removes an app that is ready in the plan. Everything else of the plan is for
@@ -162,14 +170,14 @@ fn entry_of(folder: &Folder, app: &App) -> Entry {
 impl Found<'_> {
     /// Adds a row for the app and one that stands for all of it, and connects it to what the look
     /// found in its folders.
-    fn add_app(&mut self, app: Arc<Leaving>, folders: &[&Path]) {
+    fn add_app(&mut self, app: Arc<Leaving>, folders: Folders) {
         let catalog = &self.engine.catalog;
         let findings = &mut self.assessment.findings;
         let mut items = Vec::new();
         for (i, finding) in findings.iter_mut().enumerate() {
             if folders
                 .iter()
-                .any(|folder| finding.path.starts_with(folder))
+                .any(|(folder, _)| finding.path.starts_with(folder))
             {
                 finding.app = Some(app.clone());
                 // The scan doesn't list small files, but a rule can protect one.
@@ -212,9 +220,9 @@ impl Found<'_> {
         }
         let entry: Cow<Entry> = Cow::Owned(entry);
         // One that is gone is where it left something, if that is one place.
-        let place = match (app.is_gone, folders) {
+        let place = match (app.is_gone, &folders[..]) {
             (false, _) => place,
-            (true, [only]) => *only,
+            (true, [(only, _)]) => only,
             (true, _) => Path::new(""),
         };
         let row = |bytes, newest| Finding {
@@ -258,6 +266,11 @@ impl Found<'_> {
             clean: None,
             ..row(bytes, newest.unwrap_or(0))
         });
-        self.apps.push(Leaver { whole, items, app });
+        self.apps.push(Leaver {
+            whole,
+            items,
+            app,
+            folders,
+        });
     }
 }

@@ -40,7 +40,9 @@ fn names(parts: &[Part]) -> Vec<(&str, Option<&str>)> {
 /// As if every one of them was ticked, also those that can't be.
 fn plan_all(found: &Found, parts: &[Part]) -> Plan {
     let parts: Vec<_> = parts.iter().map(|part| &part.finding).collect();
-    found.plan_with_parts(&HashSet::new(), &parts, true, &|| {})
+    found
+        .plan_with_parts(&HashSet::new(), &parts, true)
+        .unwrap()
 }
 
 /// Safety rule 3.
@@ -56,7 +58,7 @@ fn it_never_goes_whole_and_nothing_is_ticked_at_the_start() {
     assert!(!report.choose(&[], false).items.contains(&at));
     // Even if it is named and ticked.
     assert!(!report.choose(&[at], true).ticked.contains(&at));
-    let plan = found.plan(&[at].into(), true);
+    let plan = found.plan(&[at].into(), true).unwrap();
     assert_eq!(plan.ready().count(), 0, "{plan:#?}");
     assert!(moved(&engine, &plan).is_empty());
 }
@@ -173,7 +175,9 @@ fn of_two_equal_files_one_stays() {
     let (_, parts) = downloads(&found, &engine);
     let copies = report.in_group(Group::Review);
     assert_eq!((copies.len(), parts.len()), (1, 1));
-    let plan = found.plan_with_parts(&[copies[0]].into(), &[&parts[0].finding], true, &|| {});
+    let plan = found
+        .plan_with_parts(&[copies[0]].into(), &[&parts[0].finding], true)
+        .unwrap();
     assert!(plan.ready().next().is_none(), "{plan:?}");
 }
 

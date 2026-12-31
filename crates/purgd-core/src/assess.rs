@@ -34,7 +34,7 @@ pub enum About {
     File(usize),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Source {
     BuiltIn,
     UserRule,
@@ -135,13 +135,13 @@ pub struct Assessment<'a> {
     /// Outer ones before those inside them.
     pub findings: Vec<Finding<'a>>,
     pub(crate) same: Vec<SameFiles>,
-    shared: Shared,
+    pub(crate) shared: Shared,
     /// The files that say which versions of tools are needed.
     pub(crate) pins: BTreeSet<PathBuf>,
 }
 
 /// By the findings that have a name of the file. `None` is for names outside of all, or not found.
-type Shared = HashMap<Vec<Option<usize>>, u64>;
+pub(crate) type Shared = HashMap<Vec<Option<usize>>, u64>;
 
 struct Assessor<'a, 's> {
     scan: &'s Scan,

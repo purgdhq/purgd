@@ -1,4 +1,5 @@
-//! A saved scan only says where to look. And looking at some places judges them like a whole scan.
+//! A saved scan is only a list to look at: nothing goes because of what it says. And looking at some
+//! places judges them like a whole scan.
 
 mod common;
 
@@ -7,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use common::{MB, days_ago, engine, home, open_files, write_rules};
+use common::{MB, days_ago, engine, home, open_files, write, write_rules};
 use purgd_core::clean::Step;
 use purgd_core::engine::{Engine, Found, Group, Report};
 use purgd_core::platform::{Home, parse_mounts};
@@ -131,35 +132,132 @@ fn some_places_are_judged_like_in_a_whole_scan() {
 }
 
 #[test]
-fn an_old_scan_is_never_trusted() {
+fn an_old_scan_only_fills_the_list() {
     let fixture = many_kinds();
     let home = home(&fixture);
     scan_and_save(&engine(&fixture), None);
     fs::remove_dir_all(home.join(".cache/pip")).unwrap();
+    // Made again by its app.
     fs::remove_dir_all(home.join(".cache/uv")).unwrap();
+    write(&home.join(".cache/uv/b"), vec![1; 4_000_000]);
     fs::write(home.join(".npm/_cacache/new"), vec![1; 7_000_000]).unwrap();
     fs::remove_file(home.join("dev/app/Cargo.toml")).unwrap();
+    // Another file with the name of an old one.
+    fs::rename(home.join("Downloads/other"), home.join("other")).unwrap();
+    fs::write(home.join("Downloads/other"), "mine").unwrap();
     // A link in the place of an item.
     fs::rename(home.join(".config/Slack/Cache"), home.join("moved")).unwrap();
     std::os::unix::fs::symlink(home.join("moved"), home.join(".config/Slack/Cache")).unwrap();
     let engine = engine(&fixture);
     let found = saved(&engine, None);
     let report = found.report();
-    assert_eq!(
-        report.in_group(Group::Safe).len(),
-        1,
-        "{:#?}",
-        paths(&found, &home)
-    );
-    let npm = report.items[report.in_group(Group::Safe)[0]].finding;
-    assert_eq!(npm.path, home.join(".npm/_cacache"));
-    // The old file also has a name that this look didn't see.
-    assert!((7 * MB..8 * MB).contains(&npm.freed), "{npm:?}");
-    let left = paths(&found, &home);
-    assert!(
-        !left.iter().any(|path| path == "dev/app/target"),
-        "{left:#?}"
-    );
+    let shown = paths(&found, &home);
+    for gone in [".cache/pip", "Downloads/other", ".config/Slack/Cache"] {
+        assert!(!shown.iter().any(|path| path == gone), "{gone}: {shown:#?}");
+    }
+    // The question has what is there now.
+    let at = |path: &str| report.find(&format!("~/{path}"), &home).unwrap();
+    let items = [".npm/_cacache", ".cache/uv", "dev/app/target"].map(at);
+    let plan = found.plan(&items.into(), true).unwrap();
+    let ready: Vec<_> = plan.ready().map(|item| (&*item.path, item.bytes)).collect();
+    assert_eq!(ready.len(), 2, "{plan:#?}");
+    assert_eq!(ready[0].0, home.join(".npm/_cacache"));
+    // The old file also has a name that nobody looked for.
+    assert!((7 * MB..8 * MB).contains(&ready[0].1));
+    assert_eq!(ready[1].0, home.join(".cache/uv"));
+    assert!(home.join("dev/app/target").exists());
+}
+
+/// What a wrong or changed database says is only shown. All of it is ticked here, as if it were
+/// Safe.
+#[test]
+fn nothing_in_the_database_makes_anything_go() {
+    let now = SystemTime::now();
+    let fixture = many_kinds()
+        .file("else/data", 2 * MB, now)
+        .file("me/Pictures/mine", 2 * MB, now)
+        .symlink("me/link", "Pictures");
+    let home = home(&fixture);
+    let target = "dev/app/target";
+    let outside = fixture.root().join("else");
+    let places = [
+        home.join(target),
+        home.join("Pictures/mine"),
+        home.join("Pictures"),
+        home.join(".config/Slack"),
+        home.join(".ssh"),
+        home.join("link/mine"),
+        home.join("dev/../Pictures/mine"),
+        home.clone(),
+        outside,
+    ];
+    for place in places {
+        let engine = engine(&fixture);
+        scan_and_save(&engine, None);
+        let db = Connection::open(engine.home.data().join("purgd/purgd.db")).unwrap();
+        let query = "SELECT found FROM saved_scans";
+        let text: String = db.query_row(query, [], |row| row.get(0)).unwrap();
+        let mut all: serde_json::Value = serde_json::from_str(&text).unwrap();
+        // The row of the npm cache is about this place now.
+        let findings = all["findings"].as_array_mut().unwrap().iter_mut();
+        let npm = home.join(".npm/_cacache");
+        let mut npm = findings.filter(|one| one["path"] == npm.to_str().unwrap());
+        let npm = npm.next().unwrap();
+        npm["path"] = place.to_str().unwrap().into();
+        npm["freed"] = 5_000_000.into();
+        db.execute("UPDATE saved_scans SET found = ?", [all.to_string()])
+            .unwrap();
+
+        let found = saved(&engine, None);
+        let report = found.report();
+        let rows = report.items.iter().enumerate();
+        let row = rows.filter(|(_, row)| row.finding.path == place && row.finding.freed == 5 * MB);
+        let items: HashSet<_> = row.map(|(i, _)| i).collect();
+        assert_eq!(items.len(), 1, "{place:?}");
+        for is_asked in [true, false] {
+            let plan = found.plan(&items, is_asked).unwrap();
+            assert_eq!(plan.ready().count(), 0, "{place:?}: {plan:#?}");
+            assert!(engine.clean(&plan, &mut |_| {}).unwrap().is_empty());
+        }
+        assert!(place.exists());
+    }
+    // One that can't be read is none.
+    let engine = engine(&fixture);
+    let db = Connection::open(engine.home.data().join("purgd/purgd.db")).unwrap();
+    for text in ["", "{}", "[1]"] {
+        db.execute("UPDATE saved_scans SET found = ?", [text])
+            .unwrap();
+        assert!(engine.saved(None).unwrap().is_none());
+    }
+}
+
+/// It can be swapped while the user looks at the list.
+#[test]
+fn a_file_that_was_swapped_or_changed_stays() {
+    type Change = fn(&Path);
+    let changes: [Change; 3] = [
+        |file| {
+            fs::rename(file, file.with_extension("old")).unwrap();
+            fs::write(file, vec![2; 3_000_000]).unwrap();
+        },
+        |file| fs::write(file, vec![2; 3_000_000]).unwrap(),
+        |file| {
+            fs::rename(file, file.with_extension("old")).unwrap();
+            std::os::unix::fs::symlink(file.with_extension("old"), file).unwrap();
+        },
+    ];
+    for change in changes {
+        let fixture = many_kinds();
+        let (engine, file) = (engine(&fixture), home(&fixture).join("Downloads/other"));
+        scan_and_save(&engine, Some(&home(&fixture).join("Downloads")));
+        let found = saved(&engine, Some(file.parent().unwrap()));
+        let at = found.report().find("~/Downloads/other", &engine.home.path);
+        let items = HashSet::from([at.unwrap()]);
+        assert_eq!(found.plan(&items, true).unwrap().ready().count(), 1);
+        change(&file);
+        let plan = found.plan(&items, true).unwrap();
+        assert_eq!((plan.items.len(), plan.ready().count()), (1, 0));
+    }
 }
 
 /// It has no places that only the new ones know, and nobody would notice.
@@ -185,22 +283,17 @@ fn a_scan_with_other_rules_or_another_purgd_does_not_count() {
 }
 
 #[test]
-fn only_places_are_saved_and_nothing_private() {
+fn nothing_private_is_saved() {
     let fixture = many_kinds();
     let engine = engine(&fixture);
+    write(&home(&fixture).join(".ssh/large"), vec![1; 2_000_000]);
     scan_and_save(&engine, None);
     let db = Connection::open(engine.home.data().join("purgd/purgd.db")).unwrap();
-    let mut query = db.prepare("SELECT path FROM places").unwrap();
-    let places = query.query_map([], |row| row.get::<_, Vec<u8>>(0)).unwrap();
-    let places: Vec<_> = places.map(Result::unwrap).collect();
-    let has = |text: &str| {
-        let text = text.as_bytes();
-        places
-            .iter()
-            .any(|place| place.windows(text.len()).any(|part| part == text))
-    };
-    assert!(has(home(&fixture).join(".npm/_cacache").to_str().unwrap()));
-    assert!(!has(".ssh") && !has("Documents/"));
+    let query = "SELECT found FROM saved_scans";
+    let text: String = db.query_row(query, [], |row| row.get(0)).unwrap();
+    assert!(text.contains(home(&fixture).join(".npm/_cacache").to_str().unwrap()));
+    // Only the folder, for its size.
+    assert!(text.contains("/.ssh\"") && !text.contains("/.ssh/"));
 }
 
 const NOON: i64 = 2_000_000_000;
@@ -248,12 +341,14 @@ fn a_saved_scan_is_for_a_day_and_for_what_it_covers() {
 }
 
 #[test]
-fn what_is_restored_is_in_the_list_again() {
+fn what_is_restored_needs_a_new_scan() {
     let fixture = many_kinds();
     let (engine, home) = (engine(&fixture), home(&fixture));
     let clean = |found: &Found| {
         let choice = found.report().choose(&[], false);
-        let plan = found.plan(&choice.items.into_iter().collect(), false);
+        let plan = found
+            .plan(&choice.items.into_iter().collect(), false)
+            .unwrap();
         engine.clean(&plan, &mut |_| {}).unwrap();
     };
     clean(&engine.scan(&|_| {}).unwrap());
@@ -264,6 +359,8 @@ fn what_is_restored_is_in_the_list_again() {
     engine
         .restore(&trash.iter().collect::<Vec<_>>(), &mut |_| {})
         .unwrap();
+    assert!(engine.saved(None).unwrap().is_none());
+    scan_and_save(&engine, None);
     let found = saved(&engine, None);
     assert!(paths(&found, &home).contains(&".cache/pip".to_owned()));
     // And after a clean, no more.
@@ -382,14 +479,15 @@ fn a_part_passes_the_same_checks_as_an_item() {
     // With the whole item they go already.
     assert_eq!(
         found
-            .plan_with_parts(&[at].into(), &all, true, &|| {})
+            .plan_with_parts(&[at].into(), &all, true)
+            .unwrap()
             .items
             .len(),
         1
     );
 
+    let plan = found.plan_with_parts(&none, &all, true).unwrap();
     let _other = Running::holding(&folder.join("talk.mp4"));
-    let plan = found.plan_with_parts(&none, &all, true, &|| {});
     // One is in use now, and one was replaced after the scan.
     fs::rename(folder.join("song.ogg"), fixture.root().join("old")).unwrap();
     fs::write(folder.join("song.ogg"), "new").unwrap();
@@ -451,9 +549,9 @@ fn what_needs_a_look_only_goes_with_a_tick() {
         let choice = report.choose(&[], is_asked);
         assert!(choice.ticked.is_disjoint(&review));
     }
-    let plan = found.plan(&review, true);
+    let plan = found.plan(&review, true).unwrap();
     let ready: HashSet<_> = plan.ready().map(|item| item.path.clone()).collect();
     assert_eq!(ready, paths.map(|path| home.join(path)).into());
     // As with --yes, where nobody ticks.
-    assert_eq!(found.plan(&review, false).ready().count(), 0);
+    assert_eq!(found.plan(&review, false).unwrap().ready().count(), 0);
 }

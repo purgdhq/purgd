@@ -8,7 +8,7 @@ mod tree;
 use std::collections::HashSet;
 use std::mem;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use purgd_core::clean::Plan;
 use purgd_core::engine::{
@@ -23,10 +23,12 @@ use crate::Outcome;
 use crate::explain::comparing;
 use crate::keys::Key;
 use crate::outline::Step;
-use crate::scan::{end_if_stopped, in_progress};
+use crate::scan::end_if_stopped;
 use crate::screen::picture::turn;
-use crate::screen::{Line, Screen, Span, dim};
-use crate::text::count;
+use crate::screen::{Line, Screen, Span, dim, plain};
+
+/// A check that takes less shows no sign, as that would only flicker.
+const QUICK: Duration = Duration::from_millis(200);
 
 pub struct List<'v> {
     tree: Tree<'v>,
@@ -223,7 +225,7 @@ impl<'v> List<'v> {
     ) -> Result<End, Failure> {
         let mut press = None;
         if is_asked {
-            self.check(false, engine, screen)?;
+            self.check(engine, screen)?;
         }
         while !screen.is_stopped {
             press = match press {
@@ -242,7 +244,7 @@ impl<'v> List<'v> {
                 }
                 Some(Press::Explain) => self.explain(engine, screen),
                 Some(Press::Open) => self.open_row(engine, screen),
-                Some(Press::Check) => self.check(true, engine, screen)?,
+                Some(Press::Check) => self.check(engine, screen)?,
                 Some(Press::Move) => {
                     let View::Question(going) = &self.view else {
                         continue;
@@ -251,13 +253,13 @@ impl<'v> List<'v> {
                 }
                 Some(Press::MoveSafe) => {
                     self.end_for_all();
-                    let going = self.checked(false, true, engine, screen)?;
+                    self.view = View::List;
+                    let going = self.checked(engine, screen)?;
                     if screen.is_stopped {
                         return Ok(End::Left);
-                    } else if !going.is_empty() {
+                    } else if let Some(going) = going.filter(|going| !going.is_empty()) {
                         return Ok(End::Cleaned(self.clean(&going, engine, screen)?));
                     }
-                    self.view = View::List;
                 }
             }
         }
@@ -345,19 +347,25 @@ impl<'v> List<'v> {
     }
 
     fn explain(&mut self, engine: &Engine, screen: &mut Screen) {
-        let (i, found) = (self.here(), self.tree.found);
-        let details = match &self.tree.nodes[i].what {
-            What::Part(part) => found.explain_part(part),
-            What::Around(_) | What::Shared(_) => Ok(Details::default()),
-            What::Kept(kept) => Ok(Details {
-                why_not: kept.finding.reason.clone(),
+        let (i, list) = (self.here(), &*self);
+        let (tree, found) = (&list.tree, list.tree.found);
+        // It can have millions of files.
+        let picture =
+            |sign: Span, screen: &Screen| list.page(Some(sign), list.keys(screen), screen);
+        let details = match &tree.nodes[i].what {
+            What::Part(part) => screen.during(&engine.stop, &picture, || found.explain_part(part)),
+            What::Around(_) | What::Shared(_) | What::Kept(_) => Ok(Details {
+                why_not: tree.finding(i).reason.clone(),
                 ..Details::default()
             }),
             What::Item(_) | What::Best(_) => {
-                let item = found.item(self.tree.finding(i));
-                comparing(engine, screen, &item, |progress| {
-                    found.explain(&item, progress)
-                })
+                let item = found.item(tree.finding(i));
+                match item.finding.may_be_duplicate_of {
+                    Some(_) => comparing(engine, screen, &item, |progress| {
+                        found.explain(&item, progress)
+                    }),
+                    None => screen.during(&engine.stop, &picture, || found.explain(&item, &|_| {})),
+                }
             }
         };
         if details.is_ok() {
@@ -367,13 +375,11 @@ impl<'v> List<'v> {
     }
 
     /// The question is only there if some of what is ticked can go.
-    fn check(
-        &mut self,
-        has_list: bool,
-        engine: &Engine,
-        screen: &mut Screen,
-    ) -> Result<(), Failure> {
-        let going = self.checked(has_list, true, engine, screen)?;
+    fn check(&mut self, engine: &Engine, screen: &mut Screen) -> Result<(), Failure> {
+        let Some(going) = self.checked(engine, screen)? else {
+            self.end_for_all();
+            return Ok(());
+        };
         if self.is_for_all {
             let locked = self.locked();
             self.refused.extend(locked);
@@ -408,49 +414,42 @@ impl<'v> List<'v> {
             .collect()
     }
 
-    /// Plans what is ticked, and keeps what of it can't go.
-    fn checked(
-        &mut self,
-        has_list: bool,
-        is_asked: bool,
-        engine: &Engine,
-        screen: &mut Screen,
-    ) -> Result<Going, Failure> {
-        let (list, files) = (&*self, AtomicUsize::new(0));
+    /// Looks again at what is ticked, and keeps what of it can't go. The picture is the one of the
+    /// question from the start. `None` if the user went back to the list.
+    fn checked(&mut self, engine: &Engine, screen: &mut Screen) -> Result<Option<Going>, Failure> {
+        let (list, began) = (&*self, Instant::now());
+        let (draft, _) = list.going(None, screen);
         let picture = |sign: Span, screen: &Screen| {
-            let files = dim(count(files.load(Ordering::Relaxed), "file"));
-            let progress = in_progress(sign, "Checking what can go", &[vec![files]], screen);
-            match has_list {
-                true => {
-                    // As many lines as the keys had, so that the rows stay where they are.
-                    let progress = progress.into_iter().filter(|line| !line.is_empty());
-                    let mut below: Vec<_> = progress.collect();
-                    below.resize(list.keys(screen).len(), Vec::new());
-                    list.page(None, below, screen)
-                }
-                false if screen.has_room_for_more() => [list.head(screen), progress].concat(),
-                false => progress,
-            }
+            let below = match began.elapsed() < QUICK {
+                true => Vec::new(),
+                false => vec![
+                    vec![sign, plain("  Checking them")],
+                    Vec::new(),
+                    vec![dim("   Esc edits the list, Ctrl+C stops it.")],
+                ],
+            };
+            list.checking(&draft, below, screen)
         };
-        let on_file = || {
-            files.fetch_add(1, Ordering::Relaxed);
-        };
-        let plan = screen.during(&engine.stop, &picture, || {
-            Ok::<_, Failure>(list.plan(is_asked, &on_file))
-        })?;
-        let (going, refused) = self.going(plan, screen);
+        let plan = screen.during_or_back(&engine.stop, &picture, || list.plan(true))?;
+        Ok(plan.map(|plan| self.planned(plan, screen)))
+    }
+
+    fn planned(&mut self, plan: Plan, screen: &Screen) -> Going {
+        let (going, refused) = self.going(Some(plan), screen);
         self.refused = refused;
-        Ok(going)
+        going
     }
 
     /// Without a question. Returns whether everything moved.
     pub fn clean_now(&mut self, engine: &Engine, screen: &mut Screen) -> Outcome {
-        let going = self.checked(false, false, engine, screen)?;
+        let list = &*self;
+        let plan = screen.working(&engine.stop, "Checking what can go", || list.plan(false))?;
         end_if_stopped(engine)?;
+        let going = self.planned(plan, screen);
         self.clean(&going, engine, screen)
     }
 
-    fn plan(&self, is_asked: bool, on_file: &dyn Fn()) -> Plan {
+    fn plan(&self, is_asked: bool) -> Result<Plan, Failure> {
         let (mut whole, mut parts) = (HashSet::new(), Vec::new());
         for i in self.tree.ticked() {
             match &self.tree.nodes[i].what {
@@ -461,6 +460,6 @@ impl<'v> List<'v> {
             }
         }
         let found = self.tree.found;
-        found.plan_with_parts(&whole, &parts, is_asked, on_file)
+        found.plan_with_parts(&whole, &parts, is_asked)
     }
 }

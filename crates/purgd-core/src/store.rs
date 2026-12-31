@@ -23,7 +23,7 @@ pub use error::StoreError;
 pub(crate) use saved::SavedScan;
 
 /// Add new steps at the end and never change one that was released.
-const MIGRATIONS: [&str; 14] = [
+const MIGRATIONS: [&str; 15] = [
     include_str!("store/1.sql"),
     include_str!("store/2.sql"),
     include_str!("store/3.sql"),
@@ -38,12 +38,13 @@ const MIGRATIONS: [&str; 14] = [
     include_str!("store/12.sql"),
     include_str!("store/13.sql"),
     include_str!("store/14.sql"),
+    include_str!("store/15.sql"),
 ];
 
 type Result<T, E = StoreError> = std::result::Result<T, E>;
 
-/// The database: the log of what was done, the totals of scans, where the items of the newest
-/// scans are, and the newest version of purgd.
+/// The database: the log of what was done, the totals of scans, what the newest scans found, and the
+/// newest version of purgd.
 pub struct Store {
     db: Connection,
     path: PathBuf,

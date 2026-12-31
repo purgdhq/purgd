@@ -276,9 +276,13 @@ fn a_saved_scan_and_one_alone_say_the_same() {
     let only = engine.scan_folder(&node, &|_| {}).unwrap();
     assert!(old_in(&only).iter().all(|name| name != "v18.1.0"));
     write(&pin, "18");
-    let saved = old_in(&engine.saved(None).unwrap().unwrap());
-    assert_eq!(saved, ["v20.1.0"]);
-    assert_eq!(saved, old_in(&scan(&engine)));
+    // The list doesn't know yet, but the plan does.
+    let saved = engine.saved(None).unwrap().unwrap();
+    assert_eq!(old_in(&saved), ["v18.1.0"]);
+    let items = saved.report().in_group(Group::Review).into_iter();
+    let plan = saved.plan(&items.collect(), true).unwrap();
+    assert_eq!((plan.items.len(), plan.ready().count()), (1, 0));
+    assert_eq!(old_in(&scan(&engine)), ["v20.1.0"]);
 }
 
 #[test]
@@ -298,9 +302,9 @@ fn it_only_moves_with_a_tick_and_while_nothing_needs_it() {
     let kept = kept.unwrap();
     // Counted once.
     assert!(report.items[kept].finding.freed < 3_000_000);
-    assert_eq!(found.plan(&items, false).ready().count(), 0);
+    assert_eq!(found.plan(&items, false).unwrap().ready().count(), 0);
 
-    let plan = found.plan(&items, true);
+    let plan = found.plan(&items, true).unwrap();
     assert_eq!(plan.ready().count(), 2);
     write(&home.join(".nvm/alias/default"), "18");
     let node = home.join(".nvm/versions/node");
@@ -309,6 +313,6 @@ fn it_only_moves_with_a_tick_and_while_nothing_needs_it() {
     let mut left: Vec<PathBuf> = left.map(|entry| entry.unwrap().path()).collect();
     left.sort();
     assert_eq!(left, [node.join("v18.1.0"), node.join("v22.1.0")]);
-    let whole = found.plan(&[kept].into(), true);
+    let whole = found.plan(&[kept].into(), true).unwrap();
     assert_eq!(whole.ready().count(), 0);
 }

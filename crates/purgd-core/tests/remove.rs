@@ -31,7 +31,7 @@ fn plan_all(found: &Found) -> Plan {
         .iter()
         .flat_map(|app| app.items.clone())
         .collect();
-    found.plan(&items, true)
+    found.plan(&items, true).unwrap()
 }
 
 /// Each with its path in the fixture, after its group.
@@ -79,7 +79,7 @@ fn an_app_goes_with_what_belongs_to_it() {
     let found = leaving(&engine, &["slack"]).unwrap();
     // Without a look, only the app is ready.
     let items = found.apps[0].items.iter().copied().collect();
-    assert_eq!(found.plan(&items, false).ready().count(), 1);
+    assert_eq!(found.plan(&items, false).unwrap().ready().count(), 1);
 
     let plan = plan_all(&found);
     // Its files never go before it.
@@ -145,7 +145,7 @@ fn without_a_tick_on_the_app_nothing_of_it_goes() {
     let engine = engine(&fixture);
     let found = leaving(&engine, &["slack"]).unwrap();
     let files = found.apps[0].items[1..].iter().copied().collect();
-    let plan = found.plan(&files, true);
+    let plan = found.plan(&files, true).unwrap();
     assert_eq!(plan.ready().count(), 0);
     assert_eq!(reasons(&plan), ["Slack stays, so this does too."; 2]);
 }
@@ -341,7 +341,7 @@ fn what_apps_left_is_found_with_proof() {
 
     let found = leaving(&engine, &["slack", "clock"]).unwrap();
     let ticked = found.apps.iter().map(|app| app.items[0]).collect();
-    let plan = found.plan(&ticked, false);
+    let plan = found.plan(&ticked, false).unwrap();
     for item in plan.ready() {
         assert_eq!(engine.remove(item, &|| {}).unwrap().result, Status::Done);
     }
@@ -513,7 +513,7 @@ fn a_classic_snap_has_folders_with_its_name() {
     let found = leaving(&engine, &["code"]).unwrap();
     assert_eq!(rows(&found, &fixture)[1].1, "me/.config/Code");
     let ticked = [found.apps[0].items[0]].into();
-    let plan = found.plan(&ticked, false);
+    let plan = found.plan(&ticked, false).unwrap();
     engine.remove(plan.ready().next().unwrap(), &|| {}).unwrap();
     assert_eq!(engine.gone().unwrap().apps.len(), 1);
 }
@@ -851,7 +851,7 @@ fn an_app_image_goes_to_the_trash_with_its_entry() {
     let found = leaving(&engine, &["cider"]).unwrap();
     // Without a look, its settings stay.
     let items: HashSet<_> = found.apps[0].items.iter().copied().collect();
-    let plan = found.plan(&items, false);
+    let plan = found.plan(&items, false).unwrap();
     let paths = [image, menu].map(|path| fixture.root().join(path));
     assert_eq!(common::moved(&engine, &plan), paths);
     let left = engine.gone().unwrap();
@@ -877,11 +877,11 @@ fn an_app_image_that_changed_or_has_to_stay_stays() {
 
     // Without the app, nothing of it goes.
     let others: HashSet<_> = found.apps[0].items[1..].iter().copied().collect();
-    let plan = found.plan(&others, true);
+    let plan = found.plan(&others, true).unwrap();
     assert_eq!(plan.ready().count(), 0);
     assert_eq!(reasons(&plan)[0], "Cider stays, so this does too.");
 
-    let plan = found.plan(&all, true);
+    let plan = found.plan(&all, true).unwrap();
     // Also if it is another app now.
     for text in ["something else now", "\x7fELF\x02\x01\x01\0AI\x02 another"] {
         fs::write(&image, text).unwrap();

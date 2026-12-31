@@ -152,24 +152,61 @@ impl Screen {
         picture: &dyn Fn(Span, &Self) -> Vec<Line>,
         work: impl FnOnce() -> Result<T, E> + Send,
     ) -> Result<T, E> {
+        self.until_key(stop, &[Key::Interrupt], picture, work).1
+    }
+
+    /// The same, but Esc ends only the work. Then there is no result.
+    pub fn during_or_back<T: Send, E: Send>(
+        &mut self,
+        stop: &Arc<AtomicBool>,
+        picture: &dyn Fn(Span, &Self) -> Vec<Line>,
+        work: impl FnOnce() -> Result<T, E> + Send,
+    ) -> Result<Option<T>, E> {
+        let keys = [Key::Interrupt, Key::Escape];
+        match self.until_key(stop, &keys, picture, work) {
+            (Some(Key::Escape), _) => Ok(None),
+            (_, result) => result.map(Some),
+        }
+    }
+
+    /// Any of these `ends` stops the work. Returns which one it was.
+    fn until_key<T: Send, E: Send>(
+        &mut self,
+        stop: &Arc<AtomicBool>,
+        ends: &[Key],
+        picture: &dyn Fn(Span, &Self) -> Vec<Line>,
+        work: impl FnOnce() -> Result<T, E> + Send,
+    ) -> (Option<Key>, Result<T, E>) {
         let keys = if self.is_fancy { self.keys() } else { None };
         // Without keys, Ctrl+C is a signal.
         let is_heard = self.is_real && keys.is_none();
         let _listening = is_heard.then(|| Listening::new(stop));
+        let mut end = None;
+        let press = |key: Key| {
+            // After Esc, Ctrl+C still ends all of it.
+            if ends.contains(&key) && end != Some(Key::Interrupt) {
+                end = Some(key);
+                stop.store(true, Ordering::Relaxed);
+            }
+        };
         let result = match self.is_fancy {
-            true => self.draw_during(keys.as_ref(), stop, picture, work),
+            true => self.draw_during(keys.as_ref(), press, stop, picture, work),
             false => {
                 self.remove_picture();
                 work()
             }
         };
+        if end == Some(Key::Escape) {
+            stop.store(false, Ordering::Relaxed);
+        }
         self.is_stopped |= stop.load(Ordering::Relaxed);
-        result
+        (end, result)
     }
 
     fn draw_during<T: Send, E: Send>(
         &mut self,
         keys: Option<&Keys>,
+        mut press: impl FnMut(Key),
         stop: &AtomicBool,
         picture: &dyn Fn(Span, &Self) -> Vec<Line>,
         work: impl FnOnce() -> Result<T, E> + Send,
@@ -191,10 +228,7 @@ impl Screen {
                 self.measure();
                 self.draw(&picture(green(*spinner), self));
                 match keys {
-                    Some(keys) if keys.next(Some(TICK)) == Some(Key::Interrupt) => {
-                        stop.store(true, Ordering::Relaxed);
-                    }
-                    Some(_) => {}
+                    Some(keys) => keys.next(Some(TICK)).into_iter().for_each(&mut press),
                     None => thread::park_timeout(TICK),
                 }
             }

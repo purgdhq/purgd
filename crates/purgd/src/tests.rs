@@ -2226,13 +2226,8 @@ fn a_check_that_is_stopped_asks_nothing() {
         .in_group(purgd_core::engine::Group::Safe)
         .into_iter()
         .collect();
-    let files = std::cell::Cell::new(0);
-    let on_file = || {
-        files.set(files.get() + 1);
-        demo.engine.stop.store(true, Ordering::Relaxed);
-    };
-    let plan = found.plan_with_parts(&all, &[], true, &on_file);
-    assert_eq!((plan.ready().count(), files.get()), (0, 1));
+    demo.engine.stop.store(true, Ordering::Relaxed);
+    assert_eq!(found.plan(&all, true).unwrap().ready().count(), 0);
 }
 
 #[test]

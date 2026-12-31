@@ -200,7 +200,7 @@ impl List<'_> {
             (_, Some(Holds::Copies)) => {
                 &format!("{} files that look the same", self.tree.members(i).len())
             }
-            (_, Some(Holds::Kind)) => &self.names_inside(i, screen),
+            (_, Some(Holds::Kind | Holds::Apps)) => &self.names_inside(i, screen),
             (What::Kept(_), _) if !finding.path.as_os_str().is_empty() => "",
             (What::Shared(_) | What::Kept(_), _) | (_, Some(_)) => &*finding.entry.what,
             _ => "",
@@ -246,7 +246,7 @@ impl List<'_> {
     /// What is in a group, the largest first, as many as fit.
     fn names_inside(&self, i: usize, screen: &Screen) -> String {
         let items = self.tree.members(i).iter();
-        let items = items.filter(|i| matches!(self.tree.nodes[**i].what, What::Item(_)));
+        let items = items.filter(|i| !matches!(self.tree.nodes[**i].what, What::Shared(_)));
         let all: Vec<_> = items.map(|i| self.row_name(*i)).collect();
         let few = (2..=all.len().min(10))
             .rev()

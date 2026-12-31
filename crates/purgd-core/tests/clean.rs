@@ -18,7 +18,7 @@ use purgd_core::engine::{Failure, Reason};
 use purgd_core::platform::{Family, Home, OpenFiles};
 use purgd_core::store::{Action, Status, Store};
 use purgd_core::trash::Trash;
-use purgd_core::walker::{Folder, Scan, Totals};
+use purgd_core::walker::{Folder, Scan, Totals, Walk};
 use purgd_fixtures::{Fixture, Running, start};
 
 static RUN: AtomicBool = AtomicBool::new(false);
@@ -446,7 +446,6 @@ fn a_plan_refuses_what_is_in_use_in_its_place() {
     let rules: String = ["a", "b", "c", "c/in"].map(rule).concat();
     let setup = Setup::new("me/a/x me/b/x me/c/x me/c/in/x", &rules);
     let homes = std::slice::from_ref(&setup.home);
-    let scan = walk(&[setup.fixture.root()], homes, &[]);
     let id = |path: &str| {
         let meta = fs::metadata(setup.path(path)).unwrap();
         (meta.dev(), meta.ino())
@@ -457,6 +456,12 @@ fn a_plan_refuses_what_is_in_use_in_its_place() {
             .into(),
         ..OpenFiles::default()
     };
+    let scan = Walk {
+        homes,
+        open: &open.in_use,
+        ..Walk::new(&[setup.fixture.root()])
+    }
+    .run();
     let found = assess(&Rows::default(), &scan, &setup.catalog, &open);
     let all = (0..found.findings.len()).filter(|i| found.findings[*i].freed > 0);
     let all = all

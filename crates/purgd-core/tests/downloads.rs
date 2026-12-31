@@ -400,11 +400,11 @@ fn it_moves_only_with_a_tick_and_comes_back() {
     assert_eq!(report.items[at("Downloads")].id, "downloads");
     let item = at("a.deb");
     let items = HashSet::from([item]);
-    let plan = found.plan(&items, false);
+    let plan = found.plan(&items, false).unwrap();
     assert_eq!(plan.items[0].step, Step::Refused(Reason::NeedsLook));
     assert!(engine.clean(&plan, &mut |_| {}).unwrap().is_empty());
 
-    let plan = found.plan(&items, true);
+    let plan = found.plan(&items, true).unwrap();
     assert_eq!(
         (&plan.items[0].step, plan.items[0].bytes),
         (&Step::Ready, disk(&path))
@@ -442,7 +442,7 @@ fn one_that_was_written_to_since_the_scan_stays() {
         let report = found.report();
         let at = |text: &str| report.find(text, &engine.home.path).unwrap();
         let items = HashSet::from([at("a.deb"), at("b.deb")]);
-        let plan = found.plan(&items, true);
+        let plan = found.plan(&items, true).unwrap();
         fs::write(&written, "mine").unwrap();
         fs::read(&read).unwrap();
         let actions = engine.clean(&plan, &mut |_| {}).unwrap();
@@ -465,7 +465,7 @@ fn each_item_from_the_trash_is_reported_before_the_next() {
     let engine = engine(&fixture);
     let found = engine.scan(&|_| {}).unwrap();
     let all: HashSet<_> = (0..found.report().items.len()).collect();
-    let plan = found.plan(&all, true);
+    let plan = found.plan(&all, true).unwrap();
     engine.clean(&plan, &mut |_| {}).unwrap();
     let trash = engine.trash().unwrap();
     assert_eq!(trash.len(), 3);

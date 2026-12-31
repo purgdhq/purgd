@@ -230,6 +230,9 @@ impl<'a> Walker<'a> {
                 .markers
                 .extend(markers.find(|marker| name == **marker));
         }
+        if job.is_noted && !job.sensitive && meta.is_file() {
+            found.see_program(name);
+        }
         // Of a private folder only the whole size is known.
         let way = match job.way == Way::Inside || job.sensitive {
             true => Way::Inside,
@@ -274,12 +277,15 @@ impl<'a> Walker<'a> {
 }
 
 impl Found {
-    fn note(&mut self, name: &OsStr, meta: &Metadata) {
+    fn see_program(&mut self, name: &OsStr) {
         if !self.has_program {
             let name = name.to_string_lossy().to_lowercase();
             let mut programs = BUILT_IN.copies.programs.iter();
             self.has_program = programs.any(|program| is_like(&name, program));
         }
+    }
+
+    fn note(&mut self, name: &OsStr, meta: &Metadata) {
         if meta.len() > 0 && meta.nlink() == 1 && !is_hidden(name) {
             self.noted.push((meta.len(), name.to_owned()));
         }

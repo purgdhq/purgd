@@ -24,7 +24,7 @@ pub(crate) use pattern::{Part, is_like};
 pub use rules::RulesError;
 
 /// What may happen to something, from the most to the least.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
     Safe,
@@ -42,7 +42,7 @@ impl Verdict {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Clean {
     #[default]
@@ -428,7 +428,8 @@ impl Catalog {
     }
 
     /// What has to be looked at too, so that a look at only this path judges it like a whole scan.
-    pub(crate) fn around(&self, path: &Path) -> Vec<PathBuf> {
+    /// Without the files that it can be a copy of.
+    pub(crate) fn around(&self, path: &Path) -> Option<PathBuf> {
         let has_condition =
             |entry: &&Entry| entry.older_than_days.is_some() || entry.larger_than.is_some();
         let rules: Vec<_> = self.rules.iter().filter(has_condition).collect();
@@ -438,14 +439,28 @@ impl Catalog {
             rules.iter().any(|rule| rule.path.covers(&at) == Some(0))
         };
         let outermost = path.ancestors().skip(1).filter(is_judged).last();
-        let mut around: Vec<_> = outermost.map(PathBuf::from).into_iter().collect();
-        // What is in these is compared with each other.
-        let is_near = |place: &Path| place.starts_with(path) || path.starts_with(place);
+        outermost.map(PathBuf::from)
+    }
+
+    /// Where the same file can be, if one in this path can be a copy.
+    pub(crate) fn copies_around(&self, path: &Path) -> Vec<PathBuf> {
+        let is_near = |place: &PathBuf| place.starts_with(path) || path.starts_with(place);
         let places: Vec<_> = self.copy_places().map(|(_, place)| place).collect();
-        if places.iter().any(|place| is_near(place)) {
-            around.extend(places);
+        match places.iter().any(is_near) {
+            true => places,
+            false => Vec::new(),
         }
-        around
+    }
+
+    /// The number of this entry among all, whatever its name is.
+    pub(crate) fn number_of(&self, entry: &Entry) -> Option<usize> {
+        let limits = |entry: &Entry| (entry.older_than_days, entry.larger_than);
+        let mut all = self.rules.iter().chain(&self.built_in);
+        all.position(|other| other.path == entry.path && limits(other) == limits(entry))
+    }
+
+    pub(crate) fn entry(&self, number: usize) -> Option<&Entry> {
+        self.rules.iter().chain(&self.built_in).nth(number)
     }
 
     /// Whether `find` can say something else about a file in this folder than about the folder.

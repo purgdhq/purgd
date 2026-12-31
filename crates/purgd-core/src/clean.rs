@@ -28,7 +28,7 @@ pub struct Checks<'c> {
     pub watch: Watch<'c>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Plan {
     /// The largest first, as in every list, but inner ones always before those around them.
     pub items: Vec<PlanItem>,
@@ -36,12 +36,24 @@ pub struct Plan {
     pub may_free_more: bool,
     /// Of `Assessment::pins`.
     pins: BTreeSet<PathBuf>,
+    /// The space of files with a name in each of these items, and nowhere else.
+    shared: Vec<(Vec<PathBuf>, u64)>,
 }
 
 impl Plan {
     /// What moves, in this order.
     pub fn ready(&self) -> impl Iterator<Item = &PlanItem> {
         self.items.iter().filter(|item| item.step == Step::Ready)
+    }
+
+    /// The space that is free again if only those of [`ready`](Self::ready) move that this says yes
+    /// to.
+    pub fn freed(&self, moves: impl Fn(usize) -> bool) -> u64 {
+        let going = self.ready().enumerate().filter(|(i, _)| moves(*i));
+        let going: HashMap<_, _> = going.map(|(_, item)| (&item.path, item.bytes)).collect();
+        let shared = self.shared.iter();
+        let shared = shared.filter(|(names, _)| names.iter().all(|name| going.contains_key(name)));
+        going.values().sum::<u64>() + shared.map(|(_, bytes)| bytes).sum::<u64>()
     }
 
     /// Apps come first, as what belongs to them only goes once they are gone. If one stays, so does
@@ -219,6 +231,41 @@ pub fn plan(
         items,
         may_free_more: shared(&paths, &paths, checks.watch) > 0,
         pins: assessment.pins.clone(),
+        shared: assessment
+            .shared()
+            .filter_map(|(names, bytes)| {
+                let names = names
+                    .iter()
+                    .map(|name| Some(findings[(*name)?].path.clone()));
+                Some((names.collect::<Option<_>>()?, bytes))
+            })
+            .collect(),
+    }
+}
+
+/// What can't go, for a reason that only the caller knows.
+pub(crate) fn refused(finding: &Finding, why: Reason) -> PlanItem {
+    plan_item(finding, Step::Refused(why))
+}
+
+/// Whether this is still the same thing. What is only judged by its place can be made again by its
+/// app. The number of a drive can be another one after a restart.
+pub(crate) fn is_same(finding: &Finding, id: FileId) -> bool {
+    let is_one = is_by_itself(finding) || finding.source == Source::Copy;
+    !is_one || finding.id.1 == id.1
+}
+
+/// What is judged by itself and not by its place.
+pub(crate) fn is_by_itself(finding: &Finding) -> bool {
+    let source = finding.source;
+    matches!(source, Source::Unknown | Source::Download | Source::AppFile)
+}
+
+/// The look at the folders saw it already. What it doesn't tell of is small.
+pub(crate) fn in_use(finding: &Finding, open: &OpenFiles, watch: Watch) -> Option<Reason> {
+    match finding.about {
+        Some(_) => Reason::in_use(&finding.in_use),
+        None => check_unused(&finding.path, open, watch).err(),
     }
 }
 
@@ -260,17 +307,13 @@ fn order<'f>(
 }
 
 fn plan_item(finding: &Finding, step: Step) -> PlanItem {
-    let is_by_itself = matches!(
-        finding.source,
-        Source::Unknown | Source::Download | Source::AppFile
-    );
     PlanItem {
         path: finding.path.clone(),
         id: finding.id,
         bytes: finding.freed,
         entry: finding.entry.clone().into_owned(),
         same: Vec::new(),
-        last_change: is_by_itself.then_some(finding.last_change),
+        last_change: is_by_itself(finding).then_some(finding.last_change),
         app: finding.app.clone(),
         source: finding.source,
         step,
@@ -310,7 +353,7 @@ fn next_step(finding: &Finding, checks: Checks, is_asked: bool) -> Step {
         OUTSIDE
     } else if finding.size_incomplete {
         CANNOT_READ
-    } else if let Err(reason) = check_unused(&finding.path, open, watch) {
+    } else if let Some(reason) = in_use(finding, open, watch) {
         return Step::Refused(reason);
     } else if finding.verdict == Verdict::Review
         && !is_asked

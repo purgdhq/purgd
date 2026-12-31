@@ -276,8 +276,9 @@ impl Found<'_> {
         }
         rows.sort_by(|one, other| one.finding.place().cmp(&other.finding.place()));
         let bytes = rows.iter().map(|row| row.finding.freed).sum();
-        let what = "What your apps need. purgd remove takes an app with all of it";
-        let all = finding("Kept by your apps".to_owned(), what, bytes, 0);
+        let what = "Files that your apps keep, such as settings and data";
+        let mut all = finding("Kept by your apps".to_owned(), what, bytes, 0);
+        all.reason = Some("Only the app knows what it needs.".to_owned());
         let inside = rows.into_iter().map(|row| Row::Kept(Box::new(row)));
         Some(Row::around(Holds::Apps, Group::Kept, all, inside))
     }

@@ -44,7 +44,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         let report = found.report();
         let mut choice = report.choose(named, is_asked);
         let can_ask = is_asked && screen.can_ask && !screen.options.json;
-        let left = take_impossible(found, &report, &mut choice, can_ask, screen);
+        let left = take_impossible(found, &report, &mut choice, can_ask, screen)?;
         if choice.items.is_empty() || !can_ask && choice.ticked.is_empty() {
             return nothing(found, &report, &choice, &left, screen);
         }
@@ -97,20 +97,10 @@ fn subject<'e>(
         is_folder: false,
     };
     let [text] = items else {
-        let mut found = last_scan(engine, screen, None, is_new)?;
-        let find = |found: &Found, screen: &Screen| -> Result<Vec<usize>, Failure> {
-            let report = found.report();
-            let items = items.iter();
-            items.map(|text| report.find(text, &screen.home)).collect()
-        };
-        let named = match find(&found, screen) {
-            Err(_) if found.saved.is_some() => {
-                // It can be new since then.
-                found = scan_now(engine, screen, None)?;
-                find(&found, screen)?
-            }
-            named => named?,
-        };
+        let found = last_scan(engine, screen, None, is_new)?;
+        let report = found.report();
+        let named = items.iter().map(|text| report.find(text, &screen.home));
+        let named = named.collect::<Result<_, _>>()?;
         return Ok(everything(found, named));
     };
     if let Some(folder) = engine.path_of(text)?.filter(|path| path.is_dir()) {
@@ -141,12 +131,12 @@ fn take_impossible(
     choice: &mut Choice,
     can_ask: bool,
     screen: &Screen,
-) -> Vec<(usize, Reason)> {
+) -> Result<Vec<(usize, Reason)>, Failure> {
     if choice.is_all {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let named: HashSet<_> = choice.items.iter().copied().collect();
-    let plan = found.plan(&named, can_ask);
+    let plan = found.check(&named, can_ask)?;
     let reason = |item: usize| {
         if can_ask && report.items[item].group == Group::Unknown {
             // It opens, and what is in it can go.
@@ -172,7 +162,7 @@ fn take_impossible(
     choice
         .items
         .retain(|item| !left.iter().any(|(other, _)| other == item));
-    left
+    Ok(left)
 }
 
 /// Above a list or a question, if the scan is so old that people should know.
@@ -181,7 +171,6 @@ pub fn old_scan(engine: &Engine, found: &Found) -> Vec<Line> {
     line.map_or_else(Vec::new, |line| vec![Vec::new(), line])
 }
 
-/// The places that it found were all checked again since then.
 pub fn came_from(engine: &Engine, found: &Found) -> Option<String> {
     let hours = ((engine.now)() - found.saved?) / (60 * 60);
     let hours = usize::try_from(hours).ok().filter(|hours| *hours > 0)?;

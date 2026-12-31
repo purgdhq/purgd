@@ -222,8 +222,8 @@ impl Scan {
         Some(at)
     }
 
-    /// Lists the files right in this folder that take at least this much. Those with several names count in
-    /// only one place, which may be another one.
+    /// Lists the files right in this folder that take at least this much. Those with several names
+    /// count in only one place, which may be another one.
     pub(crate) fn add_files(&mut self, folder: u32, least: u64) {
         let path = self.path(folder);
         let mut files = Vec::new();

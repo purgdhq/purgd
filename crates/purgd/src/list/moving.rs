@@ -2,10 +2,11 @@
 
 mod moved;
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use purgd_core::clean::{Plan, PlanItem, Step};
+use purgd_core::clean::{Plan, Step};
 use purgd_core::engine::{Failure, Group, Holds, Leaving, Reason};
 use purgd_core::store::Action;
 use serde_json::json;
@@ -18,10 +19,12 @@ use crate::remove::about_data;
 use crate::screen::{Line, Screen, Style, bold, plain};
 use crate::text::{count, names, size};
 
-/// What was ticked, once that was checked.
+/// What was ticked, before it was checked and after that.
 pub(super) struct Going {
+    /// Before that, it has nothing.
     plan: Plan,
-    /// For each thing in the plan that can go, where it is in the tree.
+    is_checked: bool,
+    /// For each thing in the plan that can go, where it is in the tree. Before, of all.
     nodes: Vec<usize>,
     pub(super) moves: Moves,
     pub(super) button: usize,
@@ -58,45 +61,63 @@ impl Going {
 }
 
 impl List<'_> {
-    /// Also says what of it can't go.
-    pub(super) fn going(&self, plan: Plan, screen: &Screen) -> (Going, Vec<(PathBuf, Reason)>) {
-        let nodes: HashMap<&Path, usize> = self
-            .tree
-            .ticked()
-            .map(|i| (&*self.tree.finding(i).path, i))
-            .collect();
+    /// Without a plan, what is ticked as the list has it. Also says what of the plan can't go.
+    pub(super) fn going(
+        &self,
+        plan: Option<Plan>,
+        screen: &Screen,
+    ) -> (Going, Vec<(PathBuf, Reason)>) {
+        let row_of = |i: usize| self.tree.goes_as(i);
+        let ticked = self.tree.ticked();
+        let ticked: Vec<_> = ticked.map(|i| (i, self.tree.finding(i))).collect();
+        let is_checked = plan.is_some();
+        let plan = plan.unwrap_or_default();
         let refused = plan.items.iter();
         let refused = refused.filter_map(|item| Some((item.path.clone(), reason(&item.step)?)));
         let refused = refused.collect();
-        let nodes: Vec<_> = plan.ready().map(|item| nodes[&*item.path]).collect();
-        let row_of = |i: &usize| self.tree.goes_as(*i);
-        let mut sizes: HashMap<usize, u64> = HashMap::new();
-        for (item, i) in plan.ready().zip(&nodes) {
-            *sizes.entry(row_of(i)).or_default() += item.bytes;
-        }
-        let mut rows: Vec<_> = sizes.into_iter().collect();
-        rows.sort_by(|(one, a), (other, b)| {
-            let path = |i: &usize| &self.tree.finding(*i).path;
-            let rank = |i: &usize| match self.tree.group(*i) {
+        let ready: Vec<_> = match is_checked {
+            true => {
+                let nodes = ticked.iter().map(|(i, finding)| (&*finding.path, *i));
+                let nodes: HashMap<&Path, usize> = nodes.collect();
+                let ready = plan.ready();
+                ready.map(|item| (nodes[&*item.path], item.bytes)).collect()
+            }
+            false => ticked
+                .iter()
+                .map(|(i, finding)| (*i, finding.freed))
+                .collect(),
+        };
+        let sum = |all: &mut dyn Iterator<Item = (usize, u64)>| {
+            let mut sizes: HashMap<usize, u64> = HashMap::new();
+            all.for_each(|(i, bytes)| *sizes.entry(row_of(i)).or_default() += bytes);
+            sizes
+        };
+        // By the sizes in the list, so that the rows keep their places once they are checked.
+        let shown = sum(&mut ticked.iter().map(|(i, finding)| (*i, finding.freed)));
+        let mut rows: Vec<_> = sum(&mut ready.iter().copied()).into_iter().collect();
+        rows.sort_by_key(|(i, _)| {
+            let rank = match self.tree.group(*i) {
                 Group::Unknown => 3,
                 Group::Review => 2,
                 _ if self.tree.is_app(*i) => 0,
                 _ => 1,
             };
-            (rank(one), b, path(one)).cmp(&(rank(other), a, path(other)))
+            (rank, Reverse(shown[i]), &self.tree.finding(*i).path)
         });
+        let nodes: Vec<_> = ready.into_iter().map(|(i, _)| i).collect();
         let unknown = rows.iter().filter(|(i, _)| self.is_unknown(*i)).count();
         let places: HashMap<_, _> = rows
             .iter()
             .enumerate()
             .map(|(at, (i, _))| (*i, at))
             .collect();
-        let order = nodes.iter().map(|i| places[&row_of(i)]).collect();
+        let order = nodes.iter().map(|i| places[&row_of(*i)]).collect();
         let has = |group| nodes.iter().any(|i| self.tree.group(*i) == group);
         let going = Going {
             moves: Moves::new(self.names(rows, screen), order, unknown),
             has_choice: self.is_for_all && has(Group::App) && has(Group::Review),
             plan,
+            is_checked,
             nodes,
             button: 0,
         };
@@ -169,15 +190,23 @@ impl List<'_> {
 
     /// The space that is free again if only those things move that this says yes to.
     fn bytes(&self, going: &Going, moves: impl Fn(usize) -> bool) -> u64 {
+        if going.is_checked {
+            return going.plan.freed(moves);
+        }
+        let nodes = going.nodes.iter().enumerate();
+        self.freed(nodes.filter(|(number, _)| moves(*number)).map(|(_, i)| *i))
+    }
+
+    /// The same as the list has it, for each of these with a tick.
+    fn freed(&self, ticked: impl Iterator<Item = usize>) -> u64 {
         let (mut whole, mut parts) = (Vec::new(), 0);
-        let units = going.plan.ready().zip(&going.nodes).enumerate();
-        for (_, (PlanItem { bytes, .. }, i)) in units.filter(|(number, _)| moves(*number)) {
-            match self.tree.nodes[*i].what {
-                What::Item(item) => whole.push((item, *bytes)),
-                _ => parts += bytes,
+        for i in ticked {
+            match self.tree.nodes[i].what {
+                What::Item(item) => whole.push(item),
+                _ => parts += self.tree.finding(i).freed,
             }
         }
-        self.tree.found.bytes(&whole) + parts
+        self.tree.found.freed(&whole) + parts
     }
 
     /// If this row is an app itself.
@@ -196,21 +225,31 @@ impl List<'_> {
 
     /// "18 items, 14.8 GB", before anything is checked.
     pub(super) fn ticked(&self) -> String {
-        let (mut whole, mut parts, mut rows) = (Vec::new(), 0, HashSet::new());
-        for i in self.tree.ticked() {
-            match self.tree.nodes[i].what {
-                What::Item(item) => whole.push((item, self.tree.finding(i).freed)),
-                _ => parts += self.tree.finding(i).freed,
-            }
-            rows.insert(self.tree.goes_as(i));
-        }
-        let bytes = self.tree.found.bytes(&whole) + parts;
+        let rows = self.tree.ticked().map(|i| self.tree.goes_as(i));
+        let rows: HashSet<_> = rows.collect();
+        let bytes = self.freed(self.tree.ticked());
         format!("{}, {}", count(rows.len(), "item"), size(bytes))
     }
 
     /// Only what goes, all of it.
     pub(super) fn question(&self, going: &Going, screen: &Screen) -> Vec<Line> {
-        let (head, below) = (self.head(screen), self.below_question(going, screen));
+        self.asking(going, self.below_question(going, screen), screen)
+    }
+
+    /// The same picture while that is checked. It is as tall, and what is `below` is where the
+    /// question will be.
+    pub(super) fn checking(
+        &self,
+        going: &Going,
+        mut below: Vec<Line>,
+        screen: &Screen,
+    ) -> Vec<Line> {
+        below.resize(self.below_question(going, screen).len(), Vec::new());
+        self.asking(going, below, screen)
+    }
+
+    fn asking(&self, going: &Going, below: Vec<Line>, screen: &Screen) -> Vec<Line> {
+        let head = self.head(screen);
         let rows = going
             .moves
             .asked(going.is_kept(), head.len() + 2 + below.len(), screen);

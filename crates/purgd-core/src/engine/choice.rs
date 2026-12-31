@@ -45,8 +45,8 @@ impl Order {
 
 impl Report<'_> {
     /// What a list shows: all that can go, and what takes much space. In a list of everything only
-    /// if some of it can go or has a command of its own, but who names a folder wants to know what is in it. Without the
-    /// possible duplicates, which are in [`copies`](Self::copies).
+    /// if some of it can go or has a command of its own, but who names a folder wants to know what
+    /// is in it. Without the possible duplicates, which are in [`copies`](Self::copies).
     pub fn rows(&self, order: Order) -> Vec<usize> {
         let items = self.items.iter().enumerate();
         let items = items.filter(|(i, item)| {

@@ -75,7 +75,7 @@ fn plan_for(found: &Found, path: &Path) -> Plan {
     let around = around.rfind(|(_, item)| path.starts_with(&item.finding.path));
     let (at, item) = around.expect("a row");
     if item.finding.path == path {
-        return found.plan(&[at].into(), true);
+        return found.plan(&[at].into(), true).unwrap();
     }
     let mut parts = found.parts(item).unwrap();
     loop {
@@ -84,7 +84,9 @@ fn plan_for(found: &Found, path: &Path) -> Plan {
             .find(|part| path.starts_with(&part.finding.path));
         let inner = inner.expect("a part");
         if inner.finding.path == path {
-            return found.plan_with_parts(&HashSet::new(), &[&inner.finding], true, &|| {});
+            return found
+                .plan_with_parts(&HashSet::new(), &[&inner.finding], true)
+                .unwrap();
         }
         parts = found.parts_in(&inner).unwrap();
     }
@@ -330,10 +332,14 @@ fn nothing_takes_it_but_a_tick() {
             .all(|i| !unknown.contains(i))
     );
     // Even if a list without a question had a tick on it, or on what is inside.
-    assert_eq!(found.plan(&unknown, false).ready().count(), 0);
+    assert_eq!(found.plan(&unknown, false).unwrap().ready().count(), 0);
     let parts = found.parts(&report.items[games]).unwrap();
     let parts: Vec<_> = parts.iter().map(|part| &part.finding).collect();
-    let plan = |is_asked| found.plan_with_parts(&HashSet::new(), &parts, is_asked, &|| {});
+    let plan = |is_asked| {
+        found
+            .plan_with_parts(&HashSet::new(), &parts, is_asked)
+            .unwrap()
+    };
     assert_eq!(
         (plan(false).ready().count(), plan(true).ready().count()),
         (0, 2)
@@ -422,9 +428,9 @@ fn a_folder_goes_after_what_was_ticked_in_it() {
     let report = found.report();
     let [dev, target] = ["~/dev", "~/dev/app/target"].map(|text| report.find(text, &home).unwrap());
     // Alone, the build output that isn't ticked would move along.
-    assert_eq!(found.plan(&[dev].into(), true).ready().count(), 0);
+    assert_eq!(found.plan(&[dev].into(), true).unwrap().ready().count(), 0);
     let both = [dev, target].into();
-    let plan = found.plan(&both, true);
+    let plan = found.plan(&both, true).unwrap();
     let expected = [home.join("dev/app/target"), home.join("dev")];
     assert_eq!(moved(&engine, &plan), expected);
 }
@@ -447,13 +453,13 @@ fn a_part_of_what_goes_is_not_in_the_plan_again() {
             .collect::<Vec<_>>()
     };
     let none = HashSet::new();
-    let plan = found.plan_with_parts(&none, &all, true, &|| {});
+    let plan = found.plan_with_parts(&none, &all, true).unwrap();
     assert_eq!(
         paths(&plan),
         [home.join("Spiele/one"), home.join("Spiele/two")]
     );
     let whole = [games].into();
-    let plan = found.plan_with_parts(&whole, &all, true, &|| {});
+    let plan = found.plan_with_parts(&whole, &all, true).unwrap();
     assert_eq!(paths(&plan), [home.join("Spiele")]);
 }
 
@@ -568,7 +574,7 @@ fn a_main_folder_that_is_the_home_is_none() {
         let report = found.report();
         let rows: HashSet<_> = report.rows(Order::Largest).into_iter().collect();
         assert_eq!(rows.len(), 2, "{value}");
-        assert_eq!(found.plan(&rows, false).ready().count(), 0);
+        assert_eq!(found.plan(&rows, false).unwrap().ready().count(), 0);
         assert_eq!(plan_for(&found, &home.join(".x")).ready().count(), 0);
     }
 }

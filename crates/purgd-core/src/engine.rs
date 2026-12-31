@@ -5,14 +5,16 @@ mod choice;
 mod find;
 mod history;
 mod parts;
+mod plan;
 mod remove;
 mod report;
 mod rows;
+mod saved;
 mod scan;
 mod trash;
 mod update;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,9 +32,9 @@ pub use self::scan::Progress;
 pub use self::trash::Trashed;
 pub use self::update::Version;
 pub use crate::apps::{App, Data, Leaving, Tool};
-use crate::assess::{Assessment, Finding, Source};
+use crate::assess::Assessment;
 use crate::catalog::{Catalog, RulesError};
-use crate::clean::{self, Checks, Plan, Watch};
+use crate::clean::{self, Plan};
 use crate::copies;
 use crate::downloads::InUse;
 pub use crate::failure::{Failure, Reason, quote};
@@ -71,7 +73,7 @@ pub struct Found<'a> {
     engine: &'a Engine,
     /// The folder that this is about. Empty for everything.
     pub folder: PathBuf,
-    /// When the scan was that found these places. They were all looked at again.
+    /// When the scan was that this comes from.
     pub saved: Option<i64>,
     scan: Scan,
     /// By [`Engine::clock`].
@@ -182,63 +184,8 @@ impl Found<'_> {
         copies::compare(&item.finding.path, other, catalog, stop, progress).map(|_| ())
     }
 
-    /// What cleaning these would do. Leaves out what a program uses right now.
-    /// Only if the user `is_asked` it can take more than what is Safe and the apps they named.
-    pub fn plan(&self, items: &HashSet<usize>, is_asked: bool) -> Plan {
-        self.plan_with_parts(items, &[], is_asked, &|| {})
-    }
-
-    /// The same, and `parts` that the user ticked by hand. What goes whole takes all its parts
-    /// along. `on_file` is called for each file that is checked. After a stop the plan is worth
-    /// nothing.
-    pub fn plan_with_parts(
-        &self,
-        items: &HashSet<usize>,
-        parts: &[&Finding],
-        is_asked: bool,
-        on_file: &dyn Fn(),
-    ) -> Plan {
-        let checks = self.checks(on_file);
-        let mut plan = clean::plan(&self.assessment, checks, items, is_asked);
-        let mut parts = parts.to_vec();
-        // Outer ones before those inside them.
-        parts.sort_by_key(|part| &part.path);
-        for part in parts {
-            let going: HashSet<&Path> = plan.ready().map(|item| &*item.path).collect();
-            if part.path.ancestors().any(|path| going.contains(path)) {
-                continue;
-            }
-            let findings = self.assessment.findings.iter();
-            let mut inside = findings.filter(|finding| {
-                finding.source != Source::Copy && finding.path.starts_with(&part.path)
-            });
-            let inner = inside.find(|finding| !going.contains(&*finding.path));
-            let inner = inner.map(|finding| finding.path.clone());
-            plan.add(part, checks, is_asked, inner.as_deref());
-        }
-        plan.keep_one_of(&self.assessment.same, &self.engine.home.path);
-        plan.put_apps_first();
-        plan
-    }
-
-    fn checks<'c>(&'c self, on_file: &'c dyn Fn()) -> Checks<'c> {
-        let Engine { catalog, stop, .. } = self.engine;
-        let open = &self.open;
-        let watch = Watch { stop, on_file };
-        Checks {
-            catalog,
-            open,
-            watch,
-        }
-    }
-
-    /// The space that is free again if only these move, each with its bytes in the plan.
-    pub fn bytes(&self, ready: &[(usize, u64)]) -> u64 {
-        let all = self.assessment.freed(ready.iter().map(|(item, _)| *item));
-        // Files can share space with others without having the same number.
-        let findings = &self.assessment.findings;
-        let less = ready.iter();
-        let less = less.map(|(item, bytes)| findings[*item].freed.saturating_sub(*bytes));
-        all.saturating_sub(less.sum())
+    /// The space that is free again if only these go.
+    pub fn freed(&self, items: &[usize]) -> u64 {
+        self.assessment.freed(items.iter().copied())
     }
 }

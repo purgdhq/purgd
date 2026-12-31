@@ -669,7 +669,7 @@ fn an_old_installer_needs_a_look() {
         "~/Downloads/app.deb\n",
     ]);
     demo.plain("explain app.deb")
-        .has(&["●  Needs a look", "with purgd clean ~/Downloads/app.deb\n"]);
+        .has(&["●  Needs a look", "with purgd clean app.deb\n"]);
     demo.plain("clean --yes");
     demo.refuses("clean --yes app.deb", &["Needs a look first"]);
     assert!(demo.path("Downloads/app.deb").exists());
@@ -689,7 +689,7 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     explain.has(&[
         "What it is     The same file as ~/Videos/holiday.mp4.\n",
         "If it goes     You still have the other one.\n",
-        "with purgd clean ~/Downloads/film.mp4\n",
+        "with purgd clean film.mp4\n",
     ]);
     let (json, _) = demo.json("explain film.mp4");
     let other = demo.path("Videos/holiday.mp4").display().to_string();
@@ -2370,6 +2370,29 @@ fn equal_names_are_told_apart_before_the_yes() {
         "5 MB   Rust build output (new-app)\n",
         "4 MB   Rust build output (old-app)\n",
     ]);
+}
+
+/// One project can have two build folders, so its name alone says too little.
+#[test]
+fn a_suggested_command_works_as_it_stands() {
+    let demo = Demo::of(Fixture::new().dir("me/dev/harbor/.git"));
+    for folder in ["dev/harbor/target", "dev/harbor/inner/target"] {
+        demo.add(&format!("{folder}/.rustc_info.json"), 0);
+        demo.add(&format!("{folder}/a"), 2_000_000);
+    }
+    demo.plain("scan");
+    demo.refuses("explain harbor", &["can mean 2 things"]);
+    for folder in ["dev/harbor/target", "dev/harbor/inner/target"] {
+        // A shell puts the home in the place of `~`.
+        let path = demo.path(folder).display().to_string();
+        let explain = demo.plain(&format!("explain {path}"));
+        explain.has(&[&format!("with purgd clean ~/{folder}\n")]);
+        let clean = demo.plain(&format!("clean ~/{folder} --yes"));
+        clean.has(&[&format!("Needs a look first: purgd explain ~/{folder}")]);
+        let keys = [SPACE, CLEAN, YES];
+        demo.show(&format!("clean ~/{folder}"), Some(100), &keys);
+        assert!(!demo.path(folder).exists());
+    }
 }
 
 /// Ctrl+C during the check changes nothing.

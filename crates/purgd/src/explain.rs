@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use purgd_core::assess::Finding;
@@ -46,15 +47,20 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: Option<&str>) -> Outc
         screen,
     ));
     screen.print_all([old_scan(engine, &found), card].concat());
-    let short = quote(&report.short(at, &screen.home));
-    offer(item, &details, &short, screen);
+    // That was clear enough to find it, and another name could mean two things.
+    offer(
+        item,
+        &details,
+        &quote(&screen.tidy(Path::new(text))),
+        screen,
+    );
     Ok(true)
 }
 
 /// What can be done with it.
-fn offer(item: &Item, details: &Details, short: &str, screen: &mut Screen) {
+fn offer(item: &Item, details: &Details, name: &str, screen: &mut Screen) {
     let Item { group, finding, .. } = item;
-    let clean = format!("purgd clean {short}");
+    let clean = format!("purgd clean {name}");
     match (group, finding.clean, &finding.entry.tool_command) {
         (_, Some(Clean::Tool), Some(command)) => {
             // No Trash and no way back, unlike what purgd does.

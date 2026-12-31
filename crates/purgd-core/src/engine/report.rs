@@ -348,32 +348,4 @@ impl Report<'_> {
             "purgd scan",
         ))
     }
-
-    /// The shortest text that finds an item.
-    pub fn short(&self, item: usize, home: &Path) -> String {
-        let Item { id, finding, .. } = &self.items[item];
-        if matches!(
-            finding.source,
-            Source::Download | Source::Copy | Source::Version | Source::Unknown
-        ) {
-            // Others have the same words, and they say nothing about this one.
-            return shown(&finding.path, home);
-        }
-        let folder = finding.path.parent().and_then(Path::file_name);
-        let folder = folder.unwrap_or_default().to_string_lossy();
-        // A project can have another name than the folder that its output is in.
-        let project = finding.project().and_then(|name| name.rsplit('/').next());
-        let name = id.split(':').next().unwrap_or(id);
-        let word = name.split('-').next().unwrap_or(name);
-        let mut texts = [word, project.unwrap_or(&folder)];
-        // Such as one of many build outputs.
-        if finding.system().is_some() {
-            texts = [name, id];
-        } else if id.contains(':') {
-            texts.reverse();
-        }
-        let mut texts = texts.into_iter();
-        let short = texts.find(|text| self.find(text, home).is_ok_and(|found| found == item));
-        short.unwrap_or(id).to_owned()
-    }
 }

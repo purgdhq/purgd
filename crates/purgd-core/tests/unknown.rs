@@ -806,10 +806,9 @@ fn what_was_built_has_the_name_of_its_repository() {
     // The home is a repository too, but no project.
     assert_eq!(names, ["harbor", "inner", "ports/app", "ports/service"]);
     let at = report.find("harbor", &home).unwrap();
-    assert_eq!(report.short(at, &home), "harbor");
     assert!(report.items[at].finding.path.ends_with("src-tauri/target"));
     let app = report.find("app", &home).unwrap();
-    assert_eq!(report.short(app, &home), "app");
+    assert!(report.items[app].finding.path.ends_with("ports/app/target"));
     // The same if only this one is looked at.
     let one = engine
         .known("~/dev/harbor/src-tauri/target")

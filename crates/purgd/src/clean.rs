@@ -1,5 +1,5 @@
-use std::collections::HashSet;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use purgd_core::engine::{Choice, Engine, Failure, Found, Group, Reason, Report, quote};
@@ -44,7 +44,12 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         let report = found.report();
         let mut choice = report.choose(named, is_asked);
         let can_ask = is_asked && screen.can_ask && !screen.options.json;
-        let left = take_impossible(found, &report, &mut choice, can_ask, screen)?;
+        let texts = named
+            .iter()
+            .copied()
+            .zip(args.items.iter().map(String::as_str));
+        let texts: HashMap<_, _> = texts.collect();
+        let left = take_impossible(found, &report, &mut choice, can_ask, &texts, screen)?;
         if choice.items.is_empty() || !can_ask && choice.ticked.is_empty() {
             return nothing(found, &report, &choice, &left, screen);
         }
@@ -122,12 +127,13 @@ fn subject<'e>(
     Ok(everything(found, vec![item]))
 }
 
-/// Of what the user named, some can't go at all. Everything else is only in the list if it can.
+/// Of what the user named with these `texts`, some can't go at all. Everything else is only in the list if it can.
 fn take_impossible(
     found: &Found,
     report: &Report,
     choice: &mut Choice,
     can_ask: bool,
+    texts: &HashMap<usize, &str>,
     screen: &Screen,
 ) -> Result<Vec<(usize, Reason)>, Failure> {
     if choice.is_all {
@@ -146,8 +152,8 @@ fn take_impossible(
         };
         match reason(&planned.step)? {
             Reason::NeedsLook => {
-                let short = quote(&report.short(item, &screen.home));
-                let text = format!("Needs a look first: purgd explain {short}");
+                let text = quote(&screen.tidy(Path::new(texts[&item])));
+                let text = format!("Needs a look first: purgd explain {text}");
                 Some(Failure::new(text, "").into())
             }
             why => Some(why),

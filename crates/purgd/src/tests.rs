@@ -1173,7 +1173,12 @@ fn hidden_space_is_shown_only_if_it_is_much() {
     ]);
     let du = format!("  sudo du -xsh {}\n", locked.display());
     let why = format!("1 folder only open for root, such as {}.", locked.display());
-    demo.plain("explain hidden").has(&["40.0 TB\n", &why, &du]);
+    demo.plain("explain hidden").has(&[
+        "40.0 TB\n",
+        &why,
+        "Each disk      purgd explain hidden -v\n",
+        &du,
+    ]);
     demo.plain("explain hidden -v").has(&[
         "Used           40.0 TB\n",
         "Not visible    40.0 TB\n",
@@ -1235,6 +1240,8 @@ fn history_says_what_was_done_and_when() {
     demo.plain("history").has(&["Nothing was cleaned yet.\n"]);
     demo.plain("clean pip npm --yes");
     demo.plain("trash restore npm");
+    // Nothing is free yet.
+    assert!(!demo.plain("history").text.contains("in total"));
     demo.show("trash delete", Some(100), &[Key::Left, YES]);
     demo.plain("remove clock --yes");
     demo.plain("clean npm --yes");

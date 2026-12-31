@@ -33,7 +33,10 @@ pub fn history(engine: &Engine, screen: &mut Screen) -> Outcome {
     } else {
         20
     };
-    let mut lines = vec![Vec::new(), head, Vec::new()];
+    let mut lines = vec![Vec::new()];
+    if history.freed_bytes > 0 {
+        lines.extend([head, Vec::new()]);
+    }
     lines.extend(table(&runs[..most.min(runs.len())], screen));
     if runs.len() > most {
         let older = runs.len() - most;

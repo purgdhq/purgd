@@ -32,15 +32,16 @@ pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
         i == 0 || is_worth || screen.options.verbose
     };
     let disks = hidden.disks.iter().enumerate();
-    let (shown, others): (Vec<_>, Vec<_>) = disks.partition(|disk| is_shown(*disk));
-    let shown: Vec<_> = shown.into_iter().map(|(_, disk)| disk).collect();
+    let shown: Vec<_> = disks
+        .filter(|disk| is_shown(*disk))
+        .map(|(_, disk)| disk)
+        .collect();
     let state = dim("●  System");
     let mut parts = vec![vec![head("Hidden space", state, bytes(hidden), screen)]];
     match screen.options.verbose {
         true => {
             parts.extend(shown.iter().map(|disk| about(disk)));
-            let others = others.into_iter().map(|(_, disk)| &*disk.places[0]);
-            parts.push(general(hidden, others.collect()));
+            parts.push(general(hidden));
         }
         false => parts.push(in_short(hidden)),
     }
@@ -62,9 +63,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
         screen.advise(title, &command);
     } else if let Some(snapshots) = hidden.snapshots.first() {
         screen.advise(next("Want to see the snapshots?"), &snapshots.command);
-    } else if shown.iter().any(|disk| disk.is_worth_showing()) {
-        screen.end([plain("   That is all purgd can see.")]);
-    } else {
+    } else if !shown.iter().any(|disk| disk.is_worth_showing()) {
         screen.end([plain("   Everything adds up.")]);
     }
     Ok(true)
@@ -111,7 +110,7 @@ fn in_short(hidden: &Hidden) -> Vec<Line> {
     for snapshots in &hidden.snapshots {
         lines.push(fact("Snapshots", snapshots.about.clone()));
     }
-    lines.push(fact("Each disk", "To see it: -v".to_owned()));
+    lines.push(fact("Each disk", "purgd explain hidden -v".to_owned()));
     lines
 }
 
@@ -189,7 +188,7 @@ fn with_kept(mut lines: Vec<Line>, disk: &Disk) -> Vec<Line> {
 }
 
 /// What isn't about one disk.
-fn general(hidden: &Hidden, others: Vec<&str>) -> Vec<Line> {
+fn general(hidden: &Hidden) -> Vec<Line> {
     let mut lines = Vec::new();
     for snapshots in &hidden.snapshots {
         let (about, command) = (&snapshots.about, &snapshots.command);
@@ -207,10 +206,6 @@ fn general(hidden: &Hidden, others: Vec<&str>) -> Vec<Line> {
         let programs = count(hidden.unchecked_programs, "program");
         let text = format!("{programs} can hold deleted files too. Linux keeps them private.");
         lines.push(fact("Not checked", text));
-    }
-    if !others.is_empty() {
-        let text = format!("{} hide little. To see them: -v", others.join(", "));
-        lines.push(fact("Others", text));
     }
     lines
 }

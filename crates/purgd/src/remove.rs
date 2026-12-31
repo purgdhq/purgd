@@ -67,9 +67,9 @@ pub fn remove(engine: &Engine, screen: &mut Screen, args: &RemoveArgs) -> Outcom
                 ticked.remove(item);
             }
         }
-        let mut list = List::new(&found, &report, rows(&items), &ticked, false)
-            .below(vec![Vec::new(), head(&found, &report, is_clear, screen)])
-            .titled(title);
+        let mut list = List::new(&found, &report, rows(&items), &ticked, false);
+        list.head = vec![Vec::new(), head(&found, &report, is_clear, screen)];
+        list.title = title;
         if args.yes {
             return list.clean_now(engine, screen);
         }
@@ -274,10 +274,10 @@ fn left_behind(engine: &Engine, screen: &mut Screen, is_yes: bool) -> Outcome {
             screen.print_all(head[1..].to_vec());
             return Ok(true);
         }
-        let mut list = List::new(&found, &report, rows(&items), &HashSet::new(), false)
-            .below(head.clone())
-            .titled("App")
-            .without_last_column();
+        let mut list = List::new(&found, &report, rows(&items), &HashSet::new(), false);
+        list.head.clone_from(&head);
+        list.title = "App";
+        list.last_title = "";
         if !screen.can_ask {
             screen.print_all([head, vec![Vec::new()], list.lines(screen)].concat());
             return Ok(true);

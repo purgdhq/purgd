@@ -57,7 +57,8 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
         }
         let mut list = List::new(&found, &report, rows, ticked, folder.is_some());
         let trash = in_trash(&report);
-        list = list.below(head.clone()).with_trash(trash.clone());
+        list.head.clone_from(&head);
+        list.trash.clone_from(&trash);
         if let Some(trash) = trash {
             head.splice(1..2, beside_scan(head[1].clone(), &trash, screen));
         }

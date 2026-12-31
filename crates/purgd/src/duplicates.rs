@@ -31,7 +31,9 @@ pub fn clean(engine: &Engine, screen: &mut Screen, is_yes: bool, mut is_new: boo
             return Ok(true);
         }
         let head = old_scan(engine, &found);
-        let mut list = List::of_duplicates(&found, &report).below(head.clone());
+        let mut list = List::of_duplicates(&found, &report);
+        list.head.clone_from(&head);
+        list.is_plan = true;
         if !screen.can_ask || screen.options.json {
             if !screen.options.json {
                 let lines = [head, vec![Vec::new()], list.all_rows(screen)];
@@ -40,7 +42,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, is_yes: bool, mut is_new: boo
             let next = "Run it in a terminal to choose.";
             return Err(Failure::new("Nothing was moved.", next));
         }
-        match list.for_plan().open(false, engine, screen)? {
+        match list.open(false, engine, screen)? {
             End::ScanAgain => is_new = true,
             End::Cleaned(is_whole) => return Ok(is_whole),
             End::Left => {
@@ -63,9 +65,9 @@ pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
         screen.print(none());
         return Ok(true);
     }
-    let rows = List::of_duplicates(&found, &report)
-        .without_boxes()
-        .all_rows(screen);
+    let mut list = List::of_duplicates(&found, &report);
+    list.has_boxes = false;
+    let rows = list.all_rows(screen);
     screen.print_all([old_scan(engine, &found), vec![Vec::new()], rows].concat());
     screen.advise_free(look_first, report.duplicates.bytes, COMMAND);
     Ok(true)

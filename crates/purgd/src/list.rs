@@ -33,15 +33,15 @@ const QUICK: Duration = Duration::from_millis(200);
 pub struct List<'v> {
     tree: Tree<'v>,
     /// Above the list. Only the first two lines stay when the list goes.
-    head: Vec<Line>,
+    pub head: Vec<Line>,
     /// How much is in the Trash, if this comes from a scan.
-    trash: Option<Line>,
+    pub trash: Option<Line>,
     /// The names are paths in a folder, so what they are is in the line below the list.
     is_folder: bool,
     /// What the names are.
-    title: &'static str,
+    pub title: &'static str,
     /// Of the last column. Empty if there is none.
-    last_title: &'static str,
+    pub last_title: &'static str,
     order: Order,
     view: View,
     /// What was ticked and can't go, until the next key.
@@ -49,15 +49,15 @@ pub struct List<'v> {
     /// Why a key did nothing, until the next one.
     notice: Option<&'static str>,
     /// What the user named and can't go.
-    left: Vec<(PathBuf, Reason)>,
+    pub left: Vec<(PathBuf, Reason)>,
     /// If so, the second line of the head says that it can be scanned again.
-    is_plan: bool,
+    pub is_plan: bool,
     /// What needs a look is ticked too, only for the question that this starts with.
     is_for_all: bool,
     /// Without them, it is only to look at.
-    has_boxes: bool,
+    pub has_boxes: bool,
     /// Whether it says after a clean that there are duplicates.
-    hints_duplicates: bool,
+    pub hints_duplicates: bool,
 }
 
 enum View {
@@ -132,47 +132,8 @@ impl<'v> List<'v> {
         list
     }
 
-    pub fn below(self, head: Vec<Line>) -> Self {
-        Self { head, ..self }
-    }
-
-    pub fn with_trash(self, trash: Option<Line>) -> Self {
-        Self { trash, ..self }
-    }
-
-    pub fn without_boxes(self) -> Self {
-        let has_boxes = false;
-        Self { has_boxes, ..self }
-    }
-
     pub fn is_empty(&self) -> bool {
         self.tree.nodes.rows().is_empty()
-    }
-
-    pub fn hinting_duplicates(self) -> Self {
-        let hints_duplicates = true;
-        Self {
-            hints_duplicates,
-            ..self
-        }
-    }
-
-    pub fn with_left(self, left: Vec<(PathBuf, Reason)>) -> Self {
-        Self { left, ..self }
-    }
-
-    pub fn titled(self, title: &'static str) -> Self {
-        Self { title, ..self }
-    }
-
-    pub fn without_last_column(self) -> Self {
-        let last_title = "";
-        Self { last_title, ..self }
-    }
-
-    pub fn for_plan(self) -> Self {
-        let is_plan = true;
-        Self { is_plan, ..self }
     }
 
     /// The question that this starts with also offers what needs a look.

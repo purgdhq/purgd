@@ -55,12 +55,10 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         if choice.is_all {
             rows.extend(found.kept_by_apps(&report));
         }
-        let mut list = List::new(found, &report, rows, ticked, subject.is_folder)
-            .below(old_scan(engine, found))
-            .with_left(left.collect());
-        if choice.is_all {
-            list = list.hinting_duplicates();
-        }
+        let mut list = List::new(found, &report, rows, ticked, subject.is_folder);
+        list.head = old_scan(engine, found);
+        list.left = left.collect();
+        list.hints_duplicates = choice.is_all;
         if !is_asked {
             return list.clean_now(engine, screen);
         }
@@ -73,7 +71,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
             let next = "Add --yes to clean Safe items without asking.";
             return Err(Failure::new("Nothing was moved.", next));
         }
-        list = list.for_plan();
+        list.is_plan = true;
         match list.open(list.is_ticked(), engine, screen)? {
             End::ScanAgain => is_new = true,
             End::Cleaned(is_whole) => return Ok(is_whole),

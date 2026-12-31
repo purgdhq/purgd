@@ -201,7 +201,7 @@ pub fn more(text: String) -> Line {
 }
 
 /// Texts in the catalog have no full stop at the end.
-fn sentence(text: &str) -> String {
+pub fn sentence(text: &str) -> String {
     match text.ends_with(['.', '!', '?']) {
         true => text.to_owned(),
         false => format!("{text}."),

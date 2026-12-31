@@ -1,10 +1,12 @@
 //! The Trash as a list, with or without keys.
 
 use std::cmp::Reverse;
+use std::path::PathBuf;
 
 use purgd_core::engine::{Engine, Inside, Trashed};
 
 use super::Next;
+use crate::card::{self, fact, sentence};
 use crate::keys::Key;
 use crate::outline::{Outline, Step};
 use crate::screen::rows::{AGE, Columns, Place, Row, Sorted};
@@ -22,6 +24,8 @@ pub(super) struct List {
     /// Added with the newest first.
     nodes: Outline<What>,
     is_by_size: bool,
+    /// All about the row that the user is on.
+    has_card: bool,
     /// Why it didn't open, until the next key.
     refused: Option<String>,
 }
@@ -43,6 +47,7 @@ impl List {
         Self {
             nodes,
             is_by_size: false,
+            has_card: false,
             refused: None,
         }
     }
@@ -57,7 +62,20 @@ impl List {
             })
     }
 
-    pub(super) fn ticked(&self) -> Vec<&Trashed> {
+    /// What a key is for: what is ticked, or what the card is about.
+    pub(super) fn chosen(&self) -> Vec<&Trashed> {
+        match &self.nodes[self.nodes.here()].what {
+            What::Item(item) if self.has_card => vec![item],
+            What::Inside(_) if self.has_card => Vec::new(),
+            _ => self.ticked(),
+        }
+    }
+
+    pub(super) fn close_card(&mut self) {
+        self.has_card = false;
+    }
+
+    fn ticked(&self) -> Vec<&Trashed> {
         let ticked = self.all().filter(|(_, is_on)| *is_on);
         ticked.map(|(item, _)| item).collect()
     }
@@ -65,8 +83,15 @@ impl List {
     pub(super) fn press(&mut self, key: Key) -> Option<Next> {
         self.refused = None;
         let i = self.nodes.here();
-        let is_ticked = !self.ticked().is_empty();
+        let can_go = !self.chosen().is_empty();
         match key {
+            Key::Char('r') if can_go => return Some(Next::Restore),
+            Key::Char('d') if can_go => return Some(Next::Delete),
+            Key::Char('q') => return Some(Next::Leave),
+            Key::Escape | Key::Enter | Key::Left if self.has_card => self.close_card(),
+            _ if self.has_card => {}
+            Key::Escape => return Some(Next::Leave),
+            Key::Enter => self.has_card = true,
             Key::Char(' ') if matches!(self.nodes[i].what, What::Item(_)) => {
                 self.nodes[i].is_on ^= true;
             }
@@ -79,9 +104,6 @@ impl List {
                 });
                 self.nodes.set_top(top);
             }
-            Key::Char('r') if is_ticked => return Some(Next::Restore),
-            Key::Char('d') if is_ticked => return Some(Next::Delete),
-            Key::Escape | Key::Char('q') => return Some(Next::Leave),
             _ => {
                 if let Some(Step::Look) = self.nodes.press(key) {
                     return Some(Next::Open);
@@ -112,7 +134,50 @@ impl List {
     }
 
     pub(super) fn picture(&self, screen: &Screen) -> Vec<Line> {
-        self.page(None, screen)
+        match self.has_card {
+            true => self.card(screen),
+            false => self.page(None, screen),
+        }
+    }
+
+    fn card(&self, screen: &Screen) -> Vec<Line> {
+        let i = self.nodes.here();
+        let (name, bytes, what, moved, keys) = match &self.nodes[i].what {
+            What::Item(item) => {
+                let by = if item.is_ours() {
+                    "by purgd"
+                } else {
+                    "not by purgd"
+                };
+                let moved = item.moved.map(|time| ago(time) + ", ").unwrap_or_default();
+                let keys = "r restores it, d deletes it for good, Esc goes back";
+                (
+                    name(item),
+                    item.bytes,
+                    item.what.as_deref(),
+                    Some(moved + by),
+                    keys,
+                )
+            }
+            What::Inside(inside) => (
+                inside.name.clone(),
+                inside.bytes,
+                None,
+                None,
+                "Esc goes back",
+            ),
+        };
+        let facts = [
+            what.map(|what| fact("What it is", sentence(what))),
+            Some(fact("Path", screen.tidy(&self.place(i).0))),
+            moved.map(|moved| fact("Moved", moved)),
+        ];
+        let state = plain("●  In the Trash");
+        let title = card::head(&name, state, bytes, screen);
+        let card = screen.page(&[vec![title], facts.into_iter().flatten().collect()]);
+        let all = self.all().map(|(item, _)| item.bytes).sum();
+        let gap = vec![Vec::new()];
+        [head(all, screen), card, gap, screen.about_keys(keys)].concat()
     }
 
     /// A `sign` shows that something happens to the row that the user is on.
@@ -128,7 +193,11 @@ impl List {
         let ticked = self.ticked();
         let step =
             (!ticked.is_empty()).then(|| format!("r restores or d deletes {}", sum(&ticked)));
-        let keys = self.nodes.about_keys("r restores, d deletes for good");
+        let goes = "r restores, d deletes for good";
+        let mut keys = self.nodes.about_keys(&format!("Enter explains, {goes}"));
+        if screen.about_keys(&keys).len() > 1 {
+            keys = self.nodes.about_keys(goes);
+        }
         let table = Table {
             head: head(bytes, screen).into_iter().chain(titles).collect(),
             columns: &columns,
@@ -165,16 +234,20 @@ impl List {
         }
     }
 
-    /// Where it was.
     fn about(&self, i: usize, screen: &Screen) -> Line {
+        let (path, by) = self.place(i);
+        screen.about_row("", &screen.tidy(&path), by)
+    }
+
+    /// Where it was, and whether another program moved it.
+    fn place(&self, i: usize) -> (PathBuf, &'static str) {
         let node = &self.nodes[i];
         match (&node.what, node.outer.map(|outer| &self.nodes[outer].what)) {
             (What::Inside(inside), Some(What::Item(item))) => {
-                let path = item.path.join(&inside.name);
-                screen.about_row("", &screen.tidy(&path), by(item))
+                (item.path.join(&inside.name), by(item))
             }
-            (What::Item(item), _) => screen.about_row("", &screen.tidy(&item.path), by(item)),
-            (What::Inside(inside), _) => screen.about_row("", &inside.name, ""),
+            (What::Item(item), _) => (item.path.clone(), by(item)),
+            (What::Inside(inside), _) => ((&inside.name).into(), ""),
         }
     }
 }

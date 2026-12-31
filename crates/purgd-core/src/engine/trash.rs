@@ -18,6 +18,9 @@ pub struct Trashed {
     pub id: String,
     /// What it was, if purgd moved it.
     pub name: Option<String>,
+    /// What purgd knows about it.
+    #[serde(skip)]
+    pub what: Option<String>,
     /// Where it was, or else its name in the Trash.
     #[serde(serialize_with = "crate::lossy")]
     pub path: PathBuf,
@@ -59,7 +62,10 @@ impl Engine {
                     .remove(&key)
                     .map(|name| name.unwrap_or("Moved by purgd".into()));
                 let is_open = |path: &PathBuf| self.catalog.opens(path, name.as_deref());
+                let what = item.original.as_ref().zip(name.as_ref());
+                let what = what.and_then(|(path, name)| self.catalog.what_was(path, name));
                 Trashed {
+                    what: what.map(str::to_owned),
                     opens: item.is_folder && item.original.as_ref().is_some_and(is_open),
                     id: slug(name.as_deref().unwrap_or(&item.name.to_string_lossy())),
                     name,

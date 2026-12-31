@@ -1920,6 +1920,89 @@ fn deleting_without_names_spares_what_others_put_in_the_trash() {
     assert_eq!(fs::read_dir(trash.join("files")).unwrap().count(), 1);
 }
 
+#[test]
+fn enter_in_the_trash_shows_a_card_for_each_kind_of_row() {
+    let demo = Demo::new();
+    demo.add(".config/Code/CachedExtensionVSIXs/large", 9_000_000);
+    demo.add("Games/a", 6_000_000);
+    let trash = demo.path(".local/share/Trash");
+    fs::create_dir_all(trash.join("files")).unwrap();
+    fs::create_dir_all(trash.join("info")).unwrap();
+    fs::write(trash.join("files/photo"), "photo").unwrap();
+    let info = "[Trash Info]\nPath=/photos/photo\nDeletionDate=2020-01-01T10:00:00\n";
+    fs::write(trash.join("info/photo.trashinfo"), info).unwrap();
+    assert!(demo.plain("clean vs-code-downloads --yes").is_done);
+    for words in ["clean old-app", "clean ~/Games"] {
+        demo.show(words, Some(100), &[SPACE, CLEAN, YES])
+            .has(&["✓  Moved "]);
+    }
+    let card = |keys: &[Key]| {
+        let keys = [&[SORT], keys, &[YES, LEAVE]].concat();
+        let shown = demo.show("trash", Some(100), &keys).text;
+        shown[shown.rfind("In the Trash").unwrap()..].to_owned()
+    };
+    let goes = "   r restores it, d deletes it for good, Esc goes back\n";
+    let vs_code = card(&[]);
+    for text in [
+        "\n   What it is     ",
+        "\n   Path           ~/.config/Code/CachedExtensionVSIXs\n",
+        "\n   Moved          today, by purgd\n",
+        goes,
+    ] {
+        assert!(vs_code.contains(text), "no {text:?} in {vs_code}");
+    }
+    // Nothing can be done with a part of it alone.
+    let inside = card(&[Key::Right, Key::Down]);
+    assert!(inside.contains("CachedExtensionVSIXs/large\n"), "{inside}");
+    assert!(inside.contains("\n   Esc goes back\n"), "{inside}");
+    assert!(
+        !inside.contains("restores") && !inside.contains("Moved"),
+        "{inside}"
+    );
+    // purgd only knows its name.
+    let unknown = card(&[Key::Down]);
+    assert!(
+        unknown.contains("~/Games/a\n") && unknown.contains(goes),
+        "{unknown}"
+    );
+    assert!(!unknown.contains("What it is"), "{unknown}");
+    // Also known by its name, as the project isn't there any more.
+    let build = card(&[Key::Down, Key::Down]);
+    assert!(
+        build.contains("What Cargo built for this project.\n"),
+        "{build}"
+    );
+    let theirs = card(&[Key::Down, Key::Down, Key::Down]);
+    assert!(
+        theirs.contains("Path           /photos/photo\n"),
+        "{theirs}"
+    );
+    assert!(theirs.contains(" years ago, not by purgd\n"), "{theirs}");
+    assert!(!theirs.contains("What it is"), "{theirs}");
+}
+
+#[test]
+fn the_card_in_the_trash_is_only_about_its_row_and_asks_before_it_deletes() {
+    let demo = Demo::new();
+    demo.plain("clean pip npm --yes");
+    let (delete, restore) = (Key::Char('d'), Key::Char('r'));
+    // npm is ticked, and the card is about pip.
+    let to_pip = [SORT, SPACE, Key::Down, YES];
+    let keys = [&to_pip[..], &[delete, YES, LEAVE]].concat();
+    let shown = demo.show("trash", Some(100), &keys);
+    shown.has(&["Delete 1 item, 2 MB for good?", "~/.cache/pip\n"]);
+    let last = &shown.text[shown.text.rfind("Moved").unwrap()..];
+    // A no goes back to the list, with its tick.
+    assert!(last.contains("[✓]    3 MB   npm cache"), "{last}");
+    assert_eq!(demo.json("trash").0.as_array().unwrap().len(), 2);
+    // Enter goes back too.
+    let keys = [&to_pip[..], &[YES, YES, restore]].concat();
+    assert!(demo.show("trash", Some(100), &keys).is_done);
+    assert!(demo.path(".cache/pip").exists() && !demo.path(".npm/_cacache").exists());
+    demo.show("trash", Some(100), &[YES, delete, Key::Left, YES]);
+    assert_eq!(demo.json("trash").0, json!([]));
+}
+
 /// Safety rule 3, for what purgd doesn't know.
 #[test]
 fn an_unknown_folder_only_goes_with_a_tick_and_ends_the_question() {
@@ -2037,7 +2120,7 @@ fn a_folder_in_the_trash_opens_only_to_look_and_s_sorts_it() {
         " ›        3 MB   │ large ",
         "          8 kB   │ small ",
         "   ~/.config/Code/CachedExtensionVSIXs/large\n",
-        "→ opens, Space ticks, r restores, d deletes for good, s sorts, q leaves",
+        "→ opens, Space ticks, Enter explains, r restores, d deletes for good, s sorts, q leaves",
     ] {
         assert!(last.contains(part), "no {part:?} in {last}");
     }

@@ -23,7 +23,7 @@ use crate::walker::{DAY, Scan, Totals};
 #[serde(deny_unknown_fields)]
 pub(crate) struct Build {
     pub marker: String,
-    folders: Vec<String>,
+    pub folders: Vec<String>,
     pub entry: Entry,
 }
 

@@ -130,7 +130,7 @@ fn browse(engine: &Engine, screen: &mut Screen, all: Vec<Trashed>) -> Outcome {
             Next::Restore => false,
             Next::Delete => true,
         };
-        let mut work = Work::new(is_delete, list.ticked(), Some(all_bytes), screen);
+        let mut work = Work::new(is_delete, list.chosen(), Some(all_bytes), screen);
         let answer = if is_delete {
             work.ask(screen)
         } else {
@@ -139,7 +139,7 @@ fn browse(engine: &Engine, screen: &mut Screen, all: Vec<Trashed>) -> Outcome {
         match answer {
             Answer::Yes => return work.run(true, engine, screen),
             // With what was ticked.
-            Answer::No => {}
+            Answer::No => list.close_card(),
             Answer::Leave => break,
         }
     }

@@ -380,6 +380,18 @@ impl Catalog {
         opens && !is_built && !is_version(self, folder) && !self.is_private(folder)
     }
 
+    /// What was here, if that is known from where it was and what purgd called it then.
+    pub(crate) fn what_was(&self, path: &Path, name: &str) -> Option<&str> {
+        let place = self.find(path).filter(|found| found.folder == path);
+        let place = place.map(|found| found.entry);
+        let folder = path.file_name()?.to_str()?;
+        let builds = BUILT_IN.build.iter();
+        let builds = builds.filter(|build| build.folders.iter().any(|name| name == folder));
+        let mut all = place.into_iter().chain(builds.map(|build| &build.entry));
+        let entry = all.find(|entry| name.starts_with(&entry.name))?;
+        Some(&*entry.what).filter(|what| !what.is_empty())
+    }
+
     /// Where people keep AppImages.
     pub(crate) fn image_places(&self) -> impl Iterator<Item = PathBuf> {
         let downloads = self.known().filter(|(entry, _)| entry.is_downloads());

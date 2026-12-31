@@ -33,6 +33,8 @@ pub struct Screen {
     pub is_fancy: bool,
     /// Not a pipe or a file, where lines can have any length.
     is_terminal: bool,
+    /// One of the 256 colours, for the row that the user is on.
+    shade: Option<u8>,
     /// Not a test.
     is_real: bool,
     pub can_ask: bool,
@@ -67,6 +69,7 @@ impl Screen {
             height: 24,
             is_fancy,
             is_terminal: is_fancy,
+            shade: None,
             is_real: false,
             can_ask: false,
             is_stopped: false,
@@ -96,6 +99,7 @@ impl Screen {
 
     /// Normal output, which takes the place of the picture.
     fn write(&mut self, text: &str) {
+        keys::take_answer();
         let mut taken = keys::taken();
         let codes = match taken.take() {
             Some(mut taken) => taken.give_back(),
@@ -126,12 +130,20 @@ impl Screen {
     }
 
     fn paint(&self, line: &[Span]) -> String {
+        let is_here = matches!(line.first(), Some(Span(Style::Here, _)));
+        let shade = self.shade.filter(|_| is_here);
         let spans = line.iter().map(|Span(style, text)| {
             let mut text = printable(text);
             if self.is_fancy && matches!(style, Style::Label) {
                 text = format!(" {text} ");
             }
-            match style.code() {
+            let code = match (shade, style) {
+                // Dim text would be hard to read there.
+                (Some(shade), Style::Dim) => format!("48;5;{shade}"),
+                (Some(shade), _) => format!("{};48;5;{shade}", style.code()),
+                (None, _) => style.code().to_owned(),
+            };
+            match code.trim_start_matches(';') {
                 code if self.is_fancy && !code.is_empty() => format!("\x1b[{code}m{text}\x1b[0m"),
                 _ => text,
             }

@@ -36,6 +36,8 @@ const START: &str = "$ purgd";
 const ESCAPE: &str = "\x1b";
 const CTRL_C: &str = "\x03";
 const CTRL_Z: &str = "\x1a";
+/// What a terminal answers that only says its type.
+const NO_BACKGROUND: &str = "\x1b[?6c";
 
 /// Not a test of its own: this is what runs in the terminal.
 #[test]
@@ -163,6 +165,11 @@ struct Terminal {
     below_at: (usize, usize),
     /// How many of our own marks came back, see `Session::read_all`.
     marks: usize,
+    /// How often it was asked for its background.
+    questions: usize,
+    /// What was drawn on a shade since the last picture began, and its colour.
+    shaded: String,
+    shade: Option<String>,
     /// What was on the screen each time before a picture was replaced, and after lines went away.
     pictures: Vec<String>,
 }
@@ -176,6 +183,15 @@ impl Terminal {
             let left = chars.as_str().len();
             let is_whole = match chars.next() {
                 None => break self.unread.clear(),
+                Some('\x1b') if chars.as_str().starts_with(']') => {
+                    let code = chars.as_str().split_once('\x07');
+                    if let Some((code, rest)) = code {
+                        assert_eq!(code, "]11;?");
+                        self.questions += 1;
+                        chars = rest.chars();
+                    }
+                    code.is_some()
+                }
                 Some('\x1b') => {
                     chars.next();
                     let code: String = chars
@@ -201,6 +217,9 @@ impl Terminal {
             '\r' => *x = 0,
             '\n' => *y += 1,
             _ => {
+                if self.shade.is_some() {
+                    self.shaded.push(c);
+                }
                 if *x == self.size.0 && self.is_wrapping {
                     (*y, *x) = (*y + 1, 0);
                 }
@@ -220,6 +239,7 @@ impl Terminal {
     fn obey(&mut self, code: &str, end: char) -> bool {
         if (code, end) == ("", 'A') {
             self.pictures.push(self.text());
+            self.shaded.clear();
         }
         let top = self.rows.len().saturating_sub(self.size.1);
         let (y, x) = &mut self.at;
@@ -238,7 +258,9 @@ impl Terminal {
             ("?1049", 'l') => (self.rows, self.at) = (mem::take(&mut self.below), self.below_at),
             ("?7", 'h' | 'l') => self.is_wrapping = end == 'h',
             ("", 'K') => self.rows[*y].truncate(*x),
-            (_, 'm') => {}
+            (_, 'm') => self.shade = code.split_once("48;5;").map(|(_, shade)| shade.to_owned()),
+            // For its type, which the session answers.
+            ("", 'c') => return true,
             ("0", 'n') => {
                 self.marks += 1;
                 return true;
@@ -275,6 +297,8 @@ pub struct Session {
     before: Termios,
     child: Child,
     terminal: Terminal,
+    /// To the question for the background and the type.
+    answer: &'static str,
 }
 
 impl Session {
@@ -306,7 +330,11 @@ impl Session {
                 below: Vec::new(),
                 below_at: (0, 0),
                 pictures: Vec::new(),
+                questions: 0,
+                shaded: String::new(),
+                shade: None,
             },
+            answer: NO_BACKGROUND,
         }
     }
 
@@ -324,7 +352,11 @@ impl Session {
         }
         let mut bytes = [0; 4096];
         let length = self.ours.read(&mut bytes).unwrap();
+        let questions = self.terminal.questions;
         self.terminal.read(&bytes[..length]);
+        if self.terminal.questions > questions {
+            self.press(self.answer);
+        }
         true
     }
 
@@ -1753,4 +1785,66 @@ fn a_signal_at_the_password_leaves_nothing_behind() {
     session.send(Signal::TERM);
     assert_eq!(session.end().0.signal(), Some(Signal::TERM.as_raw()));
     assert!(!Path::new("/proc").join(agent().trim()).exists());
+}
+
+#[test]
+fn the_row_of_the_user_has_a_shade_once_the_background_is_known() {
+    let demo = Demo::new();
+    let list = |answer| {
+        let mut session = Session::purgd(&demo, "scan", 100, 40);
+        session.answer = answer;
+        session.wait_for("q leaves");
+        session
+    };
+    let is_shaded = |terminal: &Terminal| terminal.shaded.contains('›');
+    let row = |session: &Session| {
+        let text = session.terminal.text();
+        let row = text.lines().find(|line| line.starts_with(" › ")).unwrap();
+        row.to_owned()
+    };
+    // In parts, and with the other way to end it.
+    for (first, rest) in [
+        ("\x1b]11;rgb:0000/0000/0000\x07\x1b[?6c", ""),
+        ("\x1b]11;rgb:00", "00/0000/0000\x1b\\\x1b[?64;1;22c"),
+    ] {
+        let mut session = list("");
+        let before = session.terminal.text();
+        session.read_all();
+        assert!(!is_shaded(&session.terminal), "nothing waits for it");
+        session.press(first);
+        thread::sleep(Duration::from_millis(60));
+        session.press(rest);
+        session.wait_until("shade", is_shaded);
+        assert_eq!(session.terminal.text(), before, "nothing moves");
+        assert_eq!(session.terminal.shaded.trim_end(), row(&session));
+        session.press("\x1b[B");
+        session.wait_until("next row", |now| is_shaded(now) && now.text() != before);
+        assert_eq!(session.terminal.shaded.trim_end(), row(&session));
+        assert_eq!(session.terminal.questions, 1);
+        session.press("q");
+        assert!(session.end().0.success());
+    }
+    // Without colours nobody asks.
+    let mut session = Session::purgd(&demo, "without colours: scan", 100, 40);
+    session.wait_for("q leaves");
+    session.press("q");
+    session.finish();
+    assert_eq!(session.terminal.questions, 0);
+}
+
+#[test]
+fn a_late_answer_of_the_terminal_never_reaches_the_shell() {
+    let demo = Demo::new();
+    for answer in ["\x1b]11;rgb:0000/0000/0000\x07\x1b[?6c", ""] {
+        let mut session = Session::purgd(&demo, "trash", 100, 40);
+        session.answer = "";
+        session.wait_until("question", |terminal| terminal.questions == 1);
+        thread::sleep(Duration::from_millis(300));
+        session.press(answer);
+        // Without any, purgd still ends.
+        assert!(session.finish().success());
+        let text = session.terminal.text();
+        assert!(text.contains("The Trash is empty.") && !text.contains("rgb"));
+        assert_eq!(ioctl_fionread(&session.theirs).unwrap(), 0);
+    }
 }

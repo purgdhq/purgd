@@ -34,12 +34,13 @@ macro_rules! styles {
     };
 }
 
-// Labels are headings. Hints are green for a next step, yellow for what needs a look first,
-// and red for mistakes and what can't be undone. The last two are for the button that Enter
-// presses.
+// A line that starts with Here is the row that the user is on, and all of it gets the shade. Labels
+// are headings. Hints are green for a next step, yellow for what needs a look first, and red for
+// mistakes and what can't be undone. The last two are for the button that Enter presses.
 styles! {
     Plain "" plain, Bold "1" bold, Dim "2" dim, Green "32" green, Yellow "33" yellow,
-    Red "31" red, Next "1;32" next, Look "1;33" look_first, Alarm "1;31" alarm, Label "1;7" label, Button "1;7", Danger "1;7;31",
+    Red "31" red, Here "1" here, Next "1;32" next, Look "1;33" look_first, Alarm "1;31" alarm,
+    Label "1;7" label, Button "1;7", Danger "1;7;31",
 }
 
 impl Span {

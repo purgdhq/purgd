@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use super::{Line, NAME, Screen, bold, dim, plain, width_of_line};
+use super::{Line, NAME, Screen, Style, bold, dim, here, plain, width_of_line};
 use crate::screen::Span;
 use crate::text::{shorten, shorten_name, size, width_of};
 
@@ -114,10 +114,11 @@ impl Columns {
         // In a narrow window the deepest ones stand no further in, so that their names have room.
         let depth = place.depth.min(room.saturating_sub(SHORTEST / 2) / 2);
         let mut guides = GAP.to_owned() + &"│ ".repeat(depth);
+        let mut arrow = "";
         if place.opens {
             // Right before the name, where the guide of the folder around it would be.
             guides = guides.chars().take(GAP.len() + 2 * depth - 2).collect();
-            guides += if place.is_open { "▼ " } else { "▶ " };
+            arrow = if place.is_open { "▼ " } else { "▶ " };
         }
         let name = shorten_name(name, room - 2 * depth);
         let name = if place.is_open {
@@ -127,10 +128,11 @@ impl Columns {
         };
         let last = shorten_name(&last, self.last);
         vec![
-            bold(if is_here { " › " } else { "   " }),
+            if is_here { here(" › ") } else { plain("   ") },
             mark.left(3),
             plain(size(bytes)).right(8),
             dim(guides),
+            plain(arrow),
             name.left(self.name - 2 * depth),
             dim(last).left(self.last),
         ]
@@ -157,7 +159,7 @@ impl Shown {
     }
 
     /// ↑ beside the first of these `lines` if there is more above, and ↓ beside the last one if
-    /// there is more below.
+    /// there is more below. The row that the user is on is as wide as the arrows go.
     pub fn with_arrows(&self, mut lines: Vec<Line>, edge: usize) -> Vec<Line> {
         let (is_more_above, is_more_below) = (self.rows.start > 0, !self.has_end());
         let last = lines.len().saturating_sub(1);
@@ -176,6 +178,13 @@ impl Shown {
                 if is_more_below {
                     add(last, "↓");
                 }
+            }
+        }
+        for line in &mut lines {
+            if matches!(line.first(), Some(Span(Style::Here, _))) {
+                line.push(plain(
+                    " ".repeat((edge + 1).saturating_sub(width_of_line(line))),
+                ));
             }
         }
         lines

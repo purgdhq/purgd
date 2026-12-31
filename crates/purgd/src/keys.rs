@@ -1,5 +1,7 @@
 //! Ctrl+C is a key here too, so that purgd can finish what it is doing and restore the terminal.
 
+mod background;
+
 use std::io::{IsTerminal, PipeReader, PipeWriter, Read, Stdin, Write, pipe, stdin, stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -16,6 +18,8 @@ use rustix::termios::{
 use signal_hook::consts::{SIGCONT, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGTSTP, SIGWINCH};
 use signal_hook::iterator::{Handle, Signals};
 use signal_hook::low_level::emulate_default_handler;
+
+pub use self::background::shade;
 
 /// The terminal, from the first key that is read until normal output comes. Whoever draws holds
 /// this, so that a signal can't come between.
@@ -120,11 +124,20 @@ pub fn taken() -> MutexGuard<'static, Option<Taken>> {
     TAKEN.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+/// Before the terminal is given back.
+pub fn take_answer() {
+    Keys { stdin: stdin() }.take_answer();
+}
+
 /// How long after its first byte the rest of a key can come.
 const MORE: Option<Duration> = Some(Duration::from_millis(30));
 
+/// The same for an answer of the terminal, which is longer and can come in parts.
+const MORE_OF_ANSWER: Option<Duration> = Some(Duration::from_millis(200));
+
 const CTRL_C: u8 = 3;
 const CTRL_Z: u8 = 26;
+const ESCAPE: u8 = 0x1b;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -166,37 +179,85 @@ impl Keys {
         Some(Self { stdin })
     }
 
+    /// The answer comes among the keys, and `shade` has it then.
+    pub fn ask_background(&self) {
+        background::ask();
+    }
+
+    /// Before somebody else reads what is typed: the answer isn't for them.
+    fn take_answer(&self) {
+        while let Some(left) = background::left() {
+            match self.byte(Some(left), &mut None) {
+                None | Some(CTRL_C) => break,
+                Some(ESCAPE) => drop(self.after_escape()),
+                Some(_) => {}
+            }
+        }
+    }
+
     /// Forgets what was typed before anybody saw what it would answer. Returns whether Ctrl+C was
     /// in there.
     pub fn forget_typed(&self) -> bool {
         let next = || self.byte(Some(Duration::ZERO), &mut None);
-        iter::from_fn(next).any(|byte| byte == CTRL_C)
+        let mut bytes = iter::from_fn(next).inspect(|byte| {
+            if *byte == ESCAPE && background::left().is_some() {
+                self.after_escape();
+            }
+        });
+        bytes.any(|byte| byte == CTRL_C)
     }
 
-    /// Also `None` if the picture has to be drawn again.
+    /// Also `None` if the picture has to be drawn again, such as for an answer of the terminal.
     pub fn next(&self, wait: Option<Duration>) -> Option<Key> {
         let watch = WATCH.get().and_then(Option::as_ref);
         let mut wake = watch.map(|watch| &watch.wake.0);
         let key = match self.byte(wait, &mut wake)? {
             CTRL_C => Key::Interrupt,
             CTRL_Z => {
+                self.take_answer();
                 // Like the terminal, also to a script that waits for purgd. `obey` does the rest.
                 let _ = kill_current_process_group(Signal::TSTP);
                 return None;
             }
             b'\r' | b'\n' => Key::Enter,
-            // Arrows send this and two more. The key itself sends nothing after it.
-            0x1b => match self.byte(MORE, &mut None) {
-                Some(b'[' | b'O') => match self.byte(MORE, &mut None)? {
-                    b'A' => Key::Up,
-                    b'B' => Key::Down,
-                    b'C' => Key::Right,
-                    b'D' => Key::Left,
-                    _ => return None,
-                },
-                _ => Key::Escape,
-            },
+            ESCAPE => return self.after_escape(),
             byte => Key::Char(byte.into()),
+        };
+        Some(key)
+    }
+
+    /// Arrows send two more. The key itself sends nothing after it.
+    fn after_escape(&self) -> Option<Key> {
+        let next = || self.byte(MORE_OF_ANSWER, &mut None);
+        let first = background::left().map_or(MORE, |_| MORE_OF_ANSWER);
+        let key = match self.byte(first, &mut None) {
+            Some(b'[' | b'O') => match self.byte(MORE, &mut None)? {
+                b'A' => Key::Up,
+                b'B' => Key::Down,
+                b'C' => Key::Right,
+                b'D' => Key::Left,
+                b'?' => {
+                    if iter::from_fn(next).any(|byte| byte == b'c') {
+                        background::end();
+                    }
+                    return None;
+                }
+                _ => return None,
+            },
+            Some(b']') => {
+                let is_more = |byte: &u8| ![ESCAPE, 7].contains(byte);
+                let mut is_whole = false;
+                let bytes = iter::from_fn(next).take_while(|byte| {
+                    is_whole = !is_more(byte);
+                    !is_whole
+                });
+                let answer: Vec<_> = bytes.collect();
+                if is_whole {
+                    background::set(&answer);
+                }
+                return None;
+            }
+            _ => Key::Escape,
         };
         Some(key)
     }
@@ -225,6 +286,7 @@ impl Keys {
 impl Lent {
     /// `None` if nobody can press keys here. The picture stays above what the program writes.
     pub fn new() -> Option<Self> {
+        take_answer();
         let mut taken = taken();
         let taken = taken.as_mut()?;
         taken.is_lent = true;

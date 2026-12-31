@@ -34,7 +34,11 @@ impl Screen {
     }
 
     fn keys(&mut self) -> Option<Keys> {
-        self.is_real.then(|| Keys::open(&mut self.drawn))?
+        let keys = self.is_real.then(|| Keys::open(&mut self.drawn))??;
+        if self.is_fancy {
+            keys.ask_background();
+        }
+        Some(keys)
     }
 
     /// Only Ctrl+C is `None`, and every other key is for `press`. What comes next replaces the
@@ -52,6 +56,7 @@ impl Screen {
         }
         loop {
             self.measure();
+            self.shade = keys.as_ref().and_then(|_| keys::shade());
             self.draw(&picture(state, self));
             let key = match (self.pressed.pop_front(), &keys) {
                 (None, Some(keys)) => keys.next(None),

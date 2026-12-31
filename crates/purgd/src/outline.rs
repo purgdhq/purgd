@@ -4,6 +4,7 @@
 use std::ops::{Index, IndexMut};
 
 use crate::keys::Key;
+use crate::screen::rows::Place;
 
 pub struct Outline<T> {
     nodes: Vec<Node<T>>,
@@ -24,6 +25,16 @@ pub struct Node<T> {
     pub parts: Option<Vec<usize>>,
     pub is_open: bool,
     pub is_on: bool,
+}
+
+impl<T> Node<T> {
+    pub fn place(&self) -> Place {
+        Place {
+            depth: self.depth,
+            opens: self.opens,
+            is_open: self.is_open,
+        }
+    }
 }
 
 /// What a key did that moves in the list, or opens and closes something.

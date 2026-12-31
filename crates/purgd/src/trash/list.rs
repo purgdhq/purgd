@@ -210,11 +210,7 @@ impl List {
 
     fn row(&self, i: usize) -> Row {
         let node = &self.nodes[i];
-        let place = Place {
-            depth: node.depth,
-            opens: node.opens,
-            is_open: node.is_open,
-        };
+        let place = node.place();
         match &node.what {
             What::Item(item) => {
                 let mark = match node.is_on {

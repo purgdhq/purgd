@@ -180,7 +180,7 @@ fn names_of(done: &[&Trashed], screen: &Screen) -> String {
         shorten(&name.unwrap_or_else(|| screen.tidy(&item.path)), longest)
     };
     let all: Vec<_> = done.iter().map(name).collect();
-    names(&all, MOST_NAMES, " and ")
+    names(&all, MOST_NAMES)
 }
 
 /// For a question or a list that ended with nothing done.

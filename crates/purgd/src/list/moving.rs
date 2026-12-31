@@ -335,7 +335,7 @@ impl List<'_> {
             1 => ("app", "its", "it"),
             _ => ("apps", "their", "them"),
         };
-        let all = names(apps, apps.len(), " and ");
+        let all = names(apps, apps.len());
         let (what, end) = match going.has_choice {
             true if is_kept => (all, format!(", and keep {whose} data?")),
             true => (all + " and everything", "?".to_owned()),

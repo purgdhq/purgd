@@ -120,7 +120,7 @@ pub fn unchecked(report: &Report) -> String {
     let who = match &programs[..] {
         [only] => format!("{only} has open."),
         all => {
-            let names = names(all, all.len(), " and ");
+            let names = names(all, all.len());
             format!("{} background programs have open: {names}.", all.len())
         }
     };

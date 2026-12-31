@@ -144,7 +144,7 @@ fn shared(finding: &Finding, details: &Details, screen: &Screen) -> Vec<Line> {
     }
     let others = details.shared_with.iter();
     let others: Vec<_> = others.map(|other| screen.tidy(other.as_ref())).collect();
-    let others = names(&others, FEW, " and ");
+    let others = names(&others, FEW);
     let (all, freed) = (size(finding.shared), size(finding.freed));
     let text = format!("{all} here is also used by {others}.");
     let name = &finding.entry.name;

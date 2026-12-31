@@ -172,10 +172,7 @@ fn check_alone(found: &Found) -> Result<(), Failure> {
             .collect();
         if !others.is_empty() {
             return Err(Failure::with_command(
-                format!(
-                    "Nothing was removed: {} would go too.",
-                    names(&others, 5, " and ")
-                ),
+                format!("Nothing was removed: {} would go too.", names(&others, 5)),
                 format!(
                     "To see all that goes with {}, run it without --yes.",
                     app.name

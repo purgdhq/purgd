@@ -149,7 +149,7 @@ impl List<'_> {
                 break;
             }
             let all: Vec<_> = items.iter().map(|item| item.entry.name.clone()).collect();
-            let (tool, all) = (engine.tool_for(items[0]), names(&all, FEW, " and "));
+            let (tool, all) = (engine.tool_for(items[0]), names(&all, FEW));
             let text = format!("{tool} deletes {all} for good.");
             let picture = |screen: &Screen| self.lent(going, has_list, &text, screen);
             let cleaned = screen.lend(&engine.stop, &picture, |start| {
@@ -253,11 +253,11 @@ impl List<'_> {
         let apps = self.apps_in(gone.going);
         let text = match items {
             0 if !apps.is_empty() => {
-                return vec![bold(format!("{} stayed.", names(&apps, FEW, " and ")))];
+                return vec![bold(format!("{} stayed.", names(&apps, FEW)))];
             }
             _ if !gone.apps.is_empty() => {
                 let apps: Vec<_> = gone.apps.iter().map(|app| app.app.name.clone()).collect();
-                format!("Removed {}, {bytes}", names(&apps, FEW, " and "))
+                format!("Removed {}, {bytes}", names(&apps, FEW))
             }
             0 if self.goes_for_good(gone.going) => return vec![bold("Nothing was cleaned.")],
             0 => return vec![bold("Nothing was moved.")],

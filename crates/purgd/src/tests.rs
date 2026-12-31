@@ -611,9 +611,8 @@ fn text_on_the_screen() {
     screen.print([plain("a\x1b[2Jb\nc\u{202e}d")]);
     assert_eq!(output.0.take(), b"a?[2Jb?c?d\n");
     let all = ["a", "b", "c", "d", "e"].map(str::to_owned);
-    let joined = [1, 2, 3, 5].map(|number| names(&all[..number], 3, " and "));
+    let joined = [1, 2, 3, 5].map(|number| names(&all[..number], 3));
     assert_eq!(joined, ["a", "a and b", "a, b and c", "a, b, c and 2 more"]);
-    assert_eq!(names(&all, 3, ", "), "a, b, c, 2 more");
     for (bytes, text) in [(999_600, "1 MB"), (99_960_000_000, "100 GB")] {
         assert_eq!(size(bytes), text);
     }

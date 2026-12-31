@@ -4,7 +4,7 @@ mod background;
 
 use std::io::{IsTerminal, PipeReader, PipeWriter, Read, Write, pipe, stdin, stdout};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 use std::{fs, iter, mem, process, thread};
 
@@ -86,7 +86,7 @@ impl Listening {
             return None;
         }
         watch(&[SIGINT])?;
-        *stop_flag() = Some(stop.clone());
+        *lock(&STOP) = Some(stop.clone());
         Some(Self)
     }
 }
@@ -103,12 +103,8 @@ pub fn watch_ends() {
 
 impl Drop for Listening {
     fn drop(&mut self) {
-        *stop_flag() = None;
+        *lock(&STOP) = None;
     }
-}
-
-fn stop_flag() -> MutexGuard<'static, Option<Arc<AtomicBool>>> {
-    STOP.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 fn is_ignored(signal: i32) -> bool {
@@ -124,12 +120,13 @@ pub fn wake() {
     }
 }
 
-fn reading() -> MutexGuard<'static, ()> {
-    READING.lock().unwrap_or_else(|error| error.into_inner())
+/// Also after a thread panicked with it.
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub fn taken() -> MutexGuard<'static, Option<Taken>> {
-    TAKEN.lock().unwrap_or_else(|error| error.into_inner())
+    lock(&TAKEN)
 }
 
 /// How long after its first byte the rest of a key can come.
@@ -188,7 +185,7 @@ impl Keys {
     /// Forgets what was typed before anybody saw what it would answer. Returns whether Ctrl+C was
     /// in there.
     pub fn forget_typed(&self) -> bool {
-        let _reading = reading();
+        let _reading = lock(&READING);
         let next = || byte(Some(Duration::ZERO));
         let mut bytes = iter::from_fn(next).inspect(|byte| {
             if *byte == ESCAPE && background::left().is_some() {
@@ -205,7 +202,7 @@ impl Keys {
         if !is_ready(wait, &mut wake) {
             return None;
         }
-        let _reading = reading();
+        let _reading = lock(&READING);
         let key = match byte(Some(Duration::ZERO))? {
             CTRL_C => Key::Interrupt,
             CTRL_Z => {
@@ -223,7 +220,7 @@ impl Keys {
 
 /// Before somebody else reads what is typed: the answer isn't for them.
 pub fn take_answer() {
-    let _reading = reading();
+    let _reading = lock(&READING);
     while let Some(left) = background::left() {
         match byte(Some(left)) {
             None | Some(CTRL_C) => break,
@@ -401,7 +398,7 @@ fn start_watching() -> Option<Watch> {
 
 /// `is_back`: the terminal was already taken again after Ctrl+Z. Returns the same for the next one.
 fn obey(signal: i32, mut is_back: bool) -> bool {
-    let stop = stop_flag().take_if(|_| signal == SIGINT);
+    let stop = lock(&STOP).take_if(|_| signal == SIGINT);
     match signal {
         SIGWINCH => {}
         SIGINT if let Some(stop) = stop => stop.store(true, Ordering::Relaxed),

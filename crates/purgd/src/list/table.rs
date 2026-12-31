@@ -163,15 +163,10 @@ impl List<'_> {
         screen: &Screen,
     ) -> Row {
         let node = &self.tree.nodes[i];
-        let place = Place {
-            depth: node.depth,
-            opens: node.opens,
-            is_open: node.is_open,
-        };
         Row {
             mark: self.mark(i, self.tree.tick(i, going), screen),
             bytes: self.tree.finding(i).freed,
-            place,
+            place: node.place(),
             name: self.row_name(i),
             last: self.last_text(i, node.is_open, columns, screen),
             is_kept: self.tree.is_kept(i),
@@ -276,11 +271,9 @@ impl List<'_> {
         let items = self.tree.members(i).iter();
         let items = items.filter(|i| !matches!(self.tree.nodes[**i].what, What::Shared(_)));
         let all: Vec<_> = items.map(|i| self.row_name(*i)).collect();
-        let few = (2..=all.len().min(10))
-            .rev()
-            .map(|most| names(&all, most, " and "));
+        let few = (2..=all.len().min(10)).rev().map(|most| names(&all, most));
         let mut few = few.filter(|text| width_of(text) + 4 <= screen.width);
-        few.next().unwrap_or_else(|| names(&all, 1, " and "))
+        few.next().unwrap_or_else(|| names(&all, 1))
     }
 
     /// Without keys: every file with all its copies.

@@ -1,9 +1,11 @@
 //! The background of the terminal, to shade the row that the user is on. Nothing waits for the
 //! answer, as some terminals give none.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use std::{env, str};
+
+use super::lock;
 
 /// For the background, then for the type of terminal. Nearly all answer the second one, so nothing
 /// else comes after that.
@@ -21,15 +23,11 @@ struct Asked {
 
 static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
 
-fn asked() -> MutexGuard<'static, Option<Asked>> {
-    ASKED.lock().unwrap_or_else(|error| error.into_inner())
-}
-
 /// Only the first time.
 pub(super) fn ask() {
     // A signal that ends purgd comes before the question, or takes the answer.
     let _taken = super::taken();
-    let mut asked = asked();
+    let mut asked = lock(&ASKED);
     // The console of Linux has no answer, and older ones would show the question.
     if asked.is_none() && env::var_os("TERM").is_some_and(|term| term != "linux") {
         *asked = Some(Asked {
@@ -45,26 +43,26 @@ pub(super) fn ask() {
 
 /// How long the answer can still take. `None` if nothing is to come.
 pub(super) fn left() -> Option<Duration> {
-    let asked = asked();
+    let asked = lock(&ASKED);
     let asked = asked.as_ref().filter(|asked| !asked.is_answered)?;
     MOST_WAIT.checked_sub(asked.at.elapsed())
 }
 
 pub(super) fn set(answer: &[u8]) {
-    if let Some(asked) = &mut *asked() {
+    if let Some(asked) = &mut *lock(&ASKED) {
         asked.shade = shade_of(answer).or(asked.shade);
     }
 }
 
 pub(super) fn end() {
-    if let Some(asked) = &mut *asked() {
+    if let Some(asked) = &mut *lock(&ASKED) {
         asked.is_answered = true;
     }
 }
 
 /// One of the 256 colours. `None` as long as the background isn't known.
 pub fn shade() -> Option<u8> {
-    asked().as_ref()?.shade
+    lock(&ASKED).as_ref()?.shade
 }
 
 /// A grey near this background, such as `11;rgb:1e1e/1e1e/1e1e`.

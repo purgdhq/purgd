@@ -30,6 +30,16 @@ pub fn names(all: &[String], most: usize) -> String {
     }
 }
 
+/// `place` is "it" or "them".
+pub fn git_projects(all: &[String], place: &str) -> Option<String> {
+    let there = if all.len() == 1 {
+        "There is a git project"
+    } else {
+        "There are git projects"
+    };
+    (!all.is_empty()).then(|| format!("{there} in {place}: {}.", names(all, 1)))
+}
+
 pub fn count(number: usize, what: &str) -> String {
     let end = if number == 1 { "" } else { "s" };
     format!("{number} {what}{end}")

@@ -20,7 +20,7 @@ use super::tree::What;
 use crate::moves::{Moves, Row};
 use crate::remove::about_data;
 use crate::screen::{Line, Screen, Style, bold, plain};
-use crate::text::{count, names, size};
+use crate::text::{count, git_projects, names, size};
 
 /// What was ticked, before it was checked and after that.
 pub(super) struct Going {
@@ -293,7 +293,7 @@ impl List<'_> {
         });
         let buttons: Vec<_> = buttons.collect();
         let lines = |is_kept, gap| {
-            let (question, more) = self.asks(going, &apps, is_kept);
+            let (question, more) = self.asks(going, &apps, is_kept, screen);
             let more = more + &"\n".repeat(gap);
             let keys = "Enter confirms, Esc edits the list";
             screen.question(&question, &more, &buttons, going.button, keys)
@@ -311,7 +311,13 @@ impl List<'_> {
     }
 
     /// The question and what is below it, about all of it or without what is kept.
-    fn asks(&self, going: &Going, apps: &[String], is_kept: bool) -> (Line, String) {
+    fn asks(
+        &self,
+        going: &Going,
+        apps: &[String],
+        is_kept: bool,
+        screen: &Screen,
+    ) -> (Line, String) {
         let goes = |i: usize| !is_kept || self.tree.group(i) != Group::Review;
         let bytes = size(self.bytes(going, |number| goes(going.nodes[number])));
         let files = going.nodes.iter().filter(|i| self.app_of(**i).is_none());
@@ -320,16 +326,18 @@ impl List<'_> {
         let has_profile = files.iter().any(has_profile);
         if apps.is_empty() {
             let what = format!("{}, {bytes}", count(going.moves.len(), "item"));
+            let inside = self.git_projects(going, screen);
             if self.goes_for_good(going) {
                 let question = vec![plain("Clean "), bold(what), plain("?")];
-                return (question, self.about_system(going));
+                let more = format!("{} {inside}", self.about_system(going));
+                return (question, more.trim_end().to_owned());
             }
             let question = vec![plain("Move "), bold(what), plain(" to the Trash?")];
             let more = match has_profile {
-                true => "With bookmarks and saved passwords.",
+                true => "With bookmarks and saved passwords. ",
                 false => "",
             };
-            return (question, more.to_owned());
+            return (question, format!("{more}{inside}").trim_end().to_owned());
         }
         let (app, whose, them) = match apps.len() {
             1 => ("app", "its", "it"),
@@ -362,6 +370,22 @@ impl List<'_> {
         }
         more += &format!("The {app} can't be restored, but you can install {them} again.");
         (question, more)
+    }
+
+    /// Those that go along with what a build tool made.
+    fn git_projects(&self, going: &Going, screen: &Screen) -> String {
+        let findings = going.nodes.iter().map(|i| self.tree.finding(*i));
+        let text = match &going.nodes[..] {
+            [only] => git_projects(&self.tree.finding(*only).git_projects, "it"),
+            _ => {
+                let all = findings.flat_map(|finding| {
+                    let inside = finding.git_projects.iter();
+                    inside.map(|inside| screen.tidy(&finding.path.join(inside)))
+                });
+                git_projects(&all.collect::<Vec<_>>(), "them")
+            }
+        };
+        text.unwrap_or_default()
     }
 
     fn goes_for_good(&self, going: &Going) -> bool {

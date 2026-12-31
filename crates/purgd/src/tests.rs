@@ -2029,6 +2029,47 @@ fn the_card_in_the_trash_is_only_about_its_row_and_asks_before_it_deletes() {
 }
 
 /// Safety rule 3, for what purgd doesn't know.
+/// Each can have work that is nowhere else. It is said before the question is answered, also from
+/// a saved scan.
+#[test]
+fn git_projects_in_build_output_are_named() {
+    let demo = Demo::of(Fixture::new());
+    demo.add("dev/app/target/.rustc_info.json", 0);
+    demo.add("dev/app/target/debug/a", 0);
+    demo.add("dev/other/target/.rustc_info.json", 0);
+    demo.add("dev/other/target/debug/a", 0);
+    let is_silent = |shown: Shown| assert!(!shown.text.contains("git project"), "{}", shown.text);
+    is_silent(demo.show("explain ~/dev/app/target", Some(90), &[]));
+    is_silent(demo.show(
+        "clean ~/dev/app/target",
+        Some(90),
+        &[SPACE, CLEAN, Key::Escape, LEAVE],
+    ));
+
+    demo.add("dev/app/target/checkout/.git/HEAD", 0);
+    demo.plain("scan");
+    let one = "There is a git project in it: checkout.";
+    demo.show("explain ~/dev/app/target", Some(90), &[])
+        .has(&[one]);
+    demo.show(
+        "clean ~/dev/app/target",
+        Some(90),
+        &[SPACE, CLEAN, Key::Escape, LEAVE],
+    )
+    .has(&["Trash?", one]);
+
+    demo.add("dev/app/target/deps/b/.git", 0);
+    demo.add("dev/app/target/deps/a/.git", 0);
+    demo.plain("scan");
+    let three = "There are git projects in it: checkout and 2 more.";
+    demo.show("explain ~/dev/app/target", Some(90), &[])
+        .has(&[three]);
+    let both = "clean ~/dev/app/target ~/dev/other/target";
+    let three = "There are git projects in them: ~/dev/app/target/checkout and 2 more.";
+    demo.show(both, Some(90), &[SPACE, CLEAN, Key::Escape, LEAVE])
+        .has(&["Trash?", three]);
+}
+
 #[test]
 fn an_unknown_folder_only_goes_with_a_tick_and_ends_the_question() {
     let demo = games();

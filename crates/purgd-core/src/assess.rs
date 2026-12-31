@@ -99,6 +99,9 @@ pub struct Finding<'a> {
     /// Some of it was made by other users, or by the system.
     #[serde(skip)]
     pub is_of_others: bool,
+    /// Git projects inside what a build tool made, by their path in it. They go along.
+    #[serde(skip)]
+    pub git_projects: Vec<String>,
     /// Programs that have something in it open, or work there. That was during the scan, so
     /// cleaning has to check every file again.
     #[serde(skip)]
@@ -185,6 +188,7 @@ pub fn assess<'a>(
     for (folder, id) in &scan.open {
         assessor.add_use(around[*folder as usize], open.in_use.get(id), false);
     }
+    assessor.add_git_projects(&around);
     let shared = assessor.share(&around);
     assessor.keep_what_is_inside();
     let findings = assessor.findings;
@@ -226,6 +230,7 @@ impl<'a> Finding<'a> {
             elsewhere: Vec::new(),
             parts: Vec::new(),
             is_of_others: false,
+            git_projects: Vec::new(),
             in_use: BTreeSet::new(),
             app: None,
         }
@@ -523,6 +528,29 @@ impl<'a> Assessor<'a, '_> {
             found.in_use.extend(programs.into_iter().flatten().cloned());
             found.size_incomplete |= is_incomplete;
             finding = found.outer;
+        }
+    }
+
+    fn add_git_projects(&mut self, around: &[Option<usize>]) {
+        let projects = self.scan.projects.iter();
+        for project in projects.filter(|project| project.markers.contains(&".git")) {
+            let mut outer = around[project.folder as usize];
+            while let Some(i) = outer {
+                let found = &mut self.findings[i];
+                if found.source == Source::Build {
+                    let path = self.scan.path(project.folder);
+                    let inside = path.strip_prefix(&found.path).ok();
+                    // It can also be the build folder itself, if that is in a project.
+                    let inside = inside.filter(|inside| !inside.as_os_str().is_empty());
+                    let name = inside.map(|inside| inside.to_string_lossy().into_owned());
+                    found.git_projects.extend(name);
+                }
+                outer = found.outer;
+            }
+        }
+        // Several threads read the folders.
+        for finding in &mut self.findings {
+            finding.git_projects.sort_unstable();
         }
     }
 

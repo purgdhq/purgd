@@ -5,7 +5,7 @@ use purgd_core::engine::{Details, Group, Reason};
 
 use crate::scan::SMALL;
 use crate::screen::{FEW, Line, Screen, Span, bold, dim, green, label, plain, yellow};
-use crate::text::{ago, names, size};
+use crate::text::{ago, git_projects, names, size};
 
 /// All about one item, or about something in it, in `purgd explain` and in a list.
 pub fn card(
@@ -75,6 +75,9 @@ fn about(
             "If it goes"
         };
         about.push(fact(name, sentence(&entry.if_removed)));
+    }
+    if let Some(text) = git_projects(&finding.git_projects, "it") {
+        about.push(fact("", text));
     }
     if finding.system().is_some() && details.why_not.is_none() {
         about.push(more("It goes for good, and not to the Trash.".to_owned()));

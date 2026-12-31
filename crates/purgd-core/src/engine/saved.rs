@@ -72,6 +72,7 @@ struct One {
     outer: Option<usize>,
     in_use: BTreeSet<String>,
     is_of_others: bool,
+    git_projects: Vec<String>,
 }
 
 impl From<&Path> for Name {
@@ -124,6 +125,7 @@ impl One {
             outer,
             in_use: finding.in_use.clone(),
             is_of_others: finding.is_of_others,
+            git_projects: finding.git_projects.clone(),
         }
     }
 
@@ -155,6 +157,7 @@ impl One {
             outer: self.outer,
             in_use: self.in_use,
             is_of_others: self.is_of_others,
+            git_projects: self.git_projects,
             ..Finding::new(self.source, entry, path, self.id, self.freed, self.newest)
         }
     }

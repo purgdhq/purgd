@@ -332,6 +332,22 @@ if-removed = "The next build starts from nothing, which can take a while. Finish
 comes-back = true
 condition = "Only you know whether you still work on this project"
 
+# Where PLAYWRIGHT_BROWSERS_PATH says. The folder has a `.links`, which is too common a name alone.
+[[build]]
+proofs = [
+    "*playwright*/.links", "pw-browsers/.links",
+    "chromium*-*/INSTALLATION_COMPLETE", "firefox*-*/INSTALLATION_COMPLETE",
+    "webkit*-*/INSTALLATION_COMPLETE", "ffmpeg*-*/INSTALLATION_COMPLETE",
+]
+[build.entry]
+name = "Test browsers of Playwright"
+kind = "Test browsers"
+verdict = "review"
+what = "Browsers that Playwright uses for the tests of this project"
+if-removed = "Tests do not run until you run npx playwright install again"
+comes-back = true
+condition = "Only you know whether you still work on this project"
+
 # Last, as every other one says more.
 [[build]]
 proofs = ["CACHEDIR.TAG"]

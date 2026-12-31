@@ -387,22 +387,17 @@ impl List<'_> {
     /// For what was named or ticked and didn't go.
     fn row_of_path(&self, path: &Path, screen: &Screen) -> Row {
         let mut ticked = self.tree.ticked();
-        if let Some(i) = ticked.find(|i| self.tree.finding(*i).path == path) {
-            let name = self.path_name(i, screen);
-            let bytes = self.tree.finding(i).freed;
-            let note = String::new();
-            return Row {
-                bytes,
-                name,
-                note,
-                needs_look: false,
-            };
-        }
         let mut items = self.tree.report.items.iter();
-        let item = items.find(|item| item.finding.path == path);
+        let (bytes, name) = if let Some(i) = ticked.find(|i| self.tree.finding(*i).path == path) {
+            (self.tree.finding(i).freed, self.path_name(i, screen))
+        } else if let Some(item) = items.find(|item| item.finding.path == path) {
+            (item.finding.freed, item.finding.entry.name.clone())
+        } else {
+            (0, screen.tidy(path))
+        };
         Row {
-            bytes: item.map_or(0, |item| item.finding.freed),
-            name: item.map_or_else(|| screen.tidy(path), |item| item.finding.entry.name.clone()),
+            bytes,
+            name,
             note: String::new(),
             needs_look: false,
         }

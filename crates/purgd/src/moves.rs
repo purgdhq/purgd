@@ -14,6 +14,7 @@ use crate::screen::{
 };
 use crate::text::{size, split, width_of, wrap};
 
+#[derive(Clone)]
 pub struct Row {
     pub bytes: u64,
     pub name: String,
@@ -289,9 +290,7 @@ fn lines(row: &Row, sign: Span, screen: &Screen) -> Vec<Line> {
 fn done(row: &Row, freed: Option<u64>, screen: &Screen) -> Vec<Line> {
     let row = Row {
         bytes: freed.unwrap_or(row.bytes),
-        name: row.name.clone(),
-        note: row.note.clone(),
-        needs_look: false,
+        ..row.clone()
     };
     lines(&row, green(" ✓ "), screen)
 }
@@ -299,10 +298,8 @@ fn done(row: &Row, freed: Option<u64>, screen: &Screen) -> Vec<Line> {
 /// With the reason beside the name, or below if there is no room.
 fn failure(row: &Row, why: &Reason, screen: &Screen) -> Vec<Line> {
     let row = Row {
-        bytes: row.bytes,
-        name: row.name.clone(),
         note: String::new(),
-        needs_look: row.needs_look,
+        ..row.clone()
     };
     let mut lines = lines(&row, red(" ✕ "), screen);
     let (why, room) = (why.to_string(), room_for_names(screen));

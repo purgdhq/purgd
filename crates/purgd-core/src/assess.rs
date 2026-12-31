@@ -100,6 +100,9 @@ pub struct Finding<'a> {
     /// Folders somewhere else that its size is about too.
     #[serde(skip)]
     pub elsewhere: Vec<PathBuf>,
+    /// What the tool of the system is told to remove: paths, packages or runtimes.
+    #[serde(skip)]
+    pub parts: Vec<String>,
     /// Programs that have something in it open, or work there. That was during the scan, so
     /// cleaning has to check every file again.
     #[serde(skip)]
@@ -227,6 +230,7 @@ impl<'a> Finding<'a> {
             size_incomplete: false,
             outer: None,
             elsewhere: Vec::new(),
+            parts: Vec::new(),
             in_use: BTreeSet::new(),
             app: None,
         }
@@ -235,6 +239,15 @@ impl<'a> Finding<'a> {
     /// One of the user's own folders, such as Documents. What is inside goes one by one.
     pub(crate) fn is_main_folder(&self) -> bool {
         self.source == Source::BuiltIn && self.entry.is_main_folder()
+    }
+
+    /// Then only a tool of the system can remove it, for good.
+    pub fn is_of_system(&self) -> bool {
+        matches!(self.entry.clean, Clean::System(_))
+    }
+
+    pub fn needs_password(&self) -> bool {
+        matches!(self.clean, Some(Clean::System(system)) if system.needs_password())
     }
 
     /// Its name without the end that tells it apart.

@@ -29,7 +29,7 @@ pub enum Group {
     /// It could go, but purgd can't move it: see [`Item::cannot_move`].
     Immovable,
     Kept,
-    /// Outside the home, where purgd can't clean.
+    /// It belongs to the system. Some of it can go for good.
     System,
 }
 
@@ -160,7 +160,9 @@ impl Found<'_> {
             _ if matches!(finding.source, Source::App | Source::AppFile) => Group::App,
             _ if finding.is_main_folder() => Group::Unknown,
             Verdict::Keep | Verdict::Protected => Group::Kept,
-            _ if inside.is_none() || entry.tool_command.is_some() => Group::System,
+            _ if inside.is_none() || entry.tool_command.is_some() || finding.is_of_system() => {
+                Group::System
+            }
             _ if is_unknown => Group::Unknown,
             _ if cannot_move.is_some() => Group::Immovable,
             Verdict::Review => Group::Review,

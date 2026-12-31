@@ -367,6 +367,8 @@ impl Engine {
         let runtimes = leftovers::unused_runtimes(&places, scan, catalog);
         let kernels = leftovers::old_kernels(&places, scan, catalog, &dpkg);
         let all = [snaps, runtimes, kernels].into_iter().flatten();
+        let mut all: Vec<_> = all.chain(leftovers::of_the_system(&places)).collect();
+        leftovers::lock(&mut all, &self.root);
         assessment.findings.extend(all);
         let search = Search {
             places: &places,

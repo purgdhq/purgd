@@ -49,7 +49,22 @@ pub enum Clean {
     Trash,
     /// The user has to run `tool_command`. purgd never does.
     Tool,
+    /// It belongs to the system, whose own tool removes it for good.
+    System(System),
     NeverWhole,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum System {
+    Apt,
+    Dnf,
+    Pacman,
+    Log,
+    Crashes,
+    Kernel,
+    Snap,
+    Flatpak,
 }
 
 /// One known location: where it is, what it is and what may happen to it. A user's rule is one too.
@@ -150,6 +165,11 @@ pub(crate) struct Leftovers {
     pub snap: Entry,
     pub flatpak: Entry,
     pub kernel: Entry,
+    pub apt: Entry,
+    pub dnf: Entry,
+    pub pacman: Entry,
+    pub log: Entry,
+    pub crashes: Entry,
 }
 
 pub(crate) static BUILT_IN: LazyLock<BuiltIn> = LazyLock::new(|| {
@@ -417,7 +437,10 @@ impl Catalog {
 
     /// The names of built-in entries that are meant, each once.
     pub(crate) fn names(&self, is_meant: impl Fn(&str) -> bool) -> BTreeSet<&str> {
-        let names = self.built_in.iter().map(|entry| &*entry.name);
+        let left = &BUILT_IN.leftover;
+        let of_system = [&left.apt, &left.dnf, &left.pacman, &left.log, &left.crashes];
+        let all = self.built_in.iter().chain(of_system);
+        let names = all.map(|entry| &*entry.name);
         names.filter(|name| is_meant(name)).collect()
     }
 

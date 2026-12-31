@@ -48,6 +48,12 @@ fn all(root: &Path) -> Vec<Package> {
     packages.collect()
 }
 
+/// "name-version" of all that is installed.
+pub(crate) fn versions(root: &Path) -> impl Iterator<Item = String> {
+    let all = all(root).into_iter();
+    all.map(|package| format!("{}-{}", package.name, package.version))
+}
+
 impl Package {
     fn paths(&self) -> Vec<String> {
         let text = fs::read(self.folder.join("files")).unwrap_or_default();

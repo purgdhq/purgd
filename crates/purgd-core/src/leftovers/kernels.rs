@@ -5,6 +5,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use super::system::packages_of_kernel;
 use super::{Inside, Places, filled, finding, is_plain};
 use crate::assess::Finding;
 use crate::catalog::{BUILT_IN, Catalog};
@@ -43,8 +44,14 @@ pub fn old_kernels(
     versions.truncate(versions.len().saturating_sub(2));
     let old = versions.iter().filter(|version| *version != running);
     let old = old.filter(|version| !has_to_stay(version, &packages));
-    old.filter_map(|version| item(version, running, places, scan, catalog))
-        .collect()
+    let old = old.filter_map(|version| {
+        let names = packages.iter().map(|package| package.package.name);
+        Some(Finding {
+            parts: packages_of_kernel(version, names),
+            ..item(version, running, places, scan, catalog)?
+        })
+    });
+    old.collect()
 }
 
 /// Whether the computer can start with it.

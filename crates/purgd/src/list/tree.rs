@@ -247,7 +247,8 @@ impl<'v> Tree<'v> {
     }
 
     fn can_go(&self, i: usize) -> bool {
-        self.cannot_move(i).is_none() && self.finding(i).clean == Some(Clean::Trash)
+        self.cannot_move(i).is_none()
+            && matches!(self.finding(i).clean, Some(Clean::Trash | Clean::System(_)))
     }
 
     /// Everything with a tick of its own.

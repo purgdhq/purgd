@@ -1,5 +1,4 @@
-//! Follows the rules of `flatpak uninstall --unused`, as that is what the user runs. What isn't
-//! clear counts as needed.
+//! Follows the rules of `flatpak uninstall --unused`. What isn't clear counts as needed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -9,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Inside, Places, filled, finding};
 use crate::assess::{Finding, Source};
-use crate::catalog::{BUILT_IN, Catalog, Verdict, capital};
+use crate::catalog::{BUILT_IN, Catalog, capital};
 use crate::key_file::KeyFile;
 use crate::platform::{Home, PEOPLE, id_of, is_missing};
 use crate::walker::Scan;
@@ -71,14 +70,13 @@ pub fn unused_runtimes(places: &Places, scan: &Scan, catalog: &Catalog) -> Vec<F
     let mut kept = system.needed();
     kept.extend(system.needed_by(&user));
     let needed = others.iter().flat_map(|other| system.needed_by(other));
-    let mut for_all = system.unused("--system", &kept, &needed.collect(), scan, catalog);
+    let mut for_all = system.unused(&kept, &needed.collect(), scan, catalog);
     if let Some(found) = for_all.as_mut().filter(|_| !is_clear) {
-        found.verdict = Verdict::Review;
         let why = "purgd can't see whether the apps of other people on this computer need these";
-        found.reason = Some(why.to_owned());
+        found.entry.to_mut().condition = Some(why.to_owned());
     }
     let needed = user.needed_by(&system);
-    let for_user = user.unused("--user", &user.needed(), &needed, scan, catalog);
+    let for_user = user.unused(&user.needed(), &needed, scan, catalog);
     for_all.into_iter().chain(for_user).collect()
 }
 
@@ -180,7 +178,6 @@ impl Installation {
     /// doesn't know of.
     fn unused(
         &self,
-        option: &str,
         kept: &HashSet<String>,
         needed: &HashSet<String>,
         scan: &Scan,
@@ -210,13 +207,14 @@ impl Installation {
             names.push(format!("{more} more"));
         }
         let names = names.join(", ");
-        let texts = [("<installation>", option), ("<runtimes>", &names)];
+        let texts = [("<runtimes>", &*names)];
         let entry = filled(&BUILT_IN.leftover.flatpak, &texts);
         let path = self.folder.join("runtime");
         let id = id_of(&fs::symlink_metadata(&path).ok()?);
         let freed = inside.alone_with(&shared, scan);
         Some(Finding {
             elsewhere: vec![store],
+            parts: unused.keys().map(|name| (*name).clone()).collect(),
             ..finding(entry, path, id, freed, inside.newest)
         })
     }

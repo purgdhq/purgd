@@ -1,5 +1,5 @@
-//! Moving these to the Trash would break the program that manages them, so purgd only names the
-//! command that removes them. No command is run.
+//! Moving these to the Trash would break the program that manages them, so only its own command can
+//! remove them. Here they are only found.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -10,16 +10,18 @@ use std::path::{Path, PathBuf};
 use rustix::fs::makedev;
 
 use crate::assess::{Finding, Source};
-use crate::catalog::{BUILT_IN, Catalog, Entry, capital};
+use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, capital};
 use crate::platform::{FileId, Home, Mount, OpenFiles, entries, id_of, on_disk};
 use crate::walker::Scan;
 
 pub(crate) mod flatpak;
 mod kernels;
+mod system;
 pub(crate) mod versions;
 pub(crate) use flatpak::name_apps;
 pub use flatpak::unused_runtimes;
 pub use kernels::old_kernels;
+pub(crate) use system::all as of_the_system;
 
 pub struct Places<'a> {
     pub root: &'a Path,
@@ -54,12 +56,13 @@ pub fn old_snaps(
             return None;
         }
         let app = capital(name);
-        let texts = [("<App>", &*app), ("<name>", name), ("<revision>", revision)];
+        let texts = [("<App>", &*app)];
         let entry = filled(&BUILT_IN.leftover.snap, &texts);
         let folders = data;
         let data = Inside::of(&folders, scan)?;
         let (id, size) = (id_of(&meta), on_disk(&meta) + data.disk);
         let mut found = finding(entry, file.path(), id, size, data.newest.max(meta.mtime()));
+        found.parts = vec![name.to_owned(), revision.to_owned()];
         found.elsewhere = folders.into_iter().collect();
         found.in_use = open.in_use.get(&id).cloned().unwrap_or_default();
         Some(found)
@@ -98,7 +101,7 @@ impl Places<'_> {
     }
 }
 
-/// These go into a command that people paste, so a shell must not read them as something else.
+/// These are told to a tool, which must not read them as something else.
 pub(crate) fn is_plain(name: &str) -> bool {
     let is_fine = |c: char| c.is_ascii_alphanumeric() || "._+-~".contains(c);
     name.starts_with(|c: char| c.is_ascii_alphanumeric()) && name.chars().all(is_fine)
@@ -118,6 +121,17 @@ pub(crate) fn filled(entry: &Entry, texts: &[(&str, &str)]) -> Entry {
     entry.condition = entry.condition.as_deref().map(fill);
     entry.tool_command = entry.tool_command.as_deref().map(fill);
     entry
+}
+
+/// Locks what can't be removed here, as its tool is missing or nothing can ask for the password.
+pub(crate) fn lock(findings: &mut [Finding], root: &Path) {
+    for finding in findings {
+        if let Clean::System(system) = finding.entry.clean
+            && let Some(why) = system.why_not(root)
+        {
+            (finding.clean, finding.reason) = (None, Some(why.error));
+        }
+    }
 }
 
 fn finding(entry: Entry, path: PathBuf, id: FileId, freed: u64, newest: i64) -> Finding<'static> {

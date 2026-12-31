@@ -70,6 +70,9 @@ impl Found<'_> {
         if is_offered(finding) {
             return finding.entry.in_parts && cannot_move(finding).is_none();
         }
+        if finding.is_of_system() {
+            return false;
+        }
         let is_in_home = finding.path.starts_with(&self.engine.home.path);
         let is_private = finding.verdict == Verdict::Protected
             && finding.source == Source::BuiltIn

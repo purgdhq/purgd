@@ -247,18 +247,6 @@ condition = "Only you know whether you still work on this project"
 # ---- System: package managers ----
 
 [[entry]]
-name = "APT package files"
-path = "/var/cache/apt/archives"
-verdict = "review"
-what = "Packages that apt downloaded, including older versions"
-if-removed = "You can't go back to an older version that apt can no longer download"
-comes-back = true
-clean = "tool"
-tool-command = "sudo apt-get clean"
-families = ["apt"]
-condition = "Only you know whether you want to go back to an older version"
-
-[[entry]]
 name = "APT package lists"
 path = "/var/lib/apt/lists"
 verdict = "keep"
@@ -266,41 +254,6 @@ what = "What apt knows about available packages"
 if-removed = "apt can't install anything until you run apt update"
 comes-back = true
 families = ["apt"]
-
-[[entry]]
-name = "DNF cache"
-path = "/var/cache/dnf"
-verdict = "review"
-what = "Package lists, and packages if dnf is set to keep them"
-if-removed = "dnf downloads the lists again. You can't go back to an older version that dnf can no longer download"
-comes-back = true
-clean = "tool"
-tool-command = "sudo dnf clean all"
-families = ["dnf"]
-condition = "Only you know whether you want to go back to an older version"
-
-[[entry]]
-name = "DNF 5 cache"
-path = "/var/cache/libdnf5"
-verdict = "review"
-what = "Package lists, and packages if dnf is set to keep them"
-if-removed = "dnf downloads the lists again. You can't go back to an older version that dnf can no longer download"
-comes-back = true
-clean = "tool"
-tool-command = "sudo dnf clean all"
-families = ["dnf"]
-condition = "Only you know whether you want to go back to an older version"
-
-[[entry]]
-name = "Pacman package files"
-path = "/var/cache/pacman/pkg"
-verdict = "review"
-what = "Every package version that pacman downloaded, including older ones"
-if-removed = "You can't go back to an older version of a package without downloading it from the Arch archive"
-comes-back = true
-clean = "tool"
-tool-command = "sudo pacman -Sc"
-families = ["pacman"]
 
 [[entry]]
 name = "yay build files"
@@ -380,41 +333,7 @@ what = "Snap apps and their older versions"
 if-removed = "Snap apps stop working. Remove them with snap instead"
 comes-back = false
 
-# ---- System: logs and crash reports ----
-
-[[entry]]
-name = "System log"
-path = "/var/log/journal"
-verdict = "review"
-what = "Messages from the system and its services"
-if-removed = "You can't look up older problems any more"
-comes-back = false
-condition = "Only you know whether you need older messages to look into a problem"
-clean = "tool"
-tool-command = "sudo journalctl --vacuum-size=500M"
-
-[[entry]]
-name = "Crash reports"
-path = "/var/crash"
-verdict = "review"
-what = "Reports about programs that crashed"
-if-removed = "The reports can't be sent to developers any more"
-comes-back = false
-clean = "tool"
-tool-command = "sudo rm /var/crash/*.crash"
-families = ["apt"]
-condition = "Only you know whether you still want to send or read them"
-
-[[entry]]
-name = "Crash dumps"
-path = "/var/lib/systemd/coredump"
-verdict = "review"
-what = "The memory of programs that crashed, kept for debugging"
-if-removed = "Those crashes can't be debugged any more"
-comes-back = false
-clean = "tool"
-tool-command = "sudo rm /var/lib/systemd/coredump/core.*"
-condition = "Only you know whether you still want to debug them"
+# ---- System: temporary files ----
 
 [[entry]]
 name = "Temporary files"
@@ -2390,30 +2309,73 @@ comes-back = false
 name = "Older <App> snap"
 verdict = "review"
 condition = "Only you know whether you still need the app data saved with it"
-what = "An older version of <App>. Each update keeps one, so that you can go back"
-if-removed = "You can't go back to it, or to the app data saved with it. snapd may keep a copy for up to 30 days"
+what = "An older version of <App> with its own copy of the data. Each update keeps one, so that you can go back"
+if-removed = "You can't go back to it, or to the app data saved with it"
 comes-back = false
-clean = "tool"
-tool-command = "sudo snap remove <name> --revision <revision>"
+clean = { system = "snap" }
 
 [leftover.flatpak]
 name = "Unused Flatpak runtimes"
-verdict = "safe"
+verdict = "review"
+condition = "Only you know whether you still want to use them without an app"
 what = "Parts that Flatpak apps share. No app you have uses these: <runtimes>"
 if-removed = "Flatpak downloads them again if a new app needs them"
 comes-back = false
-clean = "tool"
-tool-command = "flatpak uninstall --unused <installation>"
+clean = { system = "flatpak" }
 
 [leftover.kernel]
 name = "Old kernel"
 verdict = "review"
 condition = "Only you know whether you still start this one"
 what = "Linux <version>. Your computer runs <running> now"
-if-removed = "You can't start the computer with it. The running kernel and a fallback stay"
+if-removed = "You can't start the computer with it. The running one and the two newest stay"
 comes-back = false
-clean = "tool"
-tool-command = "sudo apt-get purge 'linux-*-<version>'"
+clean = { system = "kernel" }
+
+[leftover.apt]
+name = "APT package files"
+verdict = "review"
+condition = "Only you know whether you want to go back to an older version"
+what = "Packages that apt downloaded, including older versions"
+if-removed = "You can't go back to an older version that apt can no longer download"
+comes-back = true
+clean = { system = "apt" }
+
+[leftover.dnf]
+name = "DNF package files"
+verdict = "review"
+condition = "Only you know whether you want to go back to an older version"
+what = "Packages that dnf downloaded, including older versions"
+if-removed = "You can't go back to an older version that dnf can no longer download"
+comes-back = true
+clean = { system = "dnf" }
+
+[leftover.pacman]
+name = "Pacman package files"
+verdict = "review"
+condition = "Only you know whether you want to go back to an older version"
+what = "Packages that pacman downloaded and that aren't installed in this version. The others stay"
+if-removed = "You can't go back to an older version without downloading it from the Arch archive"
+comes-back = true
+clean = { system = "pacman" }
+
+[leftover.log]
+name = "System log"
+verdict = "review"
+condition = "Only you know whether you need older messages to look into a problem"
+what = "Older messages from the system and its services, about this much. The newest 500 MB stay"
+if-removed = "The older messages can't be read any more"
+comes-back = false
+clean = { system = "log" }
+
+[leftover.crashes]
+name = "Crash reports"
+verdict = "review"
+condition = "Only you know whether you still want to send or read them"
+what = "Reports about programs that crashed, some with what was in their memory<whose>"
+if-removed = "These crashes can't be looked into or reported any more<when>"
+comes-back = false
+clean = { system = "crashes" }
 
 # ---- Old installers in Downloads ----
 #

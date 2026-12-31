@@ -12,7 +12,7 @@ use serde::{Serialize, Serializer};
 
 use super::{Failure, Found, Group, Item, Part, Reason, Result};
 use crate::assess::Source;
-use crate::catalog::Clean;
+use crate::catalog::{Clean, System};
 use crate::clean::{CANNOT_READ, NEVER_WHOLE, OUTSIDE, in_use};
 use crate::platform::{is_folder, is_hidden, on_disk};
 use crate::unknown;
@@ -45,6 +45,19 @@ pub struct Inside {
 }
 
 impl Inside {
+    /// Of these paths, in this order.
+    fn of_files(paths: &[String]) -> Vec<Self> {
+        let files = paths.iter().filter_map(|path| {
+            let meta = fs::symlink_metadata(path).ok()?;
+            Some(Self {
+                name: path.rsplit('/').next()?.to_owned(),
+                bytes: on_disk(&meta),
+                changed: meta.mtime(),
+            })
+        });
+        files.collect()
+    }
+
     /// What is right in a folder, which has the number `at` in the scan. The largest first.
     pub(super) fn of(folder: &Path, scan: &Scan, at: u32) -> io::Result<Vec<Self>> {
         let folders = scan.folders.iter();
@@ -121,7 +134,9 @@ impl Found<'_> {
                 in_use(finding, &self.open, stop)
             }
         };
-        if !matches!(item.group, Group::Kept | Group::System | Group::App) {
+        if finding.entry.clean == Clean::System(System::Crashes) {
+            details.inside = Inside::of_files(&finding.parts);
+        } else if !matches!(item.group, Group::Kept | Group::System | Group::App) {
             details.inside = self.inside(&finding.path).unwrap_or_default();
         }
         Ok(details)
@@ -177,6 +192,7 @@ impl Found<'_> {
                 let why = "purgd can't clean this itself, but";
                 return Some(format!("{why} \"{command}\" can."));
             }
+            (Group::System, None) if finding.is_of_system() => return finding.reason.clone(),
             (Group::System, None) => return Some(OUTSIDE.to_owned()),
             _ => item.cannot_move?,
         };

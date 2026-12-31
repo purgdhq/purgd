@@ -346,6 +346,8 @@ fn next_step(finding: &Finding, checks: Checks, is_asked: bool) -> Step {
         return Step::Refused(must_stay(&finding.entry));
     } else if finding.clean == Some(Clean::Tool) {
         return Step::Run(finding.entry.tool_command.clone().unwrap_or_default());
+    } else if let Some(Clean::System(_)) = finding.clean {
+        OUTSIDE
     } else if finding.clean == Some(Clean::NeverWhole) {
         let next = "Remove what you don't need yourself.";
         return Step::Refused(Failure::new(NEVER_WHOLE, next).into());

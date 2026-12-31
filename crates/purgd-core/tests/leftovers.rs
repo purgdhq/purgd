@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use common::disk;
 use purgd_core::assess::Finding;
-use purgd_core::catalog::{Clean, Verdict};
+use purgd_core::catalog::{Clean, System, Verdict};
 use purgd_core::leftovers::old_snaps;
 use purgd_core::platform::{Mount, OpenFiles, parse_mounts};
 use purgd_fixtures::Fixture;
@@ -39,9 +39,7 @@ fn find(
 
 fn commands(system: &Fixture) -> Vec<String> {
     let found = find(system, "", &[], &OpenFiles::default()).into_iter();
-    found
-        .map(|found| found.entry.tool_command.clone().unwrap())
-        .collect()
+    found.map(|found| found.parts.join(" ")).collect()
 }
 
 #[test]
@@ -56,10 +54,7 @@ fn only_snap_versions_older_than_the_active_one_are_offered() {
         ("tool_two", "4"),
     ];
     let system = system(files, &active);
-    let expected = [
-        "sudo snap remove firefox --revision 90",
-        "sudo snap remove tool_two --revision 3",
-    ];
+    let expected = ["firefox 90", "tool_two 3"];
     assert_eq!(commands(&system), expected);
 
     let found = find(&system, "", &[], &OpenFiles::default()).remove(0);
@@ -69,7 +64,7 @@ fn only_snap_versions_older_than_the_active_one_are_offered() {
     );
     assert_eq!(
         (found.verdict, found.clean),
-        (Verdict::Review, Some(Clean::Tool))
+        (Verdict::Review, Some(Clean::System(System::Snap)))
     );
     assert_eq!(found.entry.name, "Older Firefox snap");
     assert!(!found.entry.what.contains('<'));
@@ -78,7 +73,7 @@ fn only_snap_versions_older_than_the_active_one_are_offered() {
 #[test]
 fn snaps_are_also_found_where_fedora_mounts_them() {
     let system = system("a_1 a_2", &[]).symlink("var/lib/snapd/snap/a/current", "2");
-    assert_eq!(commands(&system), ["sudo snap remove a --revision 1"]);
+    assert_eq!(commands(&system), ["a 1"]);
 }
 
 #[test]

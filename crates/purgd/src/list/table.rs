@@ -100,6 +100,8 @@ impl List<'_> {
             (_, Some(Holds::InUse)) if is_open => "Used by",
             (What::Kept(kept), _) => kept.command.as_deref().unwrap_or_default(),
             (_, Some(Holds::Apps | Holds::InUse)) => "",
+            _ if self.tree.finding(i).needs_password() => "password",
+            _ if self.tree.finding(i).is_of_system() => "",
             (_, Some(Holds::Copies)) => &format!("{} copies", self.tree.members(i).len()),
             _ if self.tree.is_in_use(i) => return Last::Text(used_by(self.tree.finding(i))),
             _ if self.tree.held_by(i) == Some(Holds::Copies) => {
@@ -158,7 +160,7 @@ impl List<'_> {
         let group = self.tree.group(i);
         let on = match group {
             Group::Safe => green,
-            Group::Review => yellow,
+            Group::Review | Group::System => yellow,
             _ => bold,
         };
         match tick {
@@ -166,7 +168,7 @@ impl List<'_> {
             Tick::Some => on("[-]"),
             Tick::None if self.tree.needs_look_inside(i) => yellow("[!]"),
             Tick::None if self.tree.to_tick(i).is_empty() => plain(""),
-            Tick::None if group == Group::Review => yellow("[!]"),
+            Tick::None if matches!(group, Group::Review | Group::System) => yellow("[!]"),
             // Without colours it would look like what needs a look.
             Tick::None if group == Group::Unknown && !screen.is_fancy => plain("[?]"),
             Tick::None if group == Group::Unknown => dim("[!]"),

@@ -74,7 +74,9 @@ fn offer(item: &Item, details: &Details, short: &str, screen: &mut Screen) {
         // It says what moving it means, and that is for the user to decide.
         (Group::Unknown, Some(_), _) => {}
         (Group::Safe, Some(_), _) => screen.advise_free(next, finding.freed, &clean),
-        (Group::Review, Some(_), _) => screen.advise_free(look_first, finding.freed, &clean),
+        (Group::Review, Some(_), _) | (_, Some(Clean::System(_)), _) => {
+            screen.advise_free(look_first, finding.freed, &clean)
+        }
         _ => screen.end([plain("   purgd leaves this alone.")]),
     }
 }

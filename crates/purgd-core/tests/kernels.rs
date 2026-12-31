@@ -63,11 +63,10 @@ fn find(fixture: &Fixture) -> Vec<Finding<'static>> {
 /// The versions that are offered, oldest first.
 fn found(fixture: &Fixture) -> Vec<String> {
     let found = find(fixture).into_iter().map(|found| {
-        let command = found.entry.tool_command.clone().unwrap();
-        let version = command
-            .strip_prefix("sudo apt-get purge 'linux-*-")
-            .unwrap();
-        version.strip_suffix("'").unwrap().to_owned()
+        let version = found.parts[0].strip_prefix("linux-image-").unwrap();
+        let end = format!("-{version}");
+        assert!(found.parts.iter().all(|part| part.ends_with(&end)));
+        version.to_owned()
     });
     found.collect()
 }

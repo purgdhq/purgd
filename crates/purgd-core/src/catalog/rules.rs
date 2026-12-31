@@ -119,7 +119,10 @@ impl Catalog {
             || rule.in_parts
             || rule.of_desktop
             || rule.kind.is_some();
-        if rule.clean == Clean::Tool || rule.tool_command.is_some() || is_built_in {
+        if matches!(rule.clean, Clean::Tool | Clean::System(_))
+            || rule.tool_command.is_some()
+            || is_built_in
+        {
             return Err(
                 "a rule can't have clean, tool-command, user-dir, known, variable, families, \
                  in-parts, of-desktop or kind"

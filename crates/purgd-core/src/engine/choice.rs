@@ -36,7 +36,8 @@ impl Order {
             Group::App => 0,
             Group::Safe => 1,
             Group::Review => 2,
-            _ => 3,
+            Group::System => 3,
+            _ => 4,
         };
         let age = (self == Self::Oldest).then(|| Reverse(Age::of(finding.newest, now)));
         (safety, age, finding.place())
@@ -53,7 +54,9 @@ impl Report<'_> {
             let is_all = item.finding.path == self.folder || Some(*i) == self.trash;
             let has_something = match item.group {
                 Group::Unknown => !item.is_locked,
-                Group::System => item.finding.entry.tool_command.is_some(),
+                Group::System => {
+                    item.finding.entry.tool_command.is_some() || item.finding.is_of_system()
+                }
                 _ => false,
             };
             let is_wanted = has_something || !self.is_everything();

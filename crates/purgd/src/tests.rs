@@ -991,13 +991,17 @@ fn an_installer_says_why_it_does_not_wait() {
 }
 
 #[test]
-fn what_needs_its_own_command_is_never_moved() {
+fn what_belongs_to_the_system_is_only_ticked_by_hand() {
     let mut demo = Demo::new();
     let now = SystemTime::now();
     let runtime = "me/.local/share/flatpak/runtime/org.gnome.Platform/x86_64/47";
     let layer = "me/.local/share/containers/storage/overlay/a/diff/app";
     demo.fixture = demo
         .fixture
+        .with_tool("pkexec")
+        .with_tool("dpkg")
+        .with_tool("flatpak")
+        .dir("run/snapd.socket")
         .file("var/lib/snapd/snaps/firefox_12.snap", 2_000_000, now)
         .symlink("snap/firefox/current", "15")
         .file("me/.local/share/flatpak/repo/config", 0, now)
@@ -1020,43 +1024,41 @@ fn what_needs_its_own_command_is_never_moved() {
     fs::write(root.join("var/lib/dpkg/status"), status).unwrap();
     fs::write(root.join("proc/sys/kernel/osrelease"), "7.0.0-3-generic").unwrap();
 
-    let scan = demo.plain("scan").text;
-    assert!(scan.contains("          3 MB   Podman storage "), "{scan}");
+    let scan = demo.show("scan", Some(100), &[LEAVE]);
+    scan.has(&[
+        "          3 MB   Podman storage ",
+        "[!]    2 MB   Old kernel ",
+        "[!]    3 MB   Unused Flatpak runtimes ",
+    ]);
+    let last = |name: &str| {
+        let line = scan.text.lines().rfind(|line| line.contains(name)).unwrap();
+        line.trim_end().ends_with(" password")
+    };
+    assert!(last("Old kernel") && last("Older Firefox snap"));
+    assert!(!last("Unused Flatpak runtimes") && !last("Podman storage"));
     // None of it is in the sums of what purgd can clean, nor is anything inside.
-    assert!(scan.contains("Safe 7 MB   Needs a look 4 MB"), "{scan}");
-    for (item, command, file) in [
-        (
-            "older-firefox-snap",
-            "sudo snap remove firefox --revision 12",
-            "var/lib/snapd/snaps/firefox_12.snap",
-        ),
-        (
-            "unused-flatpak-runtimes",
-            "flatpak uninstall --unused --user",
-            &format!("{runtime}/c1/lib"),
-        ),
-        (
-            "old-kernel",
-            "sudo apt-get purge 'linux-*-7.0.0-1-generic'",
-            "boot/vmlinuz-7.0.0-1-generic",
-        ),
-        (
-            "podman-storage",
-            "podman system prune",
-            &format!("{layer}/node_modules/a"),
-        ),
+    scan.has(&["Safe 7 MB   Needs a look 4 MB"]);
+    for (item, file) in [
+        ("older-firefox-snap", "var/lib/snapd/snaps/firefox_12.snap"),
+        ("unused-flatpak-runtimes", &format!("{runtime}/c1/lib")),
+        ("old-kernel", "boot/vmlinuz-7.0.0-1-generic"),
     ] {
-        // People paste it, so it is whole in every window.
-        for columns in [100, 80, 50] {
-            let shown = demo.show(&format!("explain {item}"), Some(columns), &[]);
-            let words: Vec<_> = shown.text.split_whitespace().collect();
-            assert!(words.join(" ").contains(command), "{}", shown.text);
-        }
-        demo.plain(&format!("explain {item}"))
-            .has(&["●  System", &format!("  {command}\n")]);
-        demo.refuses(&format!("clean --yes {item}"), &[command]);
+        demo.plain(&format!("explain {item}")).has(&[
+            "●  System",
+            "It goes for good, and not to the Trash.",
+            " with purgd clean ",
+        ]);
+        demo.refuses(&format!("clean --yes {item}"), &[]);
         assert!(root.join(file).exists(), "{item}");
     }
+    // People paste it, so it is whole in every window.
+    let command = "podman system prune";
+    for columns in [100, 80, 50] {
+        let shown = demo.show("explain podman-storage", Some(columns), &[]);
+        let words: Vec<_> = shown.text.split_whitespace().collect();
+        assert!(words.join(" ").contains(command), "{}", shown.text);
+    }
+    demo.refuses("clean --yes podman-storage", &[command]);
     assert!(demo.plain("clean --yes").is_done);
     assert!(root.join(layer).join("node_modules/a").exists());
 }

@@ -37,8 +37,9 @@ fn find_with(fixture: &Fixture, rules: &str) -> Vec<Finding<'static>> {
 /// What would go, with the last part of the command.
 fn found(fixture: &Fixture) -> Vec<String> {
     let found = find_with(fixture, "").into_iter().map(|found| {
-        let command = found.entry.tool_command.clone().unwrap();
-        let option = command.strip_prefix("flatpak uninstall --unused ").unwrap();
+        let is_for_all = found.path.starts_with(fixture.root().join("var"));
+        let option = if is_for_all { "--system" } else { "--user" };
+        assert!(found.parts.iter().all(|part| part.starts_with("runtime/")));
         let what = found.entry.what.split_once("these: ").unwrap().1;
         format!("{option} {what}")
     });
@@ -105,7 +106,7 @@ fn only_runtimes_that_nothing_needs_are_offered() {
     assert_eq!(found(&fixture), [all]);
     let found = find_with(&fixture, "").remove(0);
     assert_eq!(found.path, fixture.root().join(ALL).join("runtime"));
-    assert_eq!(found.verdict, Verdict::Safe);
+    assert_eq!(found.verdict, Verdict::Review);
 
     install(&fixture, ALL, &[("runtime/Z/x/1", "")]);
     let shown = &self::found(&fixture)[0];
@@ -239,8 +240,18 @@ fn the_user_decides_if_the_apps_of_other_people_cannot_be_seen() {
     let fixture = fixture.unreadable_dir("home/you");
     let found = find_with(&fixture, "");
     assert_eq!(found[0].verdict, Verdict::Review);
-    assert!(found[0].reason.as_ref().unwrap().contains("other people"));
-    assert_eq!((found[1].verdict, &found[1].reason), (Verdict::Safe, &None));
+    assert!(
+        found[0]
+            .entry
+            .condition
+            .as_ref()
+            .unwrap()
+            .contains("other people")
+    );
+    assert_eq!(
+        (found[1].verdict, &found[1].reason),
+        (Verdict::Review, &None)
+    );
 }
 
 #[test]

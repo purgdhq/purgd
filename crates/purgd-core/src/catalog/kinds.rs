@@ -50,6 +50,11 @@ impl BuiltIn {
             &left.snap,
             &left.flatpak,
             &left.kernel,
+            &left.apt,
+            &left.dnf,
+            &left.pacman,
+            &left.log,
+            &left.crashes,
             &all.copies.one,
             &all.copies.all,
         ];

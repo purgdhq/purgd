@@ -7,7 +7,7 @@ mod dnf;
 mod flatpak;
 mod leaving;
 mod package;
-mod pacman;
+pub(crate) mod pacman;
 mod snap;
 
 use std::collections::{BTreeMap, BTreeSet};

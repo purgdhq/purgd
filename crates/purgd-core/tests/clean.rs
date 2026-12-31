@@ -170,25 +170,6 @@ fn only_what_may_go_is_ready() {
 }
 
 #[test]
-fn what_a_tool_cleans_is_left_to_the_user() {
-    let setup = Setup::new("", "");
-    let mut scan = Scan::default();
-    scan.folders.push(Folder {
-        name: OsStr::new("/var/cache/apt/archives").into(),
-        id: (1, 1),
-        parent: None,
-        totals: Totals::default(),
-        sensitive: false,
-    });
-    let open = OpenFiles::default();
-    let found = assess(&Rows::default(), &scan, &setup.catalog, &open);
-    let all = HashSet::from([0]);
-    let plan = plan(&found, setup.checks(&open), &all, true);
-    assert_eq!(plan.items[0].step, Step::Run("sudo apt-get clean".into()));
-    assert!(setup.apply(&plan).is_empty());
-}
-
-#[test]
 fn an_inner_finding_is_not_taken_along() {
     let rules = "[[entry]]\nname = 'Inner'\npath = '~/.npm/_npx/mine'\nwhat = 'x'\nif-removed = 'x'\n\
         verdict = 'review'\n";

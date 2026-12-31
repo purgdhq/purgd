@@ -13,6 +13,7 @@ use crate::catalog::Catalog;
 use crate::copies;
 use crate::failure::shown;
 use crate::failure::{Failure, Reason};
+use crate::leftovers::replaced::{programs_of, replaced};
 use crate::leftovers::versions::{is_version, old_versions};
 use crate::platform::{FileId, OpenFiles, id_of};
 use crate::store::{Action, Status, Store, What};
@@ -142,7 +143,11 @@ fn check(
     match item.last_change {
         _ if item.source == Source::Copy => check_copy(path, &item.same, catalog, computer, stop),
         Some(last_change) => check_unchanged(item, last_change, touched, computer, stop),
-        None => check_unused(path, &open_files(computer)?, stop),
+        None => {
+            let open = open_files(computer)?;
+            let running = programs_of(catalog, path, &open);
+            Reason::in_use(&running).map_or_else(|| check_unused(path, &open, stop), Err)
+        }
     }
 }
 
@@ -199,6 +204,7 @@ fn check_entry(item: &PlanItem, catalog: &Catalog, pins: &BTreeSet<PathBuf>) -> 
     let found = catalog.find(path);
     let is_of_tool = is_version(catalog, path) && found.as_ref().is_some_and(|f| !f.is_user_rule);
     let entry = match is_of_tool {
+        true if replaced(catalog).contains_key(path) => None,
         true if old_versions(catalog, pins).contains_key(path) => None,
         true => {
             let error = "Something needs this version now.";

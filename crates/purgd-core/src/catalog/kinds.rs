@@ -29,9 +29,10 @@ impl BuiltIn {
         let mut unused: Vec<_> = all.kind.iter().map(|kind| kind.name.clone()).collect();
         let builds = all.build.iter_mut().map(|build| &mut build.entry);
         let versions = all.version.iter_mut().map(|tool| &mut tool.entry);
+        let replaced = all.replaced.iter_mut().map(|app| &mut app.entry);
         let installers = all.downloads.installer.iter_mut().map(|one| &mut one.entry);
         let entries = all.entry.iter_mut().chain(builds);
-        for entry in entries.chain(versions).chain(installers) {
+        for entry in entries.chain(versions).chain(replaced).chain(installers) {
             let can_go = !entry.verdict().stays() && entry.clean == Clean::Trash;
             let name = &entry.name;
             match &entry.kind {

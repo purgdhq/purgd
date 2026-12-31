@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 
 use super::filled;
+use super::replaced::app_with;
 use crate::catalog::{BUILT_IN, Catalog, Entry, Pattern, capital};
 use crate::clean::open_quietly;
 use crate::platform::{Home, entries, folders_in};
@@ -75,10 +76,10 @@ pub(crate) fn old_versions(catalog: &Catalog, pins: &BTreeSet<PathBuf>) -> HashM
     found
 }
 
-/// Whether a tool keeps its versions right in the folder that this is in.
+/// Whether a tool or an app keeps its versions right in the folder that this is in.
 pub(crate) fn is_version(catalog: &Catalog, path: &Path) -> bool {
     let mut places = catalog.versions.iter().flat_map(Placed::places);
-    places.any(|place| path.parent() == Some(&*place))
+    places.any(|place| path.parent() == Some(&*place)) || app_with(catalog, path).is_some()
 }
 
 pub(crate) fn is_pin(path: &Path) -> bool {

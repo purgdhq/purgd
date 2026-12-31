@@ -445,6 +445,16 @@ fn moved_folders_are_known_as_well() {
     }
 }
 
+#[test]
+fn only_the_search_index_of_vicinae_can_go() {
+    let catalog = built_in(Family::Unknown);
+    let find = |name| catalog.find(&home().join(".cache/vicinae").join(name));
+    let index = find("file-indexer").unwrap().entry;
+    assert_eq!(index.verdict(), Verdict::Safe);
+    // It can have what the user copied.
+    assert!(find("clipboard-1").is_none());
+}
+
 /// `clean --yes` moves what is Safe without asking.
 #[test]
 fn what_the_user_chose_or_made_needs_a_look() {

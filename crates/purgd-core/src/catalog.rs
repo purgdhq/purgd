@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::assess::Build;
 use crate::copies::Copies;
 use crate::downloads::Downloads;
+use crate::leftovers::replaced::{self, App};
 use crate::leftovers::versions::{Placed, Tool, is_version};
 use crate::platform::{Family, is_folder, is_hidden};
 use kinds::Kind;
@@ -161,6 +162,7 @@ pub(crate) struct BuiltIn {
     pub build: Vec<Build>,
     pub leftover: Leftovers,
     pub version: Vec<Tool>,
+    pub replaced: Vec<App>,
     pub downloads: Downloads,
     pub copies: Copies,
     pub app: OfApps,
@@ -228,6 +230,7 @@ pub struct Catalog {
     pub(crate) browsers: Vec<(PathBuf, &'static [String])>,
     image_places: Vec<PathBuf>,
     pub(crate) versions: Vec<Placed>,
+    pub(crate) replaced: Vec<replaced::Placed>,
     built_in: Vec<Entry>,
     rules: Vec<Entry>,
     rules_path: Option<PathBuf>,

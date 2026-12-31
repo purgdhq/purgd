@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::apps::Leaving;
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, PRIVATE, System, Verdict};
 use crate::failure::shown;
+use crate::leftovers::replaced::programs_of;
 use crate::platform::{FileId, OpenFiles, is_hidden};
 use crate::unknown;
 pub use crate::unknown::Rows;
@@ -179,6 +180,10 @@ pub fn assess<'a>(
         around.push(found);
         let is_incomplete = scan.incomplete.contains(&i);
         assessor.add_use(found, open.in_use.get(&folder.id), is_incomplete);
+        if rows.versions.contains_key(&i) {
+            let running = programs_of(catalog, &scan.path(i), open);
+            assessor.add_use(found, Some(&running), false);
+        }
     }
     for (i, file) in scan.large_files.iter().enumerate() {
         let totals = Totals {

@@ -16,6 +16,7 @@ use crate::walker::Scan;
 
 pub(crate) mod flatpak;
 mod kernels;
+pub(crate) mod replaced;
 mod system;
 pub(crate) mod versions;
 pub(crate) use flatpak::name_apps;

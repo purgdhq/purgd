@@ -13,6 +13,7 @@ use crate::copies::{self, LeftOut};
 use crate::downloads::{self, InUse, Search};
 use crate::dpkg;
 use crate::failure::shown;
+use crate::leftovers::replaced::replaced;
 use crate::leftovers::versions::{self, is_version, old_versions};
 use crate::leftovers::{self, Places};
 use crate::names::tell_apart;
@@ -323,11 +324,10 @@ impl Engine {
     /// `bytes` is all that was looked at.
     fn rows(&self, scan: &mut Scan, show: Show, pins: Option<&BTreeSet<PathBuf>>) -> Rows {
         let mut rows = Rows::of(scan, &self.catalog, show);
-        if let Some(pins) = pins {
-            let old = old_versions(&self.catalog, pins).into_iter();
-            let old = old.filter_map(|(path, entry)| Some((scan.find(&path)?, entry)));
-            rows.versions = old.collect();
-        }
+        let old = pins.map(|pins| old_versions(&self.catalog, pins));
+        let old = old.into_iter().flatten().chain(replaced(&self.catalog));
+        let old = old.filter_map(|(path, entry)| Some((scan.find(&path)?, entry)));
+        rows.versions = old.collect();
         rows
     }
 

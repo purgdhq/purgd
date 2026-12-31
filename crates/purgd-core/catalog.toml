@@ -78,6 +78,18 @@ name = "Old versions"
 what = "Versions of tools that are older than another one that you have"
 
 [[kind]]
+name = "Older Codex versions"
+what = "Versions that Codex replaced and no longer needs"
+
+[[kind]]
+name = "Older VS Code extensions"
+what = "Versions of extensions that VS Code replaced and will delete itself"
+
+[[kind]]
+name = "Older VSCodium extensions"
+what = "Versions of extensions that VSCodium replaced and will delete itself"
+
+[[kind]]
 name = "Test browsers"
 what = "Browsers that are only there to test websites"
 
@@ -1336,6 +1348,15 @@ what = "A list of your fonts"
 if-removed = "Made again when a program starts"
 comes-back = true
 of-desktop = true
+
+[[entry]]
+name = "Search index of Vicinae"
+kind = "App caches"
+path = "~/.cache/vicinae/file-indexer"
+verdict = "safe"
+what = "Names, types and times of your files, so that Vicinae finds them fast"
+if-removed = "Vicinae looks at all your files again at its next start"
+comes-back = true
 
 [[entry]]
 name = "File search index"
@@ -2652,4 +2673,50 @@ verdict = "review"
 condition = "Only you know whether a script or an editor uses it, as purgd doesn't check those"
 what = "An older <Tool> that SDKMAN installed. You also have <newest>, and no default or project file that purgd found names this one"
 if-removed = "SDKMAN can install it again"
+comes-back = false
+
+# ---- Versions that an app replaced ----
+#
+# The app writes down itself which ones it still needs. `notes` says how to read that. While one of
+# the `programs` runs, all of them are in use.
+
+[[replaced]]
+folder = "~/.codex/packages/app-server-daemon/releases"
+notes = "codex"
+
+[replaced.entry]
+name = "<name> <version>"
+kind = "Older Codex versions"
+verdict = "safe"
+what = "An older version of Codex. The one in use and the one before it stay"
+if-removed = "Codex uses the newer version"
+comes-back = false
+
+[[replaced]]
+folder = "~/.vscode/extensions"
+notes = "vs-code"
+profiles = ["~/.config/Code/User/profiles"]
+programs = ["code"]
+
+[replaced.entry]
+name = "<name> <version>"
+kind = "Older VS Code extensions"
+verdict = "safe"
+what = "An older version of an extension that VS Code replaced and will delete itself"
+if-removed = "VS Code uses the newer version"
+comes-back = false
+
+# Code - OSS, as in Arch Linux, has its extensions in the same folder. There it runs in Electron.
+[[replaced]]
+folder = "~/.vscode-oss/extensions"
+notes = "vs-code"
+profiles = ["~/.config/VSCodium/User/profiles", "~/.config/Code - OSS/User/profiles"]
+programs = ["codium", "code-oss", "electron"]
+
+[replaced.entry]
+name = "<name> <version>"
+kind = "Older VSCodium extensions"
+verdict = "safe"
+what = "An older version of an extension that VSCodium replaced and will delete itself"
+if-removed = "VSCodium uses the newer version"
 comes-back = false

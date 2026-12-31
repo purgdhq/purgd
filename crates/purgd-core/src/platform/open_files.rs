@@ -144,6 +144,12 @@ impl OpenFiles {
         Ok(())
     }
 
+    /// Whether this user runs a program with this name.
+    pub(crate) fn runs(&self, name: &str) -> bool {
+        let mut programs = self.in_use.values().chain([&self.unchecked]);
+        programs.any(|names| names.contains(name))
+    }
+
     fn add(&mut self, id: FileId, program: &Program) {
         let names = self.in_use.entry(id).or_default();
         names.insert(program.name.clone());

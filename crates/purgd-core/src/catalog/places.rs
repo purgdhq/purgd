@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{BUILT_IN, Catalog, Entry, PRIVATE, Pattern, SENSITIVE, Verdict};
-use crate::leftovers::versions;
+use crate::leftovers::{replaced, versions};
 use crate::platform::{Family, Home};
 
 impl Catalog {
@@ -57,6 +57,8 @@ impl Catalog {
                 .collect(),
             image_places: exact(&BUILT_IN.image_places, home).collect(),
             versions: versions::placed(&trusted),
+            // A profile only makes more stay, so all variables count.
+            replaced: replaced::placed(home),
             built_in,
             rules: Vec::new(),
             rules_path: None,

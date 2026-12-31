@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use super::package::{MOST_TIME, on_disk};
 use super::{App, Computer, Entry, Installed, Leaving, Result, Tool, entries_in, program};
 use super::{program_name, run_as_root};
-use crate::catalog::BUILT_IN;
+use crate::catalog::{self, BUILT_IN};
 use crate::clean::check_all;
 use crate::failure::{Failure, Reason};
 use crate::key_file::KeyFile;
@@ -400,7 +400,7 @@ impl<'c> Starts<'c> {
 
     /// Its entries in the menu, and the one program that they all start.
     fn menu(&self) -> Result<(Vec<PathBuf>, PathBuf), String> {
-        let Computer { root, catalog, .. } = self.computer;
+        let root = self.computer.root;
         let menus = menus(self.computer);
         let own_menu = &menus[usize::from(self.is_system())];
         let (mut own, mut main) = (Vec::new(), None);
@@ -422,12 +422,13 @@ impl<'c> Starts<'c> {
             let mut programs = lines.iter().map(|line| started(line, self.computer));
             let is_own = path.parent() == Some(own_menu)
                 && !path.is_symlink()
-                && catalog.kept_of_app(&path).is_none()
                 && programs.all(|program| {
                     program.is_some() && *main.get_or_insert_with(|| program.clone()) == program
                 });
             if !is_own {
                 return Err(starts_too(&path));
+            } else if let Some(entry) = kept(self.app, &path, self.computer) {
+                return Err(has_to_stay(entry));
             }
             own.push(path);
         }
@@ -503,6 +504,18 @@ fn starts_too(path: &Path) -> String {
     format!("{} starts something in its folder too.", path.display())
 }
 
+fn has_to_stay(entry: &catalog::Entry) -> String {
+    format!("It has to stay: {}.", entry.name)
+}
+
+/// What speaks against removing this with its app.
+fn kept<'c>(app: &App, path: &Path, computer: Computer<'c>) -> Option<&'c catalog::Entry> {
+    match app.tool {
+        Tool::SystemFolder => computer.catalog.kept_in_system(path, computer.root),
+        _ => computer.catalog.kept_of_app(path),
+    }
+}
+
 /// What a unit of systemd runs.
 fn commands(text: &str) -> impl Iterator<Item = &str> {
     let lines = text.lines().filter_map(|line| line.trim().split_once('='));
@@ -562,7 +575,7 @@ pub(super) fn leaving(
     let owner = fs::metadata(computer.root).map_or(0, |meta| meta.uid());
     let (mut all, mut seen, mut names) = (parts.clone(), BTreeSet::new(), BTreeSet::new());
     let (mut bytes, mut newest, mut changed) = (0, 0, 0);
-    let mut kept = computer.catalog.kept_of_app(place);
+    let mut stays_in_it = kept(app, place, computer);
     let mut open_to_others = None;
     let checked = check_all(place, open, stop, &mut |path, meta| {
         if seen.insert(id_of(meta)) {
@@ -571,8 +584,8 @@ pub(super) fn leaving(
         newest = newest.max(meta.mtime());
         changed = changed.max(last_change(meta));
         let file = path.file_name().unwrap_or_default();
-        if kept.is_none() && computer.catalog.has_name(file) {
-            kept = computer.catalog.kept_of_app(path);
+        if stays_in_it.is_none() && computer.catalog.has_name(file) {
+            stays_in_it = kept(app, path, computer);
         }
         if is_system {
             if !is_only_of(owner, meta) {
@@ -590,8 +603,8 @@ pub(super) fn leaving(
         Err(why) => return Err(stays(&why.to_string())),
         Ok(()) => {}
     }
-    if let Some(entry) = kept {
-        return Err(stays(&format!("It has to stay: {}.", entry.name)));
+    if let Some(entry) = stays_in_it {
+        return Err(stays(&has_to_stay(entry)));
     }
     if computer
         .mounts

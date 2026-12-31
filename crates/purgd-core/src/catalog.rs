@@ -393,6 +393,16 @@ impl Catalog {
         has_to_stay.then_some(found.entry)
     }
 
+    /// The same for an app that somebody put in the system by hand. That all of `/usr` and `/opt`
+    /// is protected isn't about it, but everything more precise is. The catalog has paths as they
+    /// are from `root` on.
+    pub(crate) fn kept_in_system(&self, path: &Path, root: &Path) -> Option<&Entry> {
+        let path = Path::new("/").join(path.strip_prefix(root).unwrap_or(path));
+        let whole = ["/usr", "/opt"].map(|folder| Some(PathBuf::from(folder)));
+        let found = self.find_if(&path, &|entry, _| !whole.contains(&entry.path.as_path()))?;
+        (found.entry.verdict() == Verdict::Protected).then_some(found.entry)
+    }
+
     /// The same for what goes to the Trash with its app. There the profile of a browser can go too,
     /// unless a rule of the user keeps it.
     pub(crate) fn kept_from_app(&self, path: &Path) -> Option<&Entry> {
@@ -581,5 +591,28 @@ impl TryFrom<String> for Size {
         let size = digits.parse::<u64>().ok().and_then(|n| n.checked_mul(unit));
         let size = size.filter(|size| *size > 0).map(Self);
         size.ok_or_else(|| format!("“{text}” must be a size like 500 MB, in kB, MB or GB"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::Home;
+
+    #[test]
+    fn only_all_of_usr_and_opt_is_no_reason_to_keep_an_app() {
+        let home = Home::new("/opt/app/home".into());
+        let catalog = Catalog::new(&home, Family::Apt);
+        for root in ["/", "/a/root"] {
+            let kept = |path: &str| {
+                let kept = catalog.kept_in_system(&Path::new(root).join(path), Path::new(root));
+                kept.map(|entry| &*entry.name)
+            };
+            assert_eq!(kept("usr/local/lib/app"), None);
+            assert_eq!(kept("opt/app"), None);
+            assert_eq!(kept("etc/app"), Some("System settings"));
+            assert_eq!(kept("var/lib/docker/app"), Some("Docker data"));
+            assert!(kept("opt/app/home/.ssh").is_some());
+        }
     }
 }

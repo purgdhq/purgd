@@ -134,8 +134,6 @@ pub struct PlanItem {
     pub id: FileId,
     pub bytes: u64,
     pub entry: Entry,
-    /// What it is called once it was checked.
-    name: String,
     /// Files that are the same and not in the plan. A copy only moves if one of them still is.
     same: Vec<PathBuf>,
     /// When it was last changed, for what is judged by itself and not by its place. It only moves
@@ -271,7 +269,6 @@ fn plan_item(finding: &Finding, step: Step) -> PlanItem {
         id: finding.id,
         bytes: finding.freed,
         entry: finding.entry.clone().into_owned(),
-        name: finding.exact_name().to_owned(),
         same: Vec::new(),
         last_change: is_by_itself.then_some(finding.last_change),
         app: finding.app.clone(),

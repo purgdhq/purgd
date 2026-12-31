@@ -37,7 +37,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: Option<&str>) -> Outc
         return Ok(true);
     }
     let card = screen.page(&card(
-        finding.exact_name(),
+        &finding.entry.name,
         group,
         finding,
         &details,

@@ -66,7 +66,7 @@ pub fn apply(
                     store,
                     &item.path,
                     item.id,
-                    &item.name,
+                    &item.entry.name,
                     item.itself().map(|app| &app.app),
                 )
                 .unwrap_or_else(|error| failed(item, error.into())),

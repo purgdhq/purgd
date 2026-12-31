@@ -168,9 +168,9 @@ impl List<'_> {
         let is_part = matches!(self.tree.nodes[i].what, What::Part(_));
         match self.tree.nodes[i].outer.filter(|_| is_part) {
             Some(outer) => {
-                format!("{}/{}", self.path_name(outer, screen), self.name(i, screen))
+                format!("{}/{}", self.path_name(outer, screen), self.name(i))
             }
-            None => self.name(i, screen),
+            None => self.name(i),
         }
     }
 

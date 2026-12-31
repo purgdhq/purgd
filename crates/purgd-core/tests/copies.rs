@@ -42,10 +42,7 @@ fn copies_in(found: &Found, home: &Path) -> Vec<(String, String)> {
     let report = found.report();
     let copies = report.items.iter().filter_map(|item| {
         let other = item.finding.may_be_duplicate_of.as_ref()?;
-        assert_eq!(
-            (item.group, &*item.finding.entry.name),
-            (Group::Review, "Possible duplicate")
-        );
+        assert_eq!(item.group, Group::Review);
         Some((inside(&item.finding.path), inside(other)))
     });
     let mut copies: Vec<_> = copies.collect();
@@ -306,10 +303,7 @@ fn it_is_only_called_the_same_after_every_byte() {
     let found = engine.scan(&|_| {}).unwrap();
     assert_eq!(copies_in(&found, &engine.home.path).len(), 1);
     let report = found.report();
-    let at = report.find("Downloads/a", &engine.home.path);
-    let at = at
-        .or_else(|_| report.find("possible-duplicate", &engine.home.path))
-        .unwrap();
+    let at = report.find("~/Downloads/a", &engine.home.path).unwrap();
     let error = found.explain(&report.items[at], &|_| {}).err().unwrap();
     assert!(error.error.starts_with("It isn't the same as "), "{error}");
     let items = HashSet::from([at]);
@@ -417,7 +411,7 @@ fn the_other_one_is_checked_again_right_before_the_move() {
         if name == "nothing" {
             assert_eq!(fs::read(&other).unwrap(), text(b"a"));
             let trash = engine.trash().unwrap();
-            assert_eq!(trash[0].name.as_deref(), Some("Exact duplicate"));
+            assert_eq!(trash[0].name.as_deref(), copy.file_name().unwrap().to_str());
             engine.restore(&[&trash[0]], &mut |_| {}).unwrap();
             assert_eq!(fs::read(&copy).unwrap(), text(b"a"));
         }
@@ -504,7 +498,7 @@ fn each_byte_counts_once_and_an_old_installer_is_listed_once() {
     };
     let (installer, copy) = (sums(b"?"), sums(DEB));
     assert_eq!(installer.0, ["a.deb"]);
-    assert_eq!(copy.0, ["Possible duplicate"]);
+    assert_eq!(copy.0, ["a.deb"]);
     assert_eq!(installer.1, copy.1);
     assert_eq!((installer.2, copy.2), ([1, 0], [0, 1]));
 }

@@ -67,6 +67,15 @@ pub fn shorten_name(name: &str, width: usize) -> String {
     shorten_path(&name, width).unwrap_or_else(|| shorten_middle(&name, width))
 }
 
+pub fn shorten_start(text: &str, width: usize) -> String {
+    let text = printable(text);
+    if width_of(&text) <= width {
+        return text;
+    }
+    let end = take(text.chars().rev(), width.saturating_sub(1));
+    format!("…{}", end.chars().rev().collect::<String>())
+}
+
 fn shorten_middle(text: &str, width: usize) -> String {
     let room = width.saturating_sub(1);
     let start = take(text.chars(), room / 2);

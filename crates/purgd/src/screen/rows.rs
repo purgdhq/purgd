@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use super::{Line, NAME, Screen, Style, bold, dim, here, plain, width_of_line};
 use crate::screen::Span;
-use crate::text::{shorten, shorten_name, size, width_of};
+use crate::text::{shorten, shorten_name, shorten_start, size, width_of};
 
 /// Where the names start.
 pub const START: usize = 17;
@@ -86,6 +86,24 @@ impl Columns {
                 last: 0,
             },
         }
+    }
+
+    /// For texts in the last column that have to be there. If there is no room for both, the names
+    /// get shorter, down to half of it.
+    pub fn with_both(widest: usize, last: usize, screen: &Screen) -> Self {
+        if screen.is_piped() {
+            return Self::new(widest, last, screen);
+        }
+        let both = room_for_names(screen).saturating_sub(2);
+        let name = widest.clamp(SHORTEST, NAME) + 2;
+        let name = name.min(both.saturating_sub(last).max(both / 2));
+        let last = last.min(both - name);
+        Self { name, last }
+    }
+
+    /// As much of a text as the last column has room for.
+    pub fn end_of(&self, text: &str) -> String {
+        shorten_start(text, self.last)
     }
 
     pub fn has_room(&self, last: &str) -> bool {

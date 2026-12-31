@@ -13,7 +13,7 @@ impl List<'_> {
             View::List => self.page(None, self.keys(screen), screen),
             View::Card(details) => {
                 let i = self.here();
-                let name = self.title_of(i, screen);
+                let name = self.name(i);
                 let going = self.tree.going_inside();
                 let keys = match self.tree.tick(i, &going) {
                     _ if details.is_err() => "Esc goes back, q leaves",

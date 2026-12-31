@@ -928,8 +928,8 @@ fn a_duplicate_that_was_named_says_where_the_other_one_is() {
     let demo = copy_demo();
     for columns in [60, 100] {
         let mut session = Session::purgd(&demo, "clean ~/Downloads/v.mp4", columns, 40);
-        session.wait_for("looks the same as ~/Documents/v.mp4");
-        session.wait_for("2 MB   Downloads/v.mp4");
+        session.wait_for("Looks the same as ~/Documents/v.mp4");
+        session.wait_for("2 MB   v.mp4");
         session.press("q");
         session.end();
     }
@@ -939,7 +939,7 @@ fn a_duplicate_that_was_named_says_where_the_other_one_is() {
 fn a_copy_is_compared_when_it_is_opened() {
     let demo = copy_demo();
     let mut session = Session::purgd(&demo, "clean ~/Downloads/v.mp4", 100, 40);
-    session.wait_for("Possible duplicate");
+    session.wait_for("Looks the same as");
     session.press("\r");
     session.wait_for("The same file as ~/Documents/v.mp4.");
     never_empty(&session.terminal);
@@ -1098,7 +1098,7 @@ fn a_long_clean_keeps_the_largest_in_view_and_counts_all() {
 fn ctrl_c_before_the_first_one_moved_changes_nothing() {
     let demo = copy_demo();
     let mut session = Session::purgd(&demo, "clean ~/Downloads/v.mp4", 100, 40);
-    session.wait_for("Possible duplicate");
+    session.wait_for("Looks the same as");
     session.press(" c");
     session.wait_for("to the Trash?");
     let gate = Gate::new(&demo, String::new());
@@ -1114,7 +1114,6 @@ fn ctrl_c_before_the_first_one_moved_changes_nothing() {
     let (status, left) = session.end();
     assert_eq!(status.code(), Some(130));
     let text = left.join("\n");
-    assert!(!text.contains("Exact duplicate"), "{text}");
     let end = [
         "Nothing was moved.",
         "!  Stopped. 1 item stays where it was.",

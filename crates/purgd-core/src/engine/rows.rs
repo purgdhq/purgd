@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use super::{Found, Group, Report};
 use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Entry};
+use crate::leftovers::filled;
 
 /// What takes less has no row, unless purgd can clean it.
 pub const SMALL: u64 = 1_000_000;
@@ -229,9 +230,8 @@ impl Found<'_> {
             if others.is_empty() {
                 return None;
             }
-            let name = same.best.path.file_name().unwrap_or_default();
-            let mut entry = BUILT_IN.copies.all.clone();
-            entry.name = name.to_string_lossy().into_owned();
+            let name = &same.best.entry.name;
+            let mut entry = filled(&BUILT_IN.copies.all, &[("<file>", name)]);
             if let Some(why) = entry.condition.as_mut().filter(|_| self.has_copied_folders) {
                 *why += ". Whole folders that are there twice are left out";
             }

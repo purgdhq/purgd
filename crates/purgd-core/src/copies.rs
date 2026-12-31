@@ -22,6 +22,7 @@ use crate::clean::shares_all;
 use crate::downloads::{Image, Search, has_synced, is_mounted, is_named, is_unfinished};
 use crate::downloads::{menu_entries, mounted_images};
 use crate::engine::SMALL;
+use crate::leftovers::filled;
 use crate::platform::{id_of, on_disk};
 use crate::walker::NotedFile;
 use compare::open_in_place;
@@ -44,8 +45,6 @@ pub(crate) struct Copies {
     dropped_in: Vec<String>,
     /// A folder with one of these is of a program, which needs all its files.
     pub programs: Vec<String>,
-    /// What it is once every byte was compared.
-    pub exact: String,
     pub one: Entry,
     /// The row for all copies of a file.
     pub all: Entry,
@@ -150,7 +149,8 @@ pub(crate) fn add(search: &Search, findings: &mut Vec<Finding>, time: Duration) 
 
 fn finding(file: &Candidate, other: PathBuf) -> Finding<'static> {
     let (disk, newest) = (on_disk(&file.meta), file.meta.mtime());
-    let entry = Cow::Borrowed(&BUILT_IN.copies.one);
+    let name = file.path.file_name().unwrap_or_default().to_string_lossy();
+    let entry = Cow::Owned(filled(&BUILT_IN.copies.one, &[("<file>", &name)]));
     let id = id_of(&file.meta);
     Finding {
         may_be_duplicate_of: Some(other),

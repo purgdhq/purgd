@@ -688,7 +688,6 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     assert!(!scan.text.contains("Exact") && !scan.text.contains("same"));
     let explain = demo.plain("explain film.mp4");
     explain.has(&[
-        "Exact duplicate",
         "What it is     The same file as ~/Videos/holiday.mp4.\n",
         "If it goes     You still have the other one.\n",
         "with purgd clean ~/Downloads/film.mp4\n",
@@ -704,7 +703,7 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     demo.refuses("clean --yes film.mp4", &["Needs a look first"]);
     let words = "clean film.mp4";
     demo.show(words, Some(100), &[YES, Key::Escape, LEAVE])
-        .has(&["Possible duplicate", "Exact duplicate", "Space ticks it"]);
+        .has(&["Looks the same as ~/Videos/holiday.mp4", "Space ticks it"]);
 
     // Between the parts that a scan reads.
     text[700_000] = 2;
@@ -727,7 +726,7 @@ fn a_possible_copy_is_only_called_exact_once_it_was_compared() {
     demo.show(words, Some(100), &[SPACE, CLEAN, YES])
         .has(&["Moved 3 MB, 1 item to the Trash"]);
     assert!(!demo.path("Downloads/film.mp4").exists());
-    demo.plain("trash").has(&["Exact duplicate"]);
+    demo.plain("trash").has(&["3 MB   film.mp4 "]);
 
     // It has the same size, but can't be read.
     fs::write(demo.path("Downloads/film.mp4"), &text).unwrap();
@@ -849,6 +848,25 @@ fn a_copy_in_the_same_folder_only_has_another_name() {
         .has(&["The same file as ~/Music/song.flac. Only the name is different.\n"]);
 }
 
+#[test]
+fn the_folder_tells_duplicates_apart_at_every_width() {
+    let demo = Demo::new();
+    let long = "Music/A folder with a name that is long/Concerts";
+    for folder in ["Videos", "Desktop", long] {
+        demo.add(&format!("{folder}/holiday on the island.mp4"), 3_000_000);
+    }
+    demo.plain("scan");
+    for columns in 40..=120 {
+        let shown = demo.show("explain duplicates", Some(columns), &[]).text;
+        for folder in ["Videos", "Desktop", "certs"] {
+            let mut lines = shown.lines();
+            let is_there =
+                lines.any(|line| line.contains(" 3 MB ") && line.trim_end().ends_with(folder));
+            assert!(is_there, "{folder} at {columns}: {shown}");
+        }
+    }
+}
+
 /// Safety rule 3.
 #[test]
 fn the_last_copy_without_a_tick_has_no_box() {
@@ -860,7 +878,7 @@ fn the_last_copy_without_a_tick_has_no_box() {
     shown.has(&[
         "[✓]    6 MB ▼ holiday.mp4                   3 copies",
         "          3 MB   │ holiday.mp4                 Videos, kept",
-        "   3 files with the same content\n",
+        "   3 files that look the same\n",
     ]);
     let last = &shown.text[shown.text.rfind("Size").unwrap()..];
     assert!(!last.contains("[✓]") && !last.contains(", kept"), "{last}");

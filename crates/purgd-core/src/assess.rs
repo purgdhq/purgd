@@ -264,14 +264,6 @@ impl<'a> Finding<'a> {
     pub fn place(&self) -> (Reverse<u64>, &Path) {
         (Reverse(self.freed), &self.path)
     }
-
-    /// For a possible copy, only once every byte was compared.
-    pub fn exact_name(&self) -> &str {
-        match self.source {
-            Source::Copy => &BUILT_IN.copies.exact,
-            _ => &self.entry.name,
-        }
-    }
 }
 
 impl Assessment<'_> {

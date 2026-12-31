@@ -2466,10 +2466,9 @@ kept-in = ["XDG_DOCUMENTS_DIR", "XDG_PICTURES_DIR", "XDG_VIDEOS_DIR", "XDG_MUSIC
 dropped-in = ["XDG_DESKTOP_DIR", "XDG_DOWNLOAD_DIR"]
 # .pak is of the Unreal Engine and .pck of Godot, as their documentation says.
 programs = ["*.exe", "*.dll", "*.so", "*.so.*", "*.jar", "*.pak", "*.pck"]
-exact = "Exact duplicate"
 
 [copies.one]
-name = "Possible duplicate"
+name = "<file>"
 verdict = "review"
 what = "A file that looks the same as another one of yours"
 if-removed = "You still have the other one"

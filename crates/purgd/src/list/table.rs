@@ -21,29 +21,26 @@ enum Last {
     /// When it was last changed.
     Age,
     Text(String),
+    Folder(String),
 }
 
 impl List<'_> {
     /// Of a row, where the one around it can say what it is.
-    fn row_name(&self, i: usize, screen: &Screen) -> String {
+    fn row_name(&self, i: usize) -> String {
         match self.tree.held_by(i) {
             Some(Holds::Kind) if !self.is_folder => self.tree.finding(i).name_in_group().to_owned(),
-            _ => self.name(i, screen),
+            _ => self.name(i),
         }
     }
 
     /// Alone. In one folder, items are called by where they are.
-    pub(super) fn name(&self, i: usize, screen: &Screen) -> String {
+    pub(super) fn name(&self, i: usize) -> String {
         let finding = self.tree.finding(i);
         if let What::Part(part) = &self.tree.nodes[i].what {
             return part.name.clone();
         }
         if self.tree.is_app(i) {
             return "The app itself".to_owned();
-        }
-        if self.tree.held_by(i) == Some(Holds::Copies) {
-            let name = finding.path.file_name().unwrap_or_default();
-            return name.to_string_lossy().into_owned();
         }
         let path = finding.path.strip_prefix(&self.tree.found.folder);
         match path {
@@ -55,20 +52,7 @@ impl List<'_> {
             {
                 name.to_string_lossy().into_owned()
             }
-            _ if finding.may_be_duplicate_of.is_some() => screen.in_home(&finding.path),
             _ => finding.entry.name.clone(),
-        }
-    }
-
-    /// Where the name alone has to say what it is. A duplicate is called exact once every byte was
-    /// compared.
-    pub(super) fn title_of(&self, i: usize, screen: &Screen) -> String {
-        let finding = self.tree.finding(i);
-        match finding.may_be_duplicate_of {
-            _ if self.tree.held_by(i).is_some() => self.name(i, screen),
-            Some(_) if self.tree.was_seen(i) => finding.exact_name().to_owned(),
-            Some(_) => finding.entry.name.clone(),
-            None => self.name(i, screen),
         }
     }
 
@@ -76,9 +60,18 @@ impl List<'_> {
     pub(super) fn columns(&self, screen: &Screen) -> Columns {
         let (top, tree) = (self.tree.nodes.top(), &self.tree);
         let inside = top.iter().flat_map(|i| tree.members(*i));
-        let width = |i: &usize| width_of(&self.row_name(*i, screen)) + 2 * tree.nodes[*i].depth;
+        let width = |i: &usize| width_of(&self.row_name(*i)) + 2 * tree.nodes[*i].depth;
         let widest = top.iter().chain(inside).map(width).max();
-        Columns::new(widest.unwrap_or(0), self.last_width(screen), screen)
+        self.columns_for(widest.unwrap_or(0), screen)
+    }
+
+    fn columns_for(&self, widest: usize, screen: &Screen) -> Columns {
+        let last = self.last_width(screen);
+        match self.last_title {
+            LAST_CHANGED => Columns::new(widest, last, screen),
+            // Only that tells two with the same name apart.
+            _ => Columns::with_both(widest, last, screen),
+        }
     }
 
     fn last_width(&self, screen: &Screen) -> usize {
@@ -92,6 +85,7 @@ impl List<'_> {
         let widths = all.map(|i| match self.last(i, true, screen) {
             Last::Age => 0,
             Last::Text(text) => width_of(&text).min(most),
+            Last::Folder(text) => width_of(&text),
         });
         widths.max().unwrap_or(0).max(AGE)
     }
@@ -112,7 +106,7 @@ impl List<'_> {
                 } else {
                     ""
                 };
-                &(folder_of(&self.tree.finding(i).path, screen) + kept)
+                return Last::Folder(folder_of(&self.tree.finding(i).path, screen) + kept);
             }
             _ => return Last::Age,
         };
@@ -127,6 +121,7 @@ impl List<'_> {
                 String::new()
             }
             Last::Text(text) => text,
+            Last::Folder(text) => columns.end_of(&text),
         }
     }
 
@@ -147,7 +142,7 @@ impl List<'_> {
             mark: self.mark(i, self.tree.tick(i, going), screen),
             bytes: self.tree.finding(i).freed,
             place,
-            name: self.row_name(i, screen),
+            name: self.row_name(i),
             last: self.last_text(i, node.is_open, columns, screen),
             is_kept: self.tree.is_kept(i),
         }
@@ -201,7 +196,7 @@ impl List<'_> {
             _ if self.tree.is_in_use(i) => "Quit the program, then press r to scan again",
             (_, Some(Holds::Duplicates)) => "Choose them with purgd clean duplicates",
             (_, Some(Holds::Copies)) => {
-                &format!("{} files with the same content", self.tree.members(i).len())
+                &format!("{} files that look the same", self.tree.members(i).len())
             }
             (_, Some(Holds::Kind)) => &self.names_inside(i, screen),
             (What::Shared(_), _) | (_, Some(_)) => &*finding.entry.what,
@@ -226,8 +221,8 @@ impl List<'_> {
         let other = finding.may_be_duplicate_of.as_ref();
         if let (None, Some(other)) = (why, other.filter(|_| node.depth == 0)) {
             let is = match self.tree.was_seen(i) {
-                false => "Possible duplicate, looks the same as ",
-                true => "Exact duplicate, is the same as ",
+                false => "Looks the same as ",
+                true => "The same file as ",
             };
             return screen.about_row(is, &screen.tidy(other), "");
         }
@@ -249,7 +244,7 @@ impl List<'_> {
     fn names_inside(&self, i: usize, screen: &Screen) -> String {
         let items = self.tree.members(i).iter();
         let items = items.filter(|i| matches!(self.tree.nodes[**i].what, What::Item(_)));
-        let all: Vec<_> = items.map(|i| self.row_name(*i, screen)).collect();
+        let all: Vec<_> = items.map(|i| self.row_name(*i)).collect();
         let few = (2..=all.len().min(10))
             .rev()
             .map(|most| names(&all, most, " and "));
@@ -273,21 +268,15 @@ impl List<'_> {
         let all = self.tree.nodes.top().iter();
         let all = all.flat_map(|i| [std::slice::from_ref(i), self.tree.members(*i)].concat());
         let all: Vec<_> = all.collect();
-        // A possible duplicate that the user named is called that.
-        let name = |i: usize| match self.tree.held_by(i) {
-            None => self.title_of(i, screen),
-            _ => self.row_name(i, screen),
-        };
-        let width = |i: &usize| width_of(&name(*i)) + 2 * self.tree.nodes[*i].depth;
+        let width = |i: &usize| width_of(&self.row_name(*i)) + 2 * self.tree.nodes[*i].depth;
         let widest = all.iter().map(width).max();
-        let columns = Columns::new(widest.unwrap_or(0), self.last_width(screen), screen);
+        let columns = self.columns_for(widest.unwrap_or(0), screen);
         let rows = all.into_iter().flat_map(|i| {
             let row = Row {
                 place: Place {
                     depth: self.tree.nodes[i].depth,
                     ..Place::default()
                 },
-                name: name(i),
                 last: self.last_text(i, true, &columns, screen),
                 ..self.row(i, &going, &columns, screen)
             };

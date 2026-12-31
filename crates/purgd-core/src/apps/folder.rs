@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::fs::{self, Metadata};
-use std::io;
+use std::fs::{self, File, Metadata};
+use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -36,6 +36,8 @@ const UNITS: [&str; 5] = [
 const RUNNING: &str = "sys/fs/cgroup/system.slice";
 /// Linux only keeps so much of the name of a program.
 const NAME: usize = 15;
+/// Scripts that start something are short.
+const MOST_OF_SCRIPT: u64 = 100_000;
 
 /// What package tools have where people and scripts install things by hand.
 #[derive(Default)]
@@ -290,7 +292,7 @@ fn is_only_of(owner: u32, meta: &Metadata) -> bool {
     meta.uid() == owner && (meta.is_symlink() || meta.mode() & 0o022 == 0)
 }
 
-/// What starts something in the folder of an app. An error is what doesn't belong to the app.
+/// What starts something in the folder of an app. An error says what doesn't belong to the app.
 struct Starts<'c> {
     app: &'c App,
     computer: Computer<'c>,
@@ -350,19 +352,65 @@ impl<'c> Starts<'c> {
         started(line, self.computer).is_some_and(|path| self.is_inside(&path))
     }
 
+    /// What can't be read could start it, and root deletes for good. What isn't there can't.
+    fn unread(&self, path: &Path, error: &io::Error) -> Result<(), String> {
+        let is_gone = matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
+        match self.is_system() && !is_gone {
+            true => Err(format!("purgd can't read {}.", path.display())),
+            false => Ok(()),
+        }
+    }
+
+    fn list(&self, folder: &Path) -> Result<Vec<PathBuf>, String> {
+        let paths = fs::read_dir(folder).and_then(|all| {
+            all.map(|entry| Ok(entry?.path()))
+                .collect::<io::Result<_>>()
+        });
+        paths.or_else(|error| self.unread(folder, &error).map(|()| Vec::new()))
+    }
+
+    /// Nothing if it isn't a file or a link to one.
+    fn text(&self, path: &Path, most: u64) -> Result<String, String> {
+        let read = || {
+            let mut text = Vec::new();
+            if fs::metadata(path)?.is_file() {
+                File::open(path)?.take(most).read_to_end(&mut text)?;
+            }
+            Ok(String::from_utf8_lossy(&text).into_owned())
+        };
+        read().or_else(|error| self.unread(path, &error).map(|()| String::new()))
+    }
+
+    /// Fails if a script of the user starts it.
+    fn check_scripts(&self) -> Result<(), String> {
+        for folder in links(self.computer) {
+            for path in self.list(&folder)? {
+                let is_link = self.own_links.contains(&path) || self.links.contains(&path);
+                if is_link {
+                    continue;
+                }
+                let text = self.text(&path, MOST_OF_SCRIPT)?;
+                if text.starts_with("#!") && self.is_named_in(&text) {
+                    return Err(starts_too(&path));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Its entries in the menu, and the one program that they all start.
-    fn menu(&self) -> Result<(Vec<PathBuf>, PathBuf), PathBuf> {
+    fn menu(&self) -> Result<(Vec<PathBuf>, PathBuf), String> {
         let Computer { root, catalog, .. } = self.computer;
         let menus = menus(self.computer);
         let own_menu = &menus[usize::from(self.is_system())];
         let (mut own, mut main) = (Vec::new(), None);
-        for path in menus
-            .iter()
-            .chain([&root.join("usr/share/applications")])
-            .flat_map(|m| entries_in(m))
-        {
-            let text = fs::read(&path).unwrap_or_default();
-            let file = KeyFile::parse(&String::from_utf8_lossy(&text));
+        let mut entries = Vec::new();
+        for menu in menus.iter().chain([&root.join("usr/share/applications")]) {
+            entries.extend(self.list(menu)?);
+        }
+        entries.retain(|path| path.extension().is_some_and(|end| end == "desktop"));
+        for path in entries {
+            let file = KeyFile::parse(&self.text(&path, u64::MAX)?);
             let lines = file.keys.iter().filter(|[_, key, _]| key == "Exec");
             let lines: Vec<_> = lines.map(|[_, _, line]| line).collect();
             if !lines
@@ -379,17 +427,17 @@ impl<'c> Starts<'c> {
                     program.is_some() && *main.get_or_insert_with(|| program.clone()) == program
                 });
             if !is_own {
-                return Err(path);
+                return Err(starts_too(&path));
             }
             own.push(path);
         }
         own.sort_unstable();
         let main = main.flatten().filter(|main| self.is_inside(main));
-        Ok((own, main.ok_or_else(|| self.app.place.clone())?))
+        Ok((own, main.ok_or_else(|| starts_too(&self.app.place))?))
     }
 
     /// Its services.
-    fn units(&self, main: &Path) -> Result<Vec<PathBuf>, PathBuf> {
+    fn units(&self, main: &Path) -> Result<Vec<PathBuf>, String> {
         let Computer { root, home, .. } = self.computer;
         let of_system = OWN_UNITS
             .iter()
@@ -398,23 +446,25 @@ impl<'c> Starts<'c> {
         let of_user = [home.path.join(".config"), home.data()];
         let of_user = of_user.map(|folder| folder.join("systemd/user"));
         let mut files = Vec::new();
-        for path in of_system.chain(of_user).flat_map(|folder| entries(&folder)) {
-            let path = path.path();
-            if path.extension().is_some_and(|end| end == "d") {
-                files.extend(entries(&path).map(|file| file.path()));
+        for folder in of_system.chain(of_user) {
+            for path in self.list(&folder)? {
+                if path.extension().is_some_and(|end| end == "d") {
+                    files.extend(self.list(&path)?);
+                }
+                files.push(path);
             }
-            files.push(path);
         }
-        files.retain(|path| {
-            path.is_file()
-                && fs::read(path).is_ok_and(|text| {
-                    let text = String::from_utf8_lossy(&text);
-                    self.is_named_in(&text) || commands(&text).any(|line| self.starts_inside(line))
-                })
-        });
-        let (own, others): (Vec<_>, Vec<_>) = files
-            .into_iter()
-            .partition(|path| self.is_own_unit(path, main));
+        let (mut own, mut others) = (Vec::new(), Vec::new());
+        for path in files {
+            let text = self.text(&path, u64::MAX)?;
+            if !self.is_named_in(&text) && !commands(&text).any(|line| self.starts_inside(line)) {
+                continue;
+            }
+            match self.is_own_unit(&path, &text, main) {
+                true => own.push(path),
+                false => others.push(path),
+            }
+        }
         // What the user set for exactly these units is nothing without them.
         let is_about_own = |path: &PathBuf| {
             let around = path.parent().and_then(Path::file_name).unwrap_or_default();
@@ -426,19 +476,18 @@ impl<'c> Starts<'c> {
             })
         };
         match others.into_iter().find(|path| !is_about_own(path)) {
-            Some(other) => Err(other),
+            Some(other) => Err(starts_too(&other)),
             None => Ok(own),
         }
     }
 
-    fn is_own_unit(&self, path: &Path, main: &Path) -> bool {
+    fn is_own_unit(&self, path: &Path, text: &str, main: &Path) -> bool {
         let root = self.computer.root;
         let is_kill = |line: &str| ["/bin/kill", "/usr/bin/kill"].contains(&program(line));
         let is_own = |line: &str| {
             let is_one = !line.contains(" ; ") && !line.ends_with('\\');
             is_one && (is_kill(line) || self.starts_inside(line))
         };
-        let text = fs::read_to_string(path).unwrap_or_default();
         self.is_system()
             && OWN_UNITS
                 .iter()
@@ -446,8 +495,12 @@ impl<'c> Starts<'c> {
             && path.extension().is_some_and(|end| end == "service")
             && !path.is_symlink()
             && is_called_so(path.file_stem().unwrap_or_default(), &self.app.name, main)
-            && commands(&text).all(is_own)
+            && commands(text).all(is_own)
     }
+}
+
+fn starts_too(path: &Path) -> String {
+    format!("{} starts something in its folder too.", path.display())
 }
 
 /// What a unit of systemd runs.
@@ -462,13 +515,14 @@ fn commands(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// All that goes with the app itself, and its services that run.
-fn own(starts: &Starts) -> Result<(Vec<PathBuf>, Vec<String>), PathBuf> {
+fn own(starts: &Starts) -> Result<(Vec<PathBuf>, Vec<String>), String> {
     let (menu, main) = starts.menu()?;
     let units = starts.units(&main)?;
     let folder = vec![starts.app.place.clone()];
     if !starts.is_system() {
         return Ok(([folder, menu].concat(), Vec::new()));
     }
+    starts.check_scripts()?;
     let root = starts.computer.root;
     let of_system = units
         .iter()
@@ -503,12 +557,7 @@ pub(super) fn leaving(
         return Err(stays(why));
     }
     let starts = Starts::new(app, computer);
-    let (parts, running) = own(&starts).map_err(|path| {
-        stays(&format!(
-            "{} starts something in its folder too.",
-            about(&path)
-        ))
-    })?;
+    let (parts, running) = own(&starts).map_err(|why| stays(&why))?;
 
     let owner = fs::metadata(computer.root).map_or(0, |meta| meta.uid());
     let (mut all, mut seen, mut names) = (parts.clone(), BTreeSet::new(), BTreeSet::new());

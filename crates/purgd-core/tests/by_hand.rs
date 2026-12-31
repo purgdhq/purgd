@@ -187,6 +187,64 @@ fn what_starts_something_in_its_folder_keeps_it() {
 }
 
 #[test]
+fn a_script_that_starts_it_keeps_it() {
+    let script = "#!/bin/sh\nexec /usr/local/lib/vicinae/AppRun \"$@\"\n";
+    let by_link = "#!/bin/sh\n/usr/local/bin/vicinae open\n";
+    for (path, text) in [
+        ("usr/local/bin/mine", script),
+        ("usr/local/bin/mine", by_link),
+        ("me/.local/bin/mine", script),
+    ] {
+        let why = format!("{path} starts something in its folder too.");
+        stays(vicinae().text(path, text), "vicinae", &why);
+    }
+    // A program isn't a script, and this one is about something else.
+    let fixture = vicinae()
+        .text("usr/local/bin/program", &script[1..])
+        .text(
+            "usr/local/bin/other",
+            "#!/bin/sh\n/usr/local/lib/vicinae-2/a\n",
+        )
+        .closed();
+    assert!(leaving(&engine(&fixture), "vicinae").is_ok());
+}
+
+#[test]
+fn what_cannot_be_read_keeps_an_app_of_the_system() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let service = "me/.config/systemd/user/other.service";
+    for path in [
+        "etc/systemd/system/other.service",
+        "etc/systemd/system/other.service.d/a.conf",
+        "usr/share/applications/other.desktop",
+        "usr/local/bin/other",
+        service,
+    ] {
+        let fixture = vicinae().text(path, "");
+        let file = fixture.root().join(path);
+        fs::set_permissions(file, PermissionsExt::from_mode(0o000)).unwrap();
+        stays(fixture, "vicinae", &format!("{path}."));
+    }
+    let fixture = vicinae()
+        .dir("etc/systemd/system")
+        .symlink("usr/local/bin/gone", "nothing")
+        .closed();
+    let engine_of = engine(&fixture);
+    assert!(leaving(&engine_of, "vicinae").is_ok());
+    let folder = fixture.root().join("etc/systemd/system");
+    fs::set_permissions(&folder, PermissionsExt::from_mode(0o300)).unwrap();
+    let why = leaving(&engine_of, "vicinae").err().unwrap().error;
+    assert!(why.ends_with("etc/systemd/system."), "{why}");
+    // In the home it can come back from the Trash.
+    let fixture = zed("zed.app").text(service, "");
+    let file = fixture.root().join(service);
+    fs::set_permissions(file, PermissionsExt::from_mode(0o000)).unwrap();
+    assert!(leaving(&engine(&fixture), "zed").is_ok());
+}
+
+#[test]
 fn a_folder_of_the_system_has_to_be_certain() {
     let inside = format!("{FOLDER}/usr/bin/vicinae");
     for package in [FOLDER, &*inside, PARTS[3], PARTS[0]] {

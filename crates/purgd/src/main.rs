@@ -14,6 +14,7 @@ mod outline;
 #[cfg(test)]
 mod pty_tests;
 mod remove;
+mod rounds;
 mod rules;
 mod scan;
 mod screen;

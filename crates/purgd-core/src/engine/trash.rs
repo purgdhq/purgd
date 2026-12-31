@@ -2,7 +2,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use serde::Serialize;
@@ -37,6 +37,11 @@ impl Trashed {
     /// Whether purgd moved it. Only the user can say if others may be deleted.
     pub fn is_ours(&self) -> bool {
         self.name.is_some()
+    }
+
+    /// Its name in the Trash, which no other one has.
+    pub fn file(&self) -> &Path {
+        Path::new(&self.item.name)
     }
 }
 

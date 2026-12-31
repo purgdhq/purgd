@@ -6,11 +6,12 @@ use purgd_core::engine::{Engine, Failure, Trashed};
 use purgd_core::store::{Action, Status};
 use serde_json::json;
 
-use super::list::head;
+use super::list::{head, name};
 use super::question::{Answer, Question, rows};
 use crate::Outcome;
 use crate::keys::Key;
 use crate::moves::Moves;
+use crate::rounds::{Round, Tried, Verb};
 use crate::screen::{Line, Screen, Span, bold, dim, green, plain, red};
 use crate::text::{count, names, shorten, size};
 
@@ -83,41 +84,91 @@ impl<'w> Work<'w> {
 
     /// Returns whether all of it was done. Without `has_rows` there is only the result.
     pub(super) fn run(&self, has_rows: bool, engine: &Engine, screen: &mut Screen) -> Outcome {
-        let has_rows = has_rows && screen.has_room_for_more();
+        let results = self.act(has_rows, engine, screen)?;
+        self.tell(has_rows, &results, screen);
+        let mut results = results.iter();
+        Ok(results.len() == self.items.len() && results.all(|one| one.result == Status::Done))
+    }
+
+    pub(super) fn act(
+        &self,
+        has_rows: bool,
+        engine: &Engine,
+        screen: &mut Screen,
+    ) -> Result<Vec<Action>, Failure> {
         let name = match self.is_delete {
             true => "Deleting for good",
             false => "Restoring",
         };
         let picture = |sign: Span, screen: &Screen| {
-            let progress = vec![self.moves.progress(sign, name, screen)];
-            match has_rows {
-                true => self.page(
-                    0,
-                    self.moves.moving(self.others(screen), screen),
-                    progress,
-                    screen,
-                ),
-                false => progress,
-            }
+            self.moving(has_rows, self.moves.progress(sign, name, screen), screen)
         };
         let mut number = 0;
         let mut on_item = |action: &Action| {
             self.moves.set(number, &action.result);
             number += 1;
         };
-        let results = screen.during(&engine.stop, &picture, || match self.is_delete {
+        screen.during(&engine.stop, &picture, || match self.is_delete {
             true => engine.delete(&self.items, &mut on_item),
             false => engine.restore(&self.items, &mut on_item),
-        })?;
-        self.tell(has_rows, &results, screen);
-        let done = results
-            .iter()
-            .filter(|action| action.result == Status::Done);
-        Ok(done.count() == self.items.len())
+        })
+    }
+
+    /// The rows as far as they are, with this line below them.
+    fn moving(&self, has_rows: bool, below: Line, screen: &Screen) -> Vec<Line> {
+        if !(has_rows && screen.has_room_for_more()) {
+            return vec![below];
+        }
+        let rows = self.moves.moving(self.others(screen), screen);
+        self.page(0, rows, vec![below], screen)
+    }
+
+    /// What is in the Trash after it. The rows stay until the list is there again.
+    pub(super) fn look_again(
+        &self,
+        engine: &Engine,
+        screen: &mut Screen,
+    ) -> Result<Vec<Trashed>, Failure> {
+        let picture = |sign: Span, screen: &Screen| {
+            let line = vec![sign, plain("  Looking into the Trash")];
+            self.moving(true, line, screen)
+        };
+        screen.during(&engine.stop, &picture, || engine.trash())
+    }
+
+    /// Of all `results`, for the list that is there again.
+    pub(super) fn round(&self, results: Vec<Action>) -> Round {
+        let mut round = Round {
+            verb: match self.is_delete {
+                true => Verb::Deleted,
+                false => Verb::Restored,
+            },
+            done: Vec::new(),
+            bytes: 0,
+            stayed: Vec::new(),
+            unlogged: Vec::new(),
+        };
+        for (item, action) in self.items.iter().zip(results) {
+            let tried = Tried {
+                path: item.file().to_owned(),
+                name: name(item),
+            };
+            if action.result == Status::Done {
+                round.done.push(tried);
+                round.bytes += action.bytes;
+            } else {
+                round.stayed.push((tried, action.result.to_string()));
+            }
+            if action.unlogged.is_some() {
+                round.unlogged.push(action);
+            }
+        }
+        round
     }
 
     /// There are fewer `results` than items if it was stopped.
-    fn tell(&self, has_rows: bool, results: &[Action], screen: &mut Screen) {
+    pub(super) fn tell(&self, has_rows: bool, results: &[Action], screen: &mut Screen) {
+        let has_rows = has_rows && screen.has_room_for_more();
         if screen.options.json {
             return screen.json(&json!(results));
         }

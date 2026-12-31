@@ -10,10 +10,11 @@ use clap::Subcommand;
 use purgd_core::engine::{Engine, Failure, Trashed, find};
 use serde_json::json;
 
-use self::list::{List, all_bytes, table};
+use self::list::{List, table};
 use self::question::Answer;
 use self::work::{Work, nothing};
 use crate::Outcome;
+use crate::rounds::Rounds;
 use crate::scan::end_if_stopped;
 use crate::screen::{Screen, alarm, plain};
 use crate::text::size;
@@ -112,36 +113,59 @@ pub fn ours(engine: &Engine, screen: &mut Screen) -> u64 {
     ours.map(|item| item.bytes).sum()
 }
 
-/// The list goes when something is done, and leaves nothing if the user does nothing.
+/// Until the user leaves or nothing is left. Only what was done stays in the terminal.
 fn browse(engine: &Engine, screen: &mut Screen, all: Vec<Trashed>) -> Outcome {
-    if all.is_empty() {
-        screen.print([plain("The Trash is empty.")]);
-        return Ok(true);
-    }
-    let all_bytes = all_bytes(&all);
     let mut list = List::new(all);
-    while let Some(next) = screen.pick(&mut list, &List::picture, &List::press) {
-        let is_delete = match next {
-            Next::Leave => break,
-            Next::Open => {
+    let result = pick(&mut list, engine, screen);
+    let is_whole = list.rounds.tell(screen);
+    if result? {
+        screen.print([plain("The Trash is empty.")]);
+    }
+    Ok(is_whole)
+}
+
+/// Returns whether nothing is left.
+fn pick(list: &mut List, engine: &Engine, screen: &mut Screen) -> Outcome {
+    while !list.is_empty() {
+        let is_delete = match screen.pick(list, &List::picture, &List::press) {
+            None | Some(Next::Leave) => return Ok(false),
+            Some(Next::Open) => {
                 list.open(engine, screen);
                 continue;
             }
-            Next::Restore => false,
-            Next::Delete => true,
+            Some(Next::Restore) => false,
+            Some(Next::Delete) => true,
         };
-        let mut work = Work::new(is_delete, list.chosen(), Some(all_bytes), screen);
+        let mut work = Work::new(is_delete, list.chosen(), Some(list.bytes()), screen);
         let answer = if is_delete {
             work.ask(screen)
         } else {
             Answer::Yes
         };
         match answer {
-            Answer::Yes => return work.run(true, engine, screen),
+            Answer::Yes => {}
             // With what was ticked.
-            Answer::No => list.close_card(),
-            Answer::Leave => break,
+            Answer::No => {
+                list.close_card();
+                continue;
+            }
+            Answer::Leave => return Ok(false),
         }
+        let results = work.act(true, engine, screen)?;
+        if screen.is_stopped {
+            list.rounds.tell(screen);
+            work.tell(true, &results, screen);
+            list.rounds = Rounds::default();
+            return Ok(false);
+        }
+        let round = work.round(results);
+        let all = work.look_again(engine, screen);
+        list.rounds.add(round);
+        let all = all?;
+        if screen.is_stopped {
+            return Ok(false);
+        }
+        list.renew(all);
     }
     Ok(true)
 }

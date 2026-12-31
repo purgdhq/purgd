@@ -37,7 +37,7 @@ pub struct Details {
     pub hidden_inside: HiddenInside,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Inside {
     pub name: String,
     pub bytes: u64,

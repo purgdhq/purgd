@@ -102,6 +102,17 @@ impl<T> Outline<T> {
         self.rows[self.at]
     }
 
+    /// The visible nodes from the row that the user is on: down to the end, then those above.
+    pub fn nearest(&self) -> impl Iterator<Item = usize> {
+        let (above, below) = self.rows.split_at(self.at);
+        below.iter().chain(above.iter().rev()).copied()
+    }
+
+    /// Puts the user on the row of `i`.
+    pub fn go_to(&mut self, i: usize) {
+        self.at = self.rows.iter().position(|row| *row == i).unwrap_or(0);
+    }
+
     pub fn lay_out(&mut self) {
         let mut next: Vec<_> = self.top.iter().rev().copied().collect();
         self.rows.clear();
@@ -133,7 +144,7 @@ impl<T> Outline<T> {
         }
         self.nodes[i].is_open = is_open;
         self.lay_out();
-        self.at = self.rows.iter().position(|row| *row == i).unwrap_or(0);
+        self.go_to(i);
     }
 
     pub fn open_all(&mut self) {

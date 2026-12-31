@@ -1475,11 +1475,72 @@ fn deleting_in_the_list_asks_and_a_no_keeps_the_ticks() {
     session.press("d");
     session.wait_for("Keep it");
     session.press("\x1b[D\r");
+    session.wait_for("✓  Deleted Item 1");
+    session.wait_for("q leave");
+    assert_eq!(moved(&demo), 1);
+    session.press(ESCAPE);
     let (status, left) = session.end();
     assert!(status.success(), "{left:#?}");
-    let last = left.last().unwrap();
-    assert!(last.starts_with("✓  Deleted ") && last.ends_with(" for good, 1 item"));
-    assert_eq!(moved(&demo), 1);
+    let [only] = &left[..] else {
+        panic!("{left:#?}");
+    };
+    assert!(only.starts_with("✓  Deleted 1 item for good, "), "{only}");
+}
+
+#[test]
+fn the_trash_stays_open_until_it_is_empty() {
+    let demo = Demo::with_rules(&rules_for_filled(""));
+    demo.fill(|i| i * 100_000);
+    assert!(demo.plain("clean --yes f10 f11 f12 f13").is_done);
+    let mut session = Session::purgd(&demo, "trash", 100, 40);
+    session.wait_for("q leave");
+    let titles = |session: &Session| {
+        let shown = shown(&session.terminal);
+        shown.iter().position(|line| line.contains("Size")).unwrap()
+    };
+    let is_on = |session: &Session, name: &str| {
+        let shown = shown(&session.terminal);
+        shown
+            .iter()
+            .any(|line| line.contains('›') && line.contains(name))
+    };
+    let first = titles(&session);
+    session.press("s");
+    session.wait_for("Size ↓");
+    // The largest is f13, and the user is on f12 then.
+    session.press("\x1b[B r");
+    session.wait_for("✓  Restored Item 12, ");
+    session.wait_for("Size ↓");
+    // The line is where an empty one was, so nothing moves, and the row below takes its place.
+    assert_eq!(titles(&session), first);
+    assert!(is_on(&session, "Item 11") && !session.terminal.text().contains("[✓]"));
+    session.press("\x1b[B");
+    session.wait_until("no line", |terminal| !terminal.text().contains("Restored"));
+    assert!(is_on(&session, "Item 10"));
+
+    // What is typed during the moves answers nothing later.
+    let log = Connection::open(demo.path(".local/share/purgd/purgd.db")).unwrap();
+    log.execute_batch("BEGIN IMMEDIATE").unwrap();
+    session.press(" r");
+    session.wait_for("Restoring");
+    session.press(" d\x1b[D\r");
+    log.execute_batch("ROLLBACK").unwrap();
+    session.wait_for("✓  Restored Item 10, ");
+    session.wait_for("q leave");
+    assert!(is_on(&session, "Item 11") && !session.terminal.text().contains("[✓]"));
+    assert_eq!(moved(&demo), 2);
+
+    session.press(" \x1b[A d");
+    session.wait_for("Keep them");
+    session.press("\x1b[D\r");
+    let (status, left) = session.end();
+    assert!(status.success(), "{left:#?}");
+    let [all, end] = &left[..] else {
+        panic!("{left:#?}");
+    };
+    let is_all = all.starts_with("✓  Restored 2 items, ") && all.contains(". Deleted 2 items for");
+    assert!(is_all, "{all}");
+    assert_eq!(end, "The Trash is empty.");
 }
 
 #[test]
@@ -1487,7 +1548,7 @@ fn restoring_from_the_list_says_what_came_back_and_what_did_not() {
     let demo = Demo::with_rules(&rules_for_filled(""));
     demo.fill(|_| 1);
     assert!(demo.plain("clean --yes f10 f11 f12").is_done);
-    // Something else is there now, so this one can't come back.
+    // A file already exists there, so this one can't come back.
     fs::create_dir(demo.path("f11")).unwrap();
     fs::write(demo.path("f11/new"), "").unwrap();
     let mut session = Session::purgd(&demo, "trash", 100, 40);
@@ -1505,21 +1566,24 @@ fn restoring_from_the_list_says_what_came_back_and_what_did_not() {
     session.press(&(down(keys[0]) + " " + &down(keys[1] - keys[0]) + " "));
     session.wait_for("deletes 2 items");
     session.press("r");
+    session.wait_for("✓  Restored Item 10, ");
+    session.wait_for("q leave");
+    let text = session.terminal.text();
+    let why = "1 item stayed. Item 11: A file already exists there";
+    assert!(text.contains(why) && !text.contains("[✓]"), "{text}");
+    // Its card says so too, also later.
+    let at = |text: &str| {
+        let mut rows = text.lines().filter(|line| line.contains("] "));
+        rows.position(|row| row.contains("Item 11")).unwrap()
+    };
+    session.press(&("\x1b[A".repeat(3) + &down(at(&text)) + "\r"));
+    session.wait_for("Why it stayed  A file already exists there");
+    session.press("q");
     let (status, left) = session.end();
-    let text = left.join("\n");
-    assert_eq!(status.code(), Some(1), "{text}");
-    let row = |name: &str| left.iter().position(|line| line.contains(name));
-    let (failed, done) = (row("~/f11").unwrap(), row("~/f10").unwrap());
-    assert!(failed < done && row("~/f12").is_none(), "{text}");
-    assert!(
-        left[failed].contains(" ✕ ") && left[done].contains(" ✓ "),
-        "{text}"
-    );
-    let last = left.last().unwrap();
-    assert!(
-        last.starts_with("✓  Restored ") && last.ends_with(", 1 item"),
-        "{text}"
-    );
+    assert_eq!(status.code(), Some(1), "{left:#?}");
+    let text = left.join(" ");
+    assert!(text.starts_with("✓  Restored 1 item, "), "{text}");
+    assert!(text.contains(why) && !text.contains("Enter"), "{text}");
     assert!(demo.path("f10").exists() && !demo.path("f12").exists());
 }
 

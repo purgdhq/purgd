@@ -1,6 +1,7 @@
 //! The Trash as a list, with or without keys.
 
 use std::cmp::Reverse;
+use std::mem;
 use std::path::PathBuf;
 
 use purgd_core::engine::{Engine, Inside, Trashed};
@@ -9,6 +10,7 @@ use super::Next;
 use crate::card::{self, fact, sentence};
 use crate::keys::Key;
 use crate::outline::{Outline, Step};
+use crate::rounds::Rounds;
 use crate::screen::rows::{AGE, Columns, Place, Row, Sorted};
 use crate::screen::table::Table;
 use crate::screen::{Line, Screen, Span, bold, dim, label, plain, width_of_line};
@@ -28,6 +30,7 @@ pub(super) struct List {
     has_card: bool,
     /// Why it didn't open, until the next key.
     refused: Option<String>,
+    pub(super) rounds: Rounds,
 }
 
 enum What {
@@ -49,7 +52,67 @@ impl List {
             is_by_size: false,
             has_card: false,
             refused: None,
+            rounds: Rounds::default(),
         }
+    }
+
+    /// Once something was done and the Trash was read again. The order and what is open stay, and
+    /// the user is on the same row, or else on the nearest one that is left.
+    pub(super) fn renew(&mut self, all: Vec<Trashed>) {
+        let old = mem::replace(self, Self::new(all));
+        (self.rounds, self.is_by_size) = (old.rounds, old.is_by_size);
+        let old = old.nodes;
+        self.sort();
+        let mut open = old.nodes().iter().filter(|node| node.is_open);
+        let open = open.find_map(|node| Some((node, self.same(&old, &node.what, None)?)));
+        if let Some((node, i)) = open {
+            let inside = node.parts.iter().flatten();
+            let inside = inside.filter_map(|part| match &old[*part].what {
+                What::Inside(inside) => Some((What::Inside(inside.clone()), false)),
+                What::Item(_) => None,
+            });
+            self.nodes.add_parts(i, inside);
+            self.nodes.turn_open(i, true);
+        }
+        let mut nearest = old.nearest();
+        let near = nearest.find_map(|i| self.same(&old, &old[i].what, old[i].outer));
+        if let Some(i) = near {
+            self.nodes.go_to(i);
+        }
+    }
+
+    /// Where this one of the `old` list is now.
+    fn same(&self, old: &Outline<What>, what: &What, outer: Option<usize>) -> Option<usize> {
+        let all = match outer {
+            Some(outer) => {
+                let outer = self.same(old, &old[outer].what, None)?;
+                self.nodes[outer].parts.as_deref()?
+            }
+            None => self.nodes.top(),
+        };
+        let is_same = |i: &&usize| match (what, &self.nodes[**i].what) {
+            (What::Item(one), What::Item(other)) => one.file() == other.file(),
+            (What::Inside(one), What::Inside(other)) => one.name == other.name,
+            _ => false,
+        };
+        all.iter().find(is_same).copied()
+    }
+
+    fn sort(&mut self) {
+        let mut top = self.nodes.top().to_vec();
+        top.sort_by_key(|i| match &self.nodes[*i].what {
+            What::Item(item) if self.is_by_size => (Reverse(item.bytes), *i),
+            _ => (Reverse(0), *i),
+        });
+        self.nodes.set_top(top);
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.nodes.top().is_empty()
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        self.all().map(|(item, _)| item.bytes).sum()
     }
 
     fn all(&self) -> impl Iterator<Item = (&Trashed, bool)> {
@@ -82,6 +145,7 @@ impl List {
 
     pub(super) fn press(&mut self, key: Key) -> Option<Next> {
         self.refused = None;
+        self.rounds.forget_line();
         let i = self.nodes.here();
         let can_go = !self.chosen().is_empty();
         match key {
@@ -97,12 +161,7 @@ impl List {
             }
             Key::Char('s') => {
                 self.is_by_size ^= true;
-                let mut top = self.nodes.top().to_vec();
-                top.sort_by_key(|i| match &self.nodes[*i].what {
-                    What::Item(item) if self.is_by_size => (Reverse(item.bytes), *i),
-                    _ => (Reverse(0), *i),
-                });
-                self.nodes.set_top(top);
+                self.sort();
             }
             _ => {
                 if let Some(Step::Look) = self.nodes.press(key) {
@@ -167,29 +226,39 @@ impl List {
                 "Esc goes back",
             ),
         };
+        let stayed = match &self.nodes[i].what {
+            What::Item(item) => self.rounds.why_stayed(item.file()),
+            What::Inside(_) => None,
+        };
         let facts = [
             what.map(|what| fact("What it is", sentence(what))),
             Some(fact("Path", screen.tidy(&self.place(i).0))),
             moved.map(|moved| fact("Moved", moved)),
+            stayed.map(|why| fact("Why it stayed", sentence(why))),
         ];
         let state = plain("●  In the Trash");
         let title = card::head(&name, state, bytes, screen);
         let card = screen.page(&[vec![title], facts.into_iter().flatten().collect()]);
-        let all = self.all().map(|(item, _)| item.bytes).sum();
         let gap = vec![Vec::new()];
-        [head(all, screen), card, gap, screen.about_keys(keys)].concat()
+        [
+            head(self.bytes(), screen),
+            card,
+            gap,
+            screen.about_keys(keys),
+        ]
+        .concat()
     }
 
     /// A `sign` shows that something happens to the row that the user is on.
     fn page(&self, sign: Option<Span>, screen: &Screen) -> Vec<Line> {
         let columns = columns(self.all().map(|(item, _)| item), screen);
-        let bytes = self.all().map(|(item, _)| item.bytes).sum();
         let sorted = if self.is_by_size {
             Sorted::Size
         } else {
             NEWEST
         };
-        let titles = [Vec::new(), columns.titles("Item", "Moved", sorted)];
+        let titles = [columns.titles("Item", "Moved", sorted)];
+        let head = [head(self.bytes(), screen), self.rounds.above(screen)].concat();
         let ticked = self.ticked();
         let step =
             (!ticked.is_empty()).then(|| format!("r restores or d deletes {}", sum(&ticked)));
@@ -199,7 +268,7 @@ impl List {
             keys = self.nodes.about_keys(goes);
         }
         let table = Table {
-            head: head(bytes, screen).into_iter().chain(titles).collect(),
+            head: head.into_iter().chain(titles).collect(),
             columns: &columns,
             about: self.about(self.nodes.here(), screen),
             notice: self.refused.clone(),
@@ -258,7 +327,7 @@ pub(super) fn sum(items: &[&Trashed]) -> String {
     format!("{}, {}", count(items.len(), "item"), size(bytes))
 }
 
-pub(super) fn all_bytes(all: &[Trashed]) -> u64 {
+fn all_bytes(all: &[Trashed]) -> u64 {
     all.iter().map(|item| item.bytes).sum()
 }
 
@@ -282,7 +351,7 @@ pub(super) fn head(bytes: u64, screen: &Screen) -> Vec<Line> {
 }
 
 /// What purgd didn't move only has the name that it had.
-fn name(item: &Trashed) -> String {
+pub(super) fn name(item: &Trashed) -> String {
     let file = item.path.file_name().unwrap_or(item.path.as_os_str());
     let name = item.name.clone();
     name.unwrap_or_else(|| file.to_string_lossy().into_owned())

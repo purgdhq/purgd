@@ -9,7 +9,7 @@ Weakening one needs the maintainer's yes first.
 1. **Scanning never changes anything.** The only write is purgd's own database.
 2. **Cleaning moves to the Trash**, by purgd itself. Only what is in the Trash can be deleted for good, and only after a question. `purgd remove` uses the app's own package tool, and its question says that this can't be undone. An AppImage goes to the Trash. What belongs to the system goes for good: package files, the system log, crash reports, old kernels, old snaps and unused Flatpak runtimes. The question says so.
 3. **Only Safe items start ticked, and the apps named in `purgd remove`. `--yes` takes only those.**
-   - Keep and Protected are never cleaned.
+   - Keep and Protected are never cleaned. The one exception is the profile of a browser, with its bookmarks and saved passwords, in `purgd remove` of that browser: it never starts ticked, `--yes` never takes it, the question says what is in it, and it goes to the Trash.
    - What can't be undone never starts ticked, and `--yes` never takes it, apart from the apps named in `purgd remove`.
    - Review and Unknown never start ticked. The user ticks them in the list, also all of it under one row at once. Of duplicates, one always stays.
    - The question names what is Unknown apart from the rest, right above the buttons, with its whole path.

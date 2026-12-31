@@ -13,7 +13,7 @@ use serde::{Serialize, Serializer};
 use super::{Failure, Found, Group, Item, Part, Reason, Result};
 use crate::assess::Source;
 use crate::catalog::Clean;
-use crate::clean::{CANNOT_READ, NEVER_WHOLE, OUTSIDE, Watch, in_use};
+use crate::clean::{CANNOT_READ, NEVER_WHOLE, OUTSIDE, in_use};
 use crate::platform::{is_folder, is_hidden, on_disk};
 use crate::unknown;
 use crate::walker::Scan;
@@ -118,11 +118,7 @@ impl Found<'_> {
             Group::Kept | Group::System if finding.about.is_none() => None,
             _ => {
                 let stop = &self.engine.stop;
-                let watch = Watch {
-                    stop,
-                    ..Watch::default()
-                };
-                in_use(finding, &self.open, watch)
+                in_use(finding, &self.open, stop)
             }
         };
         if !matches!(item.group, Group::Kept | Group::System | Group::App) {

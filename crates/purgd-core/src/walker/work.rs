@@ -3,23 +3,25 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, Metadata};
-use std::io::{self, ErrorKind};
+use std::fs;
+use std::io;
 use std::num::NonZeroU32;
 use std::ops::Bound;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Condvar, Mutex};
 use std::{mem, thread};
+
+use rustix::fs::{AtFlags, Dir, Mode, OFlags, Stat, fstat, lstat, open, statat};
+use rustix::io::Errno;
 
 use super::sensitive::Sensitive;
 use super::{
     Folder, LARGE_FILE, LargeFile, Link, Name, OTHER_MARKERS, Project, Scan, Totals, Walk, now,
 };
 use crate::catalog::{BUILT_IN, is_like};
-use crate::platform::{FileId, id_of, is_hidden, other_places};
+use crate::platform::{FileId, id_of, is_hidden, other_places, stat};
 
 struct Job {
     path: PathBuf,
@@ -69,8 +71,8 @@ struct Walker<'a> {
 struct Found {
     totals: Totals,
     folders: Vec<Job>,
-    /// With the number of names.
-    links: Vec<(FileId, Totals, u64)>,
+    /// With the number of other names.
+    links: Vec<(FileId, Totals, u32)>,
     large_files: Vec<LargeFile>,
     open: Vec<FileId>,
     noted: Vec<(u64, OsString)>,
@@ -143,8 +145,8 @@ impl<'a> Walker<'a> {
             if way == Way::Elsewhere {
                 continue;
             }
-            match fs::symlink_metadata(root) {
-                Ok(meta) if meta.is_dir() => {
+            match lstat(root) {
+                Ok(meta) if stat::is_folder(&meta) => {
                     let sensitive = root.ancestors().any(is_sensitive);
                     let mut job = Job::new(root.clone(), &meta, sensitive, way);
                     let mut noted = self.walk.noted.iter();
@@ -205,32 +207,36 @@ impl<'a> Walker<'a> {
     fn read_folder(&self, job: &Job, found: &mut Found) -> io::Result<()> {
         // A folder can be swapped for a symlink after it was found. So open it,
         // check that it is still the same one, and list what was opened.
-        let folder = File::open(job.path.join("."))?;
-        if id_of(&folder.metadata()?) != job.id {
+        let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let folder = open(&job.path, flags, Mode::empty())?;
+        if stat::id_of(&fstat(&folder)?) != job.id {
             return Err(io::Error::other("replaced during the scan"));
         }
-        let mut result = Ok(());
-        for entry in fs::read_dir(format!("/proc/self/fd/{}", folder.as_raw_fd()))? {
+        let (mut folder, mut result) = (Dir::new(folder)?, Ok(()));
+        while let Some(entry) = folder.read() {
             let entry = entry?;
-            // Doesn't follow symlinks, and looks inside the opened folder.
-            match entry.metadata() {
-                Ok(meta) => self.read_entry(job, &entry.file_name(), &meta, found),
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => result = Err(e),
+            let name = entry.file_name();
+            if name == c"." || name == c".." {
+                continue;
+            }
+            match statat(folder.fd()?, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(meta) => self.read_entry(job, OsStr::from_bytes(name.to_bytes()), &meta, found),
+                Err(Errno::NOENT) => {}
+                Err(error) => result = Err(error.into()),
             }
         }
         result
     }
 
-    fn read_entry(&self, job: &Job, name: &OsStr, meta: &Metadata, found: &mut Found) {
-        let (id, totals) = (id_of(meta), Totals::of(meta));
+    fn read_entry(&self, job: &Job, name: &OsStr, meta: &Stat, found: &mut Found) {
+        let (id, totals) = (stat::id_of(meta), Totals::of(meta));
         if !job.sensitive {
             let mut markers = self.markers.iter();
             found
                 .markers
                 .extend(markers.find(|marker| name == **marker));
         }
-        if job.is_noted && !job.sensitive && meta.is_file() {
+        if job.is_noted && !job.sensitive && stat::is_file(meta) {
             found.see_program(name);
         }
         // Of a private folder only the whole size is known.
@@ -241,12 +247,12 @@ impl<'a> Walker<'a> {
         if way == Way::Elsewhere {
             return;
         }
-        if meta.is_dir() {
+        if stat::is_folder(meta) {
             let path = job.path.join(name);
             if self.boundaries.contains(&path) {
                 return;
             }
-            if meta.dev() != job.id.0 {
+            if meta.st_dev != job.id.0 {
                 found.subvolumes.push(path);
             } else {
                 let sensitive = job.sensitive || self.sensitive.matches(&path, id, job.id);
@@ -265,11 +271,12 @@ impl<'a> Walker<'a> {
             let file = LargeFile::new(path, job.folder, id, totals);
             found.large_files.push(file);
         }
-        if job.is_noted && !job.sensitive && meta.is_file() {
+        if job.is_noted && !job.sensitive && stat::is_file(meta) {
             found.note(name, meta);
         }
-        if meta.nlink() > 1 {
-            found.links.push((id, totals, meta.nlink()));
+        if meta.st_nlink > 1 {
+            let others = u32::try_from(meta.st_nlink - 1).unwrap_or(u32::MAX);
+            found.links.push((id, totals, others));
         } else {
             found.totals.add(totals);
         }
@@ -285,18 +292,18 @@ impl Found {
         }
     }
 
-    fn note(&mut self, name: &OsStr, meta: &Metadata) {
-        if meta.len() > 0 && meta.nlink() == 1 && !is_hidden(name) {
-            self.noted.push((meta.len(), name.to_owned()));
+    fn note(&mut self, name: &OsStr, meta: &Stat) {
+        if meta.st_size > 0 && meta.st_nlink == 1 && !is_hidden(name) {
+            self.noted.push((meta.st_size as u64, name.to_owned()));
         }
     }
 }
 
 impl Job {
-    fn new(path: PathBuf, meta: &Metadata, sensitive: bool, way: Way) -> Self {
+    fn new(path: PathBuf, meta: &Stat, sensitive: bool, way: Way) -> Self {
         Self {
             path,
-            id: id_of(meta),
+            id: stat::id_of(meta),
             totals: Totals::of(meta),
             folder: 0,
             sensitive,
@@ -319,8 +326,8 @@ impl State {
                 self.add_folder(child, Some(job.folder));
             }
         }
-        for (id, totals, names) in found.links {
-            self.add_link(id, job.folder, totals, names);
+        for (id, totals, others) in found.links {
+            self.add_link(id, job.folder, totals, others);
         }
         let open = found.open.into_iter().map(|id| (job.folder, id));
         self.scan.open.extend(open);
@@ -369,13 +376,12 @@ impl State {
 
     /// A file with several names counts once, in the folder with the smallest path,
     /// so that every run gives the same sizes. If a smaller one turns up, it moves.
-    fn add_link(&mut self, (device, inode): FileId, folder: u32, totals: Totals, names: u64) {
+    fn add_link(&mut self, (device, inode): FileId, folder: u32, totals: Totals, missing: u32) {
         let scan = &mut self.scan;
         scan.folders[folder as usize].totals.touch(totals);
         let new = u32::try_from(scan.names.len()).expect("fewer than 4 billion names");
         let links = scan.links.entry(device).or_default();
         let Some(link) = links.get_mut(&inode) else {
-            let missing = u32::try_from(names - 1).unwrap_or(u32::MAX);
             let link = Link {
                 disk: totals.disk,
                 missing,
@@ -417,7 +423,7 @@ mod tests {
     #[test]
     fn folder_swapped_for_a_symlink_is_not_followed() {
         let fixture = Fixture::new().dir("folder").symlink_outside("swapped");
-        let meta = fs::metadata(fixture.root().join("folder")).unwrap();
+        let meta = lstat(fixture.root().join("folder")).unwrap();
         let walk = Walk::new(&[]);
         // Found as `folder`, but by the time it is read a symlink is there.
         let job = Job::new(fixture.root().join("swapped"), &meta, false, Way::Inside);

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Failure, Found, Group, Item, Reason, Result};
 use crate::assess::{Finding, SameFiles, Source};
-use crate::clean::{self, Checks, Plan, PlanItem, Watch};
+use crate::clean::{self, Checks, Plan, PlanItem};
 use crate::platform::id_of;
 use crate::trash::TrashError;
 use crate::unknown::Show;
@@ -116,10 +116,7 @@ impl<'a> Found<'a> {
         let checks = Checks {
             catalog: &self.engine.catalog,
             open: &self.open,
-            watch: Watch {
-                stop,
-                ..Watch::default()
-            },
+            stop,
         };
         let mut plan = clean::plan(&self.assessment, checks, items, is_asked);
         plan.items.extend(stay);

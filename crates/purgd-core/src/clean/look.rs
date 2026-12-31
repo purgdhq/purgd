@@ -15,31 +15,12 @@ use crate::platform::{OpenFiles, id_of, on_disk};
 use crate::trash::TrashError;
 use crate::walker::NEVER;
 
-/// How it goes, for as long as it takes.
-#[derive(Clone, Copy)]
-pub struct Watch<'w> {
-    /// Then it ends with an error.
-    pub stop: &'w AtomicBool,
-    /// Called for each file and folder.
-    pub on_file: &'w dyn Fn(),
-}
-
-/// Until the end, and nobody looks.
-impl Default for Watch<'_> {
-    fn default() -> Self {
-        Self {
-            stop: &NEVER,
-            on_file: &|| {},
-        }
-    }
-}
-
 /// Space in these that other files share without having the same inode. Everything, if
 /// that can't be found out. Leaves out what is in `others`, but not in `paths`.
 pub(super) fn shared<'p>(
     paths: impl IntoIterator<Item = &'p PathBuf>,
     others: &HashSet<PathBuf>,
-    watch: Watch,
+    stop: &AtomicBool,
 ) -> u64 {
     const BTRFS: FsWord = 0x9123_683e;
     const XFS: FsWord = 0x5846_5342;
@@ -61,7 +42,7 @@ pub(super) fn shared<'p>(
         };
         let meta = fs::symlink_metadata(path);
         if meta
-            .and_then(|meta| look_at_all(path, &meta, others, watch, &mut look))
+            .and_then(|meta| look_at_all(path, &meta, others, stop, &mut look))
             .is_err()
         {
             return u64::MAX;
@@ -72,7 +53,7 @@ pub(super) fn shared<'p>(
 
 /// Then removing it frees nothing.
 pub(crate) fn shares_all(file: &Path, meta: &Metadata) -> bool {
-    shared([&file.to_owned()], &HashSet::new(), Watch::default()) >= on_disk(meta)
+    shared([&file.to_owned()], &HashSet::new(), &NEVER) >= on_disk(meta)
 }
 
 /// Without changing when it was last read, where that is allowed.
@@ -87,15 +68,15 @@ pub(crate) fn open_quietly(path: &Path) -> io::Result<File> {
     open(OFlags::NOATIME).or_else(|_| open(OFlags::empty()))
 }
 
-pub(crate) fn check_unused(path: &Path, open: &OpenFiles, watch: Watch) -> Result<(), Reason> {
-    check_all(path, open, watch, &mut |_, _| {})
+pub(crate) fn check_unused(path: &Path, open: &OpenFiles, stop: &AtomicBool) -> Result<(), Reason> {
+    check_all(path, open, stop, &mut |_, _| {})
 }
 
 /// Fails if a program uses any of it. `look` sees everything too.
 pub(super) fn check_all(
     path: &Path,
     open: &OpenFiles,
-    watch: Watch,
+    stop: &AtomicBool,
     look: &mut dyn FnMut(&Path, &Metadata),
 ) -> Result<(), Reason> {
     let meta = fs::symlink_metadata(path).map_err(|_| Failure::from(TrashError::Gone))?;
@@ -104,7 +85,7 @@ pub(super) fn check_all(
         programs.extend(open.in_use.get(&id_of(meta)).into_iter().flatten());
         look(path, meta);
     };
-    look_at_all(path, &meta, &HashSet::new(), watch, &mut look)
+    look_at_all(path, &meta, &HashSet::new(), stop, &mut look)
         .map_err(|error| Failure::new(format!("It can't be checked: {error}."), ""))?;
     Reason::in_use(programs).map_or(Ok(()), Err)
 }
@@ -114,13 +95,12 @@ fn look_at_all(
     path: &Path,
     meta: &Metadata,
     others: &HashSet<PathBuf>,
-    watch: Watch,
+    stop: &AtomicBool,
     look: &mut dyn FnMut(&Path, &Metadata),
 ) -> io::Result<()> {
-    if watch.stop.load(Ordering::Relaxed) {
+    if stop.load(Ordering::Relaxed) {
         return Err(io::Error::other("it was stopped"));
     }
-    (watch.on_file)();
     look(path, meta);
     if meta.is_dir() {
         for entry in fs::read_dir(path)? {
@@ -131,7 +111,7 @@ fn look_at_all(
             }
             let path = entry.path();
             if !others.contains(&path) {
-                look_at_all(&path, &inner, others, watch, look)?;
+                look_at_all(&path, &inner, others, stop, look)?;
             }
         }
     }

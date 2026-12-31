@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::look::{Watch, check_all, check_unused};
+use super::look::{check_all, check_unused};
 use super::{Plan, PlanItem, must_stay};
 use crate::apps::Computer;
 use crate::assess::Source;
@@ -110,8 +110,6 @@ fn check(
     if let Some(error) = catalog.rules_error() {
         return Err(Reason::Other(error.into()));
     }
-    let on_file = &|| {};
-    let watch = Watch { stop, on_file };
     if let Some(app) = &item.app
         && item.itself().is_none()
         && app.app.needs_files(computer)
@@ -122,7 +120,7 @@ fn check(
     match item.source {
         Source::OfApp => {
             let is_beside = item.app.as_ref().is_some_and(|app| app.is_next_to_it(path));
-            return check_of_app(path, is_beside, catalog, &open_files(computer)?, watch);
+            return check_of_app(path, is_beside, catalog, &open_files(computer)?, stop);
         }
         Source::AppFile => check_app_file(item, catalog)?,
         Source::Unknown => {
@@ -133,9 +131,9 @@ fn check(
         _ => check_entry(item, catalog, pins)?,
     }
     match item.last_change {
-        _ if item.source == Source::Copy => check_copy(path, &item.same, catalog, computer, watch),
-        Some(last_change) => check_unchanged(item, last_change, touched, computer, watch),
-        None => check_unused(path, &open_files(computer)?, watch),
+        _ if item.source == Source::Copy => check_copy(path, &item.same, catalog, computer, stop),
+        Some(last_change) => check_unchanged(item, last_change, touched, computer, stop),
+        None => check_unused(path, &open_files(computer)?, stop),
     }
 }
 
@@ -160,11 +158,11 @@ fn check_unchanged(
     last_change: i64,
     touched: &HashSet<FileId>,
     computer: Computer,
-    watch: Watch,
+    stop: &AtomicBool,
 ) -> Result<(), Reason> {
     // In one go, as there can be millions of files in it.
     let mut newest = i64::MIN;
-    check_all(&item.path, &open_files(computer)?, watch, &mut |_, meta| {
+    check_all(&item.path, &open_files(computer)?, stop, &mut |_, meta| {
         if !touched.contains(&id_of(meta)) {
             newest = newest.max(walker::last_change(meta));
         }
@@ -211,11 +209,11 @@ fn check_copy(
     others: &[PathBuf],
     catalog: &Catalog,
     computer: Computer,
-    watch: Watch,
+    stop: &AtomicBool,
 ) -> Result<(), Reason> {
     let mut why = None;
     for other in others {
-        match check_same(path, other, catalog, computer, watch) {
+        match check_same(path, other, catalog, computer, stop) {
             Ok(()) => return Ok(()),
             Err(reason) => drop(why.get_or_insert(reason)),
         }
@@ -228,12 +226,12 @@ fn check_same(
     other: &Path,
     catalog: &Catalog,
     computer: Computer,
-    watch: Watch,
+    stop: &AtomicBool,
 ) -> Result<(), Reason> {
-    let compared = copies::compare(path, other, catalog, watch.stop, &|_| {})?;
+    let compared = copies::compare(path, other, catalog, stop, &|_| {})?;
     let open = open_files(computer)?;
-    check_unused(path, &open, watch)?;
-    check_unused(other, &open, watch)?;
+    check_unused(path, &open, stop)?;
+    check_unused(other, &open, stop)?;
     // Nothing slow comes between this and the move.
     match copies::states(path, other).is_ok_and(|now| now == compared) {
         true => Ok(()),
@@ -248,7 +246,7 @@ fn check_of_app(
     is_beside: bool,
     catalog: &Catalog,
     open: &OpenFiles,
-    watch: Watch,
+    stop: &AtomicBool,
 ) -> Result<(), Reason> {
     let mut places = catalog.app_places.iter();
     let is_place = places.any(|place| place.starts_with(path));
@@ -257,7 +255,7 @@ fn check_of_app(
         return Err(Failure::new("It isn't a folder of an app.", "").into());
     }
     let mut stays = catalog.kept_of_app(path).cloned();
-    check_all(path, open, watch, &mut |inside, _| {
+    check_all(path, open, stop, &mut |inside, _| {
         let name = inside.file_name().unwrap_or_default();
         if stays.is_none() && catalog.has_name(name) {
             stays = catalog.kept_of_app(inside).cloned();

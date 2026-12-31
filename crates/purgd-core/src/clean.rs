@@ -8,9 +8,9 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 pub use self::apply::apply;
-pub use self::look::Watch;
 use self::look::shared;
 pub(crate) use self::look::{check_unused, open_quietly, shares_all};
 use crate::apps::Leaving;
@@ -25,7 +25,7 @@ use crate::platform::{FileId, OpenFiles};
 pub struct Checks<'c> {
     pub catalog: &'c Catalog,
     pub open: &'c OpenFiles,
-    pub watch: Watch<'c>,
+    pub stop: &'c AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -125,7 +125,7 @@ impl Plan {
         if item.step == Step::Ready {
             self.items
                 .retain(|copy| copy.source != Source::Copy || !copy.path.starts_with(&item.path));
-            let shared = shared([&item.path], &HashSet::new(), checks.watch);
+            let shared = shared([&item.path], &HashSet::new(), checks.stop);
             self.may_free_more |= shared > 0;
             item.bytes = item.bytes.saturating_sub(shared);
         }
@@ -225,11 +225,11 @@ pub fn plan(
     for item in items.iter_mut().filter(is_ready) {
         item.bytes = item
             .bytes
-            .saturating_sub(shared([&item.path], &paths, checks.watch));
+            .saturating_sub(shared([&item.path], &paths, checks.stop));
     }
     Plan {
         items,
-        may_free_more: shared(&paths, &paths, checks.watch) > 0,
+        may_free_more: shared(&paths, &paths, checks.stop) > 0,
         pins: assessment.pins.clone(),
         shared: assessment
             .shared()
@@ -262,10 +262,10 @@ pub(crate) fn is_by_itself(finding: &Finding) -> bool {
 }
 
 /// The look at the folders saw it already. What it doesn't tell of is small.
-pub(crate) fn in_use(finding: &Finding, open: &OpenFiles, watch: Watch) -> Option<Reason> {
+pub(crate) fn in_use(finding: &Finding, open: &OpenFiles, stop: &AtomicBool) -> Option<Reason> {
     match finding.about {
         Some(_) => Reason::in_use(&finding.in_use),
-        None => check_unused(&finding.path, open, watch).err(),
+        None => check_unused(&finding.path, open, stop).err(),
     }
 }
 
@@ -330,7 +330,7 @@ fn next_step(finding: &Finding, checks: Checks, is_asked: bool) -> Step {
     let Checks {
         catalog,
         open,
-        watch,
+        stop,
     } = checks;
     let error = if let Some(error) = catalog.rules_error() {
         return Step::Refused(Reason::Other(error.into()));
@@ -353,7 +353,7 @@ fn next_step(finding: &Finding, checks: Checks, is_asked: bool) -> Step {
         OUTSIDE
     } else if finding.size_incomplete {
         CANNOT_READ
-    } else if let Some(reason) = in_use(finding, open, watch) {
+    } else if let Some(reason) = in_use(finding, open, stop) {
         return Step::Refused(reason);
     } else if finding.verdict == Verdict::Review
         && !is_asked

@@ -13,7 +13,7 @@ use common::{Mounted, can_mount, disk, judge, open_files, run, walk};
 use purgd_core::apps::Computer;
 use purgd_core::assess::{Rows, assess};
 use purgd_core::catalog::Catalog;
-use purgd_core::clean::{Checks, Plan, Step, Watch, apply, plan};
+use purgd_core::clean::{Checks, Plan, Step, apply, plan};
 use purgd_core::engine::{Failure, Reason};
 use purgd_core::platform::{Family, Home, OpenFiles};
 use purgd_core::store::{Action, Status, Store};
@@ -74,10 +74,7 @@ impl Setup {
         Checks {
             catalog: &self.catalog,
             open,
-            watch: Watch {
-                stop: &RUN,
-                on_file: &|| {},
-            },
+            stop: &RUN,
         }
     }
 

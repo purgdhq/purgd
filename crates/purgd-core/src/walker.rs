@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
-use crate::platform::{FileId, Home, Mount, entries, id_of, on_disk};
+use rustix::fs::{Stat, lstat};
+
+use crate::platform::{FileId, Home, Mount, entries, stat};
 pub use sensitive::user_homes;
 
 pub const LARGE_FILE: u64 = 100_000_000;
@@ -228,12 +230,18 @@ impl Scan {
         let path = self.path(folder);
         let mut files = Vec::new();
         for entry in entries(&path) {
-            let Ok(meta) = entry.metadata() else {
+            let Ok(meta) = lstat(entry.path()) else {
                 continue;
             };
             let totals = Totals::of(&meta);
-            if meta.is_file() && meta.nlink() == 1 && (least..LARGE_FILE).contains(&totals.disk) {
-                files.push(LargeFile::new(entry.path(), folder, id_of(&meta), totals));
+            let is_alone = stat::is_file(&meta) && meta.st_nlink == 1;
+            if is_alone && (least..LARGE_FILE).contains(&totals.disk) {
+                files.push(LargeFile::new(
+                    entry.path(),
+                    folder,
+                    stat::id_of(&meta),
+                    totals,
+                ));
             }
         }
         files.sort();
@@ -265,12 +273,12 @@ impl Scan {
 }
 
 impl Totals {
-    fn of(meta: &Metadata) -> Self {
+    fn of(stat: &Stat) -> Self {
         Self {
-            disk: on_disk(meta),
-            files: u64::from(!meta.is_dir()),
-            newest: meta.mtime(),
-            changed: last_change(meta),
+            disk: stat::disk(stat),
+            files: u64::from(!stat::is_folder(stat)),
+            newest: stat.st_mtime,
+            changed: stat.st_ctime * 1_000_000_000 + stat.st_ctime_nsec as i64,
         }
     }
 

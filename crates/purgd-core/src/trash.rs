@@ -15,12 +15,13 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 
+use rustix::fs::ResolveFlags;
 use rustix::fs::{self as unix, AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags};
-use rustix::fs::{ResolveFlags, Stat};
 use rustix::io::Errno;
 
 use crate::apps::App;
-use crate::platform::{BLOCK, FileId, Home, Mount};
+use crate::platform::stat::{disk, id_of, is_folder};
+use crate::platform::{FileId, Home, Mount};
 use crate::store::{Action, Status, Store, StoreError, What};
 use crate::walker::{Scan, Walk};
 pub use error::TrashError;
@@ -368,18 +369,6 @@ fn split(path: &Path) -> Result<(&Path, &OsStr)> {
     let is_plain = path.is_absolute() && !path.components().any(|c| c == Component::ParentDir);
     let parts = path.parent().zip(path.file_name());
     parts.filter(|_| is_plain).ok_or(TrashError::BadPath)
-}
-
-fn is_folder(stat: &Stat) -> bool {
-    FileType::from_raw_mode(stat.st_mode) == FileType::Directory
-}
-
-fn id_of(stat: &Stat) -> FileId {
-    (stat.st_dev, stat.st_ino)
-}
-
-fn disk(stat: &Stat) -> u64 {
-    stat.st_blocks as u64 * BLOCK
 }
 
 fn errno(error: io::Error) -> Errno {

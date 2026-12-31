@@ -33,6 +33,29 @@ impl FileState {
 pub(crate) const BLOCK: u64 = 512;
 
 /// The space that it takes, which can be less than its length.
+/// About something in an open folder, which has no path to look at.
+pub(crate) mod stat {
+    use rustix::fs::{FileType, Stat};
+
+    use super::{BLOCK, FileId};
+
+    pub fn is_folder(stat: &Stat) -> bool {
+        FileType::from_raw_mode(stat.st_mode) == FileType::Directory
+    }
+
+    pub fn is_file(stat: &Stat) -> bool {
+        FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+    }
+
+    pub fn id_of(stat: &Stat) -> FileId {
+        (stat.st_dev, stat.st_ino)
+    }
+
+    pub fn disk(stat: &Stat) -> u64 {
+        stat.st_blocks as u64 * BLOCK
+    }
+}
+
 pub(crate) fn on_disk(meta: &Metadata) -> u64 {
     meta.blocks() * BLOCK
 }

@@ -21,14 +21,14 @@ use rustix::process::geteuid;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::Catalog;
-use crate::clean::{Watch, check_unused};
+use crate::clean::check_unused;
 use crate::dpkg::Status;
 use crate::failure::{Failure, Reason, quote};
 use crate::key_file::KeyFile;
 use crate::leftovers::is_plain;
 use crate::platform::{Home, Mount, OpenFiles, PlatformError, entries};
 use crate::run::{Ended, as_root};
-use crate::walker::{Scan, Walk};
+use crate::walker::{NEVER, Scan, Walk};
 
 type Result<T, E = Failure> = std::result::Result<T, E>;
 
@@ -538,7 +538,7 @@ fn scan(folder: &Path, computer: Computer, open: &OpenFiles) -> (Scan, u64) {
 
 /// Those that have something in it open.
 fn programs_in(folder: &Path, open: &OpenFiles) -> Vec<String> {
-    match check_unused(folder, open, Watch::default()) {
+    match check_unused(folder, open, &NEVER) {
         Err(Reason::InUse(programs)) => programs,
         _ => Vec::new(),
     }

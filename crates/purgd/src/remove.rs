@@ -68,30 +68,23 @@ pub fn remove(engine: &Engine, screen: &mut Screen, args: &RemoveArgs) -> Outcom
             }
         }
         let mut list = List::new(&found, &report, rows(&items), &ticked, false);
-        list.head = vec![Vec::new(), head(&found, &report, is_clear, screen)];
+        let head = vec![Vec::new(), head(&found, &report, is_clear, screen)];
+        list.head.clone_from(&head);
         list.title = title;
         if args.yes {
             return list.clean_now(engine, screen);
         }
         if !can_ask {
             if !screen.options.json {
-                let head = vec![
-                    Vec::new(),
-                    head(&found, &report, is_clear, screen),
-                    Vec::new(),
-                ];
                 let others = found.apps.iter().map(|leaver| &leaver.app);
                 let others = others.filter(|app| !app.others.is_empty() || app.data.is_some());
-                let others: Vec<_> = others
-                    .map(|app| vec![yellow("!  "), plain(about(app))])
-                    .collect();
+                let others = others.map(|app| vec![yellow("!  "), plain(about(app))]);
+                let mut others: Vec<_> = others.collect();
                 let gap = vec![Vec::new()];
-                let gap_before = if others.is_empty() {
-                    Vec::new()
-                } else {
-                    gap.clone()
-                };
-                screen.print_all([head, list.lines(screen), gap_before, others, gap].concat());
+                if !others.is_empty() {
+                    others.splice(..0, gap.clone());
+                }
+                screen.print_all([head, gap.clone(), list.lines(screen), others, gap].concat());
             }
             let next = "Add --yes to remove apps and their Safe items without asking.";
             return Err(Failure::new("Nothing was removed.", next));

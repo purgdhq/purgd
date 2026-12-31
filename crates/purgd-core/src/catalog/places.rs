@@ -43,6 +43,14 @@ impl Catalog {
                 .flat_map(super::profiles_of)
                 .flat_map(|place| place.places(home, &[]))
                 .collect(),
+            browsers: BUILT_IN
+                .browser
+                .iter()
+                .flat_map(|browser| {
+                    let folders = exact(&browser.folders, home);
+                    folders.map(|folder| (folder, &*browser.apps))
+                })
+                .collect(),
             app_places: exact(&BUILT_IN.app_places, home)
                 // With settings right in the home, everything there would be of an app.
                 .filter(|place| !home.path.starts_with(place))

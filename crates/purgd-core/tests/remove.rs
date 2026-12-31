@@ -1121,3 +1121,71 @@ fn nothing_but_purgd_remove_takes_a_profile() {
         assert!(common::engine(&fixture).rules_error().is_some());
     }
 }
+
+/// Their folders don't have their names, so the catalog says whose they are.
+#[test]
+fn firefox_and_brave_own_their_folders_if_they_are_the_only_ones() {
+    let now = SystemTime::now();
+    let with = |apps: &[(&str, &str)]| {
+        let fixture = Fixture::new()
+            .with_apps()
+            .file("me/.mozilla/firefox/a/logins.json", 4_000_000, now)
+            .file("me/.cache/mozilla/firefox/a", 2_000_000, now)
+            .file(
+                "me/.config/BraveSoftware/Brave-Browser/Login Data",
+                3_000_000,
+                now,
+            );
+        apps.iter().fold(fixture, |fixture, (package, name)| {
+            let program = format!("/usr/bin/{name}");
+            let entry = format!("Name={name}\nExec={program}");
+            let list = format!("/usr/share/applications/{name}.desktop\n{program}\n");
+            fixture
+                .with_package(package, "", &[&program])
+                .text(&format!("var/lib/dpkg/info/{package}.list"), &list)
+                .with_entry(name, &entry)
+        })
+    };
+    let folders = |fixture: &Fixture, name: &str| {
+        let found = rows(&leaving(&engine(fixture), &[name]).unwrap(), fixture);
+        let paths = found.into_iter().map(|(_, path)| path);
+        paths
+            .filter(|path| path.starts_with("me/"))
+            .collect::<Vec<_>>()
+    };
+    let (firefox, brave) = (("firefox", "firefox"), ("brave-browser", "brave-browser"));
+    let fixture = with(&[firefox, brave]);
+    assert_eq!(
+        folders(&fixture, "firefox"),
+        ["me/.mozilla", "me/.cache/mozilla"]
+    );
+    assert_eq!(
+        folders(&fixture, "brave-browser"),
+        ["me/.config/BraveSoftware"]
+    );
+    let plan = plan_all(&leaving(&engine(&fixture), &["firefox"]).unwrap());
+    let engine_of = engine(&fixture);
+    engine_of
+        .remove(plan.ready().next().unwrap(), &|| {})
+        .unwrap();
+    assert_eq!(common::moved(&engine_of, &plan).len(), 2);
+    assert!(!home(&fixture).join(".mozilla").exists());
+
+    // Two that fit have no owner, also if one is only a program.
+    let none: [&str; 0] = [];
+    let two = with(&[firefox, ("firefox-esr", "firefox-esr")]);
+    assert_eq!(folders(&two, "firefox"), none);
+    assert_eq!(folders(&two, "firefox-esr"), none);
+    let editions = with(&[brave, ("brave-browser-beta", "brave-browser-beta")]);
+    assert_eq!(folders(&editions, "brave-browser"), none);
+    let program = with(&[("firefox-esr", "firefox-esr")]).text("me/.local/bin/firefox", "");
+    assert_eq!(folders(&program, "firefox-esr"), none);
+    // A snap has its folder of its own, so it never owns this one.
+    let snap = with(&[]).with_snap("firefox", "Firefox", "strict");
+    assert_eq!(folders(&snap, "firefox"), none);
+    let both = with(&[("firefox-esr", "firefox-esr")]).with_snap("firefox", "Firefox", "strict");
+    assert_eq!(
+        folders(&both, "firefox-esr"),
+        ["me/.mozilla", "me/.cache/mozilla"]
+    );
+}

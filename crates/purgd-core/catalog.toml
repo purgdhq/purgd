@@ -140,6 +140,40 @@ browsers = [
     "vivaldi", "vivaldi-snapshot", "opera", "opera-beta", "opera-developer", "net.imput.helium",
 ]
 
+# Whose these are, by the names that apps have in the menu, as the folders are called differently.
+[[browser]]
+apps = [
+    "firefox", "firefox-esr", "firefox-beta", "firefox-nightly", "firefox-devedition",
+    "firefox-developer-edition", "org.mozilla.firefox",
+]
+folders = ["~/.mozilla", "~/.config/mozilla", "~/.cache/mozilla"]
+
+[[browser]]
+apps = [
+    "brave", "brave-browser", "brave-browser-beta", "brave-browser-nightly", "com.brave.browser",
+]
+folders = ["~/.config/BraveSoftware", "~/.cache/BraveSoftware"]
+
+[[browser]]
+apps = ["zen", "zen-browser", "zen-alpha", "zen-twilight", "app.zen_browser.zen"]
+folders = ["~/.zen", "~/.config/zen", "~/.cache/zen"]
+
+[[browser]]
+apps = ["librewolf"]
+folders = ["~/.librewolf", "~/.config/librewolf", "~/.cache/librewolf"]
+
+[[browser]]
+apps = ["waterfox"]
+folders = ["~/.waterfox", "~/.cache/waterfox"]
+
+[[browser]]
+apps = ["floorp"]
+folders = ["~/.floorp", "~/.cache/floorp"]
+
+[[browser]]
+apps = ["vivaldi", "vivaldi-stable"]
+folders = ["~/.config/vivaldi", "~/.cache/vivaldi"]
+
 # Firefox's new folder. The name is common, so it only counts among settings.
 [[sensitive]]
 in = ["~/.config", "~/snap/*/*/.config", "~/.var/app/*/.config", "~/.var/app/*/config"]

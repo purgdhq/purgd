@@ -254,7 +254,9 @@ fn check_of_app(
     let mut places = catalog.app_places.iter();
     let is_place = places.any(|place| place.starts_with(path));
     let mut places = catalog.app_places.iter();
-    if is_place || !is_beside && !places.any(|place| path.starts_with(place)) {
+    let mut browsers = catalog.browsers.iter();
+    let is_browser = browsers.any(|(folder, _)| folder == path);
+    if is_place || !is_beside && !is_browser && !places.any(|place| path.starts_with(place)) {
         return Err(Failure::new("It isn't a folder of an app.", "").into());
     }
     let mut stays = catalog.kept_from_app(path).cloned();

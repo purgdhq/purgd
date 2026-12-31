@@ -455,8 +455,20 @@ impl Installed {
         Some(format!("purgd remove {}", quote(&name)))
     }
 
-    /// What goes with this app of what is in the home, also what its tool deletes itself. Nothing if
-    /// something in there has to stay.
+    /// Whether it is the only app or program here with any of these `names`. Flatpak and Snap have
+    /// folders of their own for their apps.
+    fn is_only(&self, app: &App, names: &[String]) -> bool {
+        let has_own = |id: &str| {
+            let mut apps = self.apps.iter().filter(|other| other.id() == id);
+            apps.any(|other| matches!(other.tool, Tool::Flatpak | Tool::FlatpakUser | Tool::Snap))
+        };
+        let owners = names.iter().filter_map(|name| self.owners.get(name));
+        let owners = owners.flatten().filter(|owner| !has_own(owner));
+        let owners: BTreeSet<_> = owners.collect();
+        app.tool != Tool::Snap && owners.into_iter().eq([&app.id()])
+    }
+
+    /// What goes with this app of what is in the home, also what its tool deletes itself.
     pub fn takes(&self, app: &App, computer: Computer) -> Vec<PathBuf> {
         let folders = self.folders(app, computer).into_iter();
         let folders = folders.map(|folder| folder.path);
@@ -474,19 +486,34 @@ impl Installed {
         let others = [".var/app", "snap"].map(|place| home.path.join(place));
         let places = computer.catalog.app_places.iter();
         let places = places.filter(|place| !others.contains(place));
-        let folders = places.flat_map(|place| {
-            let own = entries(place).filter(|entry| {
-                entry.file_type().is_ok_and(|kind| kind.is_dir())
-                    && self.is_own(app, &entry.file_name())
-            });
-            own.map(|entry| Folder {
-                path: entry.path(),
-                is_cache: *place == home.cache(),
-                is_by_name: true,
+        let mut folders: Vec<_> = places
+            .flat_map(|place| {
+                let own = entries(place).filter(|entry| {
+                    entry.file_type().is_ok_and(|kind| kind.is_dir())
+                        && self.is_own(app, &entry.file_name())
+                });
+                own.map(|entry| Folder {
+                    path: entry.path(),
+                    is_cache: *place == home.cache(),
+                    is_by_name: true,
+                })
             })
-        });
+            .collect();
+        for (path, apps) in &computer.catalog.browsers {
+            let is_known = folders.iter().any(|folder| folder.path == *path);
+            // Never a symlink.
+            let is_folder = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+            if !is_known && is_folder && self.is_only(app, apps) {
+                folders.push(Folder {
+                    path: path.clone(),
+                    is_cache: path.starts_with(home.cache()),
+                    is_by_name: true,
+                });
+            }
+        }
         let beside = (app.tool == Tool::AppImage).then(|| appimage::folders(app));
-        folders.chain(beside.into_iter().flatten()).collect()
+        folders.extend(beside.into_iter().flatten());
+        folders
     }
 }
 

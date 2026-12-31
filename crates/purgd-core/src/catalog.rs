@@ -134,6 +134,13 @@ struct Sensitive {
     browsers: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Browser {
+    pub apps: Vec<String>,
+    folders: Vec<Pattern>,
+}
+
 /// All of these names in all of these places.
 fn joined(places: &[Pattern], names: &[String]) -> impl Iterator<Item = Pattern> {
     let places = places.iter().filter(|_| !names.is_empty());
@@ -149,6 +156,7 @@ pub(crate) struct BuiltIn {
     image_places: Vec<Pattern>,
     kind: Vec<Kind>,
     sensitive: Vec<Sensitive>,
+    browser: Vec<Browser>,
     pub entry: Vec<Entry>,
     pub build: Vec<Build>,
     pub leftover: Leftovers,
@@ -215,6 +223,8 @@ pub struct Catalog {
     pub(crate) home: PathBuf,
     pub(crate) app_places: Vec<PathBuf>,
     profiles: Vec<Pattern>,
+    /// Folders of browsers, each with the names of the apps that it can be of.
+    pub(crate) browsers: Vec<(PathBuf, &'static [String])>,
     image_places: Vec<PathBuf>,
     pub(crate) versions: Vec<Placed>,
     built_in: Vec<Entry>,

@@ -184,7 +184,7 @@ fn what_purgd_does_not_know_has_a_row_from_1_mb() {
 }
 
 /// Of each: its name, its place, and what removes it.
-fn kept(engine: &Engine) -> Vec<(String, String, Option<String>)> {
+fn kept(engine: &Engine) -> Vec<(String, String, String)> {
     let found = engine.scan(&|_| {}).unwrap();
     let report = found.report();
     let Some(Row::Around(all)) = found.kept_by_apps(&report) else {
@@ -208,8 +208,8 @@ fn kept(engine: &Engine) -> Vec<(String, String, Option<String>)> {
     rows.collect()
 }
 
-fn row(name: &str, place: &str, command: Option<&str>) -> (String, String, Option<String>) {
-    (name.into(), place.into(), command.map(str::to_owned))
+fn row(name: &str, place: &str, command: &str) -> (String, String, String) {
+    (name.into(), place.into(), command.into())
 }
 
 #[test]
@@ -217,10 +217,9 @@ fn what_apps_keep_has_one_row_for_each_app() {
     let now = SystemTime::now();
     let fixture = Fixture::new()
         .with_apps()
-        // Two parts of one folder, and one that is too small.
+        // Of no app, or not of one that can be removed.
         .file("me/.rustup/toolchains/stable/a", 9 * MB, now)
-        .file("me/.rustup/downloads/a", 2 * MB, now)
-        .file("me/.config/small/a", MB / 2, now)
+        .file("me/.config/other/a", 2 * MB, now)
         // The user's own, the system, and apps themselves.
         .file("me/Games/a", 5 * MB, now)
         .file("usr/lib/a", 5 * MB, now)
@@ -228,49 +227,131 @@ fn what_apps_keep_has_one_row_for_each_app() {
         .file("me/.local/share/Trash/files/a", 5 * MB, now)
         .file("me/.var/app/org.example.Clock/data/b", 4 * MB, now);
     let expected = [
-        row(".rustup", ".rustup", None),
         row(
             "Slack",
             "What Slack keeps in ~/.cache/slack and ~/.config/Slack",
-            Some("purgd remove slack"),
+            "purgd remove slack",
         ),
-        row(
-            "Clock",
-            ".var/app/org.example.Clock",
-            Some("purgd remove clock"),
-        ),
+        row("Clock", ".var/app/org.example.Clock", "purgd remove clock"),
     ];
     assert_eq!(kept(&engine(&fixture)), expected);
 }
 
-/// Two that could be meant are never one row, and without a way to become root there is no command.
+/// A size is what goes with the app, whether a scan or `purgd remove` tells it.
+#[test]
+fn a_row_is_what_purgd_remove_takes() {
+    let now = SystemTime::now();
+    let fixture = Fixture::new()
+        .with_apps()
+        .with_snap("web", "Web", "strict")
+        .file("me/snap/web/common/a", 2 * MB, now)
+        .file("me/.config/Slack/mine/a", 3 * MB, now);
+    let sizes = |engine: &Engine| {
+        let found = engine.scan(&|_| {}).unwrap();
+        let report = found.report();
+        let Some(Row::Around(all)) = found.kept_by_apps(&report) else {
+            return Vec::new();
+        };
+        let rows = all.rows.iter().filter_map(|row| match row {
+            Row::Kept(kept) => Some((kept.finding.entry.name.clone(), kept.finding.freed)),
+            _ => None,
+        });
+        let rows: Vec<_> = rows.collect();
+        let sum: u64 = rows.iter().map(|(_, bytes)| bytes).sum();
+        assert_eq!(all.finding.freed, sum);
+        rows
+    };
+    let engine = common::engine(&fixture);
+    let rows = sizes(&engine);
+    assert_eq!(rows.len(), 2);
+    let taken = |name: &str| {
+        let apps = engine.apps(&[name.to_owned()]).unwrap().concat();
+        let found = engine.leaving(&apps).unwrap();
+        let report = found.report();
+        let items = found.apps[0].items.iter().map(|item| &report.items[*item]);
+        let items = items.filter(|item| item.group != Group::App);
+        items.map(|item| item.finding.freed).sum::<u64>()
+    };
+    assert_eq!(rows[0], ("Slack".to_owned(), taken("slack")));
+    assert_eq!(rows[1].0, "Web");
+
+    // What keeps a folder there keeps it out of the row.
+    let rule = "[[entry]]\npath = '~/.config/Slack/mine'\nprotect = true\n\
+        [[entry]]\npath = '~/snap/web/common/a'\nprotect = true\n";
+    common::write_rules(&fixture, rule);
+    let engine = common::engine(&fixture);
+    let rows = sizes(&engine);
+    assert_eq!(rows.len(), 1);
+    assert!((3 * MB..4 * MB).contains(&rows[0].1), "{rows:?}");
+}
+
+/// Two that could be meant are never one row, and what can't be removed has none.
 #[test]
 fn an_app_is_only_named_if_that_is_certain() {
     let now = SystemTime::now();
-    let fixture = Fixture::new()
-        .with_package("slack-desktop", "", &["/usr/bin/slack"])
-        .with_entry("slack", "Name=Slack\nExec=/usr/bin/slack")
-        .file("me/.config/slack/a", 3 * MB, now);
-    let one = [row("Slack", ".config/slack", None)];
+    let fixture = |tools: &[&str]| {
+        let fixture = Fixture::new()
+            .with_package("slack-desktop", "", &["/usr/bin/slack"])
+            .with_entry("slack", "Name=Slack\nExec=/usr/bin/slack")
+            .file("me/.config/slack/a", 3 * MB, now);
+        tools.iter().fold(fixture, |all, tool| all.with_tool(tool))
+    };
+    assert_eq!(kept(&engine(&fixture(&[]))), []);
+    let fixture = fixture(&["pkexec"]);
+    let one = [row("Slack", ".config/slack", "purgd remove slack")];
     assert_eq!(kept(&engine(&fixture)), one);
     // Another program with that name.
     let fixture = fixture.text("me/.local/bin/slack", "");
-    let two = [row("slack", ".config/slack", None)];
-    assert_eq!(kept(&engine(&fixture)), two);
+    assert_eq!(kept(&engine(&fixture)), []);
+}
+
+/// `net.imput.helium` is of the only app that is called `helium`.
+#[test]
+fn the_last_part_of_a_domain_says_whose_a_folder_is() {
+    let now = SystemTime::now();
+    let with = |app: &str, folders: &[&str]| {
+        let fixture = Fixture::new()
+            .with_tool("pkexec")
+            .with_package(&format!("{app}-bin"), "", &["/usr/bin/a"])
+            .with_entry(app, "Name=The App\nExec=/usr/bin/a");
+        folders.iter().fold(fixture, |fixture, folder| {
+            fixture.file(&format!("me/.config/{folder}/a"), 2 * MB, now)
+        })
+    };
+    let places = |fixture: &Fixture| {
+        let rows = kept(&engine(fixture)).into_iter();
+        rows.map(|(_, place, _)| place).collect::<Vec<_>>()
+    };
+    let own = with(
+        "notes",
+        &[
+            "org.example.Notes",
+            "com.other",
+            "example.notes",
+            "a..notes",
+        ],
+    );
+    assert_eq!(places(&own), [".config/org.example.Notes"]);
+    assert_eq!(places(&with("other", &["org.example.notes"])), [""; 0]);
+    // Two that fit: another app, a program, and one that is called like the whole name.
+    let two = || with("notes", &["org.example.notes"]);
+    let other = two()
+        .with_package("notes", "", &["/usr/bin/b"])
+        .with_entry("b", "Name=B\nExec=/usr/bin/b\nStartupWMClass=notes");
+    assert_eq!(places(&other), [""; 0]);
+    for program in ["notes", "org.example.notes"] {
+        let two = two().text(&format!("usr/local/bin/{program}"), "");
+        assert_eq!(places(&two), [""; 0], "{program}");
+    }
 }
 
 /// Safety rule 6.
 #[test]
-fn private_places_are_only_a_size() {
+fn private_places_of_no_app_have_no_row() {
     let fixture = files(&[
         (".config/google-chrome/Default/Login Data", 4 * MB),
         (".ssh/id_secret", 3 * MB),
         (".local/share/keyrings/login", 2 * MB),
     ]);
-    let expected = [
-        row("google-chrome", ".config/google-chrome", None),
-        row("SSH keys", ".ssh", None),
-        row("Keyrings", ".local/share/keyrings", None),
-    ];
-    assert_eq!(kept(&engine(&fixture)), expected);
+    assert_eq!(kept(&engine(&fixture)), []);
 }

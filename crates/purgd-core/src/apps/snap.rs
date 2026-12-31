@@ -15,7 +15,9 @@ use super::{
 use crate::catalog::Catalog;
 use crate::failure::Failure;
 use crate::failure::shown;
-use crate::platform::{OpenFiles, PEOPLE, entries, folders_in, is_missing, modified, on_disk};
+use crate::platform::{
+    Home, OpenFiles, PEOPLE, entries, folders_in, is_missing, modified, on_disk,
+};
 use crate::run::{Ended, Output, output};
 use crate::walker::NEVER;
 
@@ -117,6 +119,11 @@ fn has_files(folder: &Path, catalog: &Catalog) -> Result<bool> {
     Ok(has_any)
 }
 
+/// What it has in the home.
+pub(super) fn data(app: &App, home: &Home) -> [PathBuf; 2] {
+    ["snap", ".snap/data"].map(|place| home.path.join(place).join(&app.package))
+}
+
 pub(super) fn leaving(
     app: &App,
     installed: &Installed,
@@ -126,8 +133,7 @@ pub(super) fn leaving(
     let App { name, package, .. } = app;
     let (root, home) = (computer.root, &computer.home.path);
     let (mut bytes_of_data, mut in_use) = (0, BTreeSet::new());
-    for place in [home.join("snap"), home.join(".snap/data")] {
-        let folder = place.join(package);
+    for folder in data(app, computer.home) {
         if fs::symlink_metadata(&folder).is_err() {
             continue;
         }

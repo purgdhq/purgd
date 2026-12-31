@@ -10,7 +10,7 @@ use super::{Engine, Failure, Found, Result};
 use crate::apps::appimage::bytes;
 use crate::apps::{App, Computer, Folder, Installed, Leaving, Tool};
 use crate::assess::{Finding, Source};
-use crate::catalog::{BUILT_IN, Entry};
+use crate::catalog::{BUILT_IN, Catalog, Entry};
 use crate::clean::PlanItem;
 use crate::failure::quote;
 use crate::leftovers::filled;
@@ -167,7 +167,26 @@ fn entry_of(folder: &Folder, app: &App) -> Entry {
     filled(entry, &[("<App>", &app.name), ("<why>", &why)])
 }
 
+/// The scan doesn't list small files, but a rule can protect one.
+fn kept_in<'c>(folder: &Path, entry: &Entry, catalog: &'c Catalog) -> Option<&'c Entry> {
+    let is_there = |rule: &&Entry| {
+        let path = rule.path.as_path();
+        path.is_some_and(|path| fs::symlink_metadata(path).is_ok())
+    };
+    catalog
+        .kept_inside(folder, entry)
+        .into_iter()
+        .find(is_there)
+}
+
 impl Found<'_> {
+    /// Whether an app can't take this folder along, which has these findings.
+    pub(super) fn has_to_stay(&self, folder: &Path, inside: &[&Finding]) -> bool {
+        let catalog = &self.engine.catalog;
+        let stays = |one: &&Finding| catalog.kept_of_app(&one.path).is_some();
+        inside.iter().any(stays) || kept_in(folder, &Entry::default(), catalog).is_some()
+    }
+
     /// Adds a row for the app and one that stands for all of it, and connects it to what the look
     /// found in its folders.
     fn add_app(&mut self, app: Arc<Leaving>, folders: Folders) {
@@ -180,13 +199,7 @@ impl Found<'_> {
                 .any(|(folder, _)| finding.path.starts_with(folder))
             {
                 finding.app = Some(app.clone());
-                // The scan doesn't list small files, but a rule can protect one.
-                let rules = catalog.kept_inside(&finding.path, &finding.entry);
-                let is_there = |rule: &&&Entry| {
-                    let path = rule.path.as_path();
-                    path.is_some_and(|path| fs::symlink_metadata(path).is_ok())
-                };
-                if let Some(rule) = rules.iter().find(is_there)
+                if let Some(rule) = kept_in(&finding.path, &finding.entry, catalog)
                     && finding.clean.take().is_some()
                 {
                     let name = &rule.name;

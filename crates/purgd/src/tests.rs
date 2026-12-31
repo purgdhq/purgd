@@ -2053,18 +2053,21 @@ fn a_folder_in_the_trash_opens_only_to_look_and_s_sorts_it() {
 /// The last row of a scan and of a clean. It opens, but no key ticks it or anything in it.
 #[test]
 fn what_apps_keep_is_one_row_that_opens() {
-    let demo = Demo::with_apps();
+    let mut demo = Demo::with_apps();
+    demo.fixture = demo
+        .fixture
+        .with_package("some-app", "", &["/usr/bin/some-app"])
+        .with_entry("some", "Name=Some App\nExec=/usr/bin/some-app");
     demo.add(".config/some-app/a", 40_000_000);
     demo.add(".ssh/key", 3_000_000);
     demo.add(".cache/pip/a", 2_000_000);
     demo.plain("scan").has(&[
-        "         52 MB   Kept by your apps\n",
-        "         40 MB   │ some-app ",
+        "         49 MB   Kept by your apps\n",
+        "         40 MB   │ Some App                    purgd remove some-app ",
         "          9 MB   │ Slack                       purgd remove slack ",
         "What Slack keeps in ~/.cache/slack and ~/.config/Slack\n",
-        "          3 MB   │ SSH keys ",
-        "~/.ssh\n",
     ]);
+    assert!(!demo.plain("scan").text.contains("SSH keys"));
     assert!(!demo.json("scan").0.to_string().contains("/.ssh/"));
     let (down, right) = (Key::Down, Key::Right);
     for (words, start) in [("scan", &[][..]), ("clean", &[Key::Escape])] {
@@ -2072,13 +2075,13 @@ fn what_apps_keep_is_one_row_that_opens() {
         let keys = [&to_it[..], &[SPACE, Key::Escape, down, LEAVE]].concat();
         let shown = demo.show(words, Some(100), &keys);
         shown.has(&[
-            " ›       52 MB ▶ Kept by your apps ",
-            " ›       52 MB ▼ Kept by your apps ",
-            " ›       40 MB   │ some-app ",
+            " ›       49 MB ▶ Kept by your apps ",
+            " ›       49 MB ▼ Kept by your apps ",
+            " ›       40 MB   │ Some App ",
             "   ~/.config/some-app\n",
             "!  This can't be ticked. Enter says why.\n",
-            "    some-app   ●  Kept ",
-            "Why not        It belongs to an app, and purgd can't tell what breaks.",
+            "    Some App   ●  Kept ",
+            "Why not        It goes with Some App itself: purgd remove some-app.",
             " ›        9 MB   │ Slack ",
         ]);
         assert!(!shown.text.contains("Space ticks it") && !shown.text.contains("[-]"));
@@ -2168,7 +2171,7 @@ fn what_can_never_be_ticked_says_why() {
     );
 }
 
-/// What an app keeps has a row for who asks what is there, but nothing in it can be ticked.
+/// In a folder that is named, what an app keeps has a row, but nothing in it can be ticked.
 #[test]
 fn data_of_an_app_is_locked_at_any_depth() {
     let demo = Demo::new();
@@ -2184,7 +2187,6 @@ fn data_of_an_app_is_locked_at_any_depth() {
         "It belongs to an app, and purgd can't tell what breaks.",
     ]);
     assert!(!shown.text.contains("Space ticks it") && !shown.text.contains("Move "));
-    demo.plain("scan").has(&["         40 MB   │ some-app "]);
     // It is in no sum that the user could decide about.
     let unknown = demo.json("scan").0["unknown"]["bytes"].as_u64().unwrap();
     assert!(unknown < 12_000_000, "{unknown}");

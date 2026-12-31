@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use common::{days_ago, engine, home, moved, write_rules};
 use purgd_core::assess::Source;
 use purgd_core::clean::Plan;
-use purgd_core::engine::{Engine, Found, Group, Item, Order, Part, Report, Row, SMALL};
+use purgd_core::engine::{Engine, Found, Group, Item, Order, Part, Report, SMALL};
 use purgd_core::platform::{Home, parse_mounts};
 use purgd_fixtures::Fixture;
 
@@ -146,10 +146,12 @@ fn the_rows_add_up_to_what_was_scanned() {
         let report = found.report();
         let rows = report.rows(Order::Largest).into_iter();
         let rows: u64 = rows.map(|i| report.items[i].finding.freed).sum();
-        let kept = match found.kept_by_apps(&report) {
-            Some(Row::Around(kept)) => kept.finding.freed,
-            _ => 0,
-        };
+        // In a list of everything, what apps keep only has a row with an app that can go.
+        let kept = report.items.iter().filter(|item| {
+            let is_kept = item.group == Group::Kept || item.is_locked;
+            folder.is_none() && is_kept && item.finding.freed >= SMALL
+        });
+        let kept: u64 = kept.map(|item| item.finding.freed).sum();
         let left = report.scanned_bytes - rows - kept;
         // Only what is too small for a row is left.
         let small = left.checked_sub(shared * PART).expect("counted twice");

@@ -98,7 +98,7 @@ impl List<'_> {
             (What::Shared(shared), _) => &shared.when,
             (_, Some(Holds::Duplicates)) => COMMAND,
             (_, Some(Holds::InUse)) if is_open => "Used by",
-            (What::Kept(kept), _) => kept.command.as_deref().unwrap_or_default(),
+            (What::Kept(kept), _) => &kept.command,
             (_, Some(Holds::Apps | Holds::InUse)) => "",
             _ if self.tree.finding(i).needs_password() => "password",
             _ if self.tree.finding(i).is_of_system() => "",

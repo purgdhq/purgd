@@ -399,28 +399,17 @@ impl Installed {
         gone.collect()
     }
 
-    /// Whether a folder with this name is of this app and of no other.
+    /// Whether a folder with this name is of this app and of no other. `net.imput.helium` is also of
+    /// the only one that is called `helium`.
     fn is_own(&self, app: &App, name: &OsStr) -> bool {
         let (id, name) = (app.id(), name.to_string_lossy().to_lowercase());
-        let owners = self.owners.get(&name).into_iter().flatten();
-        app.names.contains(&name) && owners.into_iter().all(|owner| *owner == id)
-    }
-
-    /// The app that has this folder, if that is certain. The other way round than `folders`.
-    pub fn app_of(&self, folder: &Path, computer: Computer) -> Option<&App> {
-        let (place, name) = (folder.parent()?, folder.file_name()?);
-        let home = &computer.home.path;
-        let mut apps = self.apps.iter();
-        if place == home.join(".var/app") {
-            return apps.find(|app| {
-                let is_flatpak = matches!(app.tool, Tool::Flatpak | Tool::FlatpakUser);
-                is_flatpak && name == &*app.package && !flatpak::is_elsewhere(app, computer)
-            });
-        } else if place == home.join("snap") {
-            return apps.find(|app| app.tool == Tool::Snap && name == &*app.package);
-        }
-        let is_place = computer.catalog.app_places.iter().any(|one| one == place);
-        apps.find(|app| is_place && self.is_own(app, name))
+        let is_of_it = |name: &str| {
+            let owners = self.owners.get(name).into_iter().flatten();
+            app.names.contains(name) && owners.into_iter().all(|owner| *owner == id)
+        };
+        let is_domain = name.split('.').count() > 2 && name.split('.').all(is_plain);
+        let last = name.rsplit('.').next().filter(|_| is_domain);
+        is_of_it(&name) || !self.owners.contains_key(&name) && last.is_some_and(is_of_it)
     }
 
     /// What removes this app, as short as it is clear. `None` if purgd can't.
@@ -437,6 +426,15 @@ impl Installed {
         let mut names = [app.name.to_lowercase(), app.package.clone()].into_iter();
         let name = names.find(is_clear).unwrap_or_else(|| app.id());
         Some(format!("purgd remove {}", quote(&name)))
+    }
+
+    /// What goes with this app of what is in the home, also what its tool deletes itself. Nothing if
+    /// something in there has to stay.
+    pub fn takes(&self, app: &App, computer: Computer) -> Vec<PathBuf> {
+        let folders = self.folders(app, computer).into_iter();
+        let folders = folders.map(|folder| folder.path);
+        let by_tool = (app.tool == Tool::Snap).then(|| snap::data(app, computer.home));
+        folders.chain(by_tool.into_iter().flatten()).collect()
     }
 
     /// The folders in the home that are of this app and of no other.

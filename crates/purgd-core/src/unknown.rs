@@ -90,23 +90,6 @@ fn is_of_app(path: &Path, inside: &Path, catalog: &Catalog) -> bool {
     inside.iter().any(is_hidden) || places.any(|place| path.starts_with(place))
 }
 
-/// The outermost folder around this that is of one app: of `~/.config/Code/logs`, it is
-/// `~/.config/Code`. `None` if no app has it.
-pub(crate) fn app_folder<'p>(path: &'p Path, catalog: &Catalog) -> Option<&'p Path> {
-    let inside = path.strip_prefix(&catalog.home).ok()?;
-    if !is_of_app(path, inside, catalog) {
-        return None;
-    }
-    let is_one = |folder: &&Path| {
-        let mut places = catalog.app_places.iter();
-        let inside = folder.strip_prefix(&catalog.home).unwrap_or(folder);
-        is_of_app(folder, inside, catalog) && !places.any(|place| place.starts_with(folder))
-    };
-    let folders = path.ancestors().take(inside.iter().count());
-    // A rule of the user can be about a place of all apps.
-    Some(folders.filter(is_one).last().unwrap_or(path))
-}
-
 /// What a look is about, which decides what gets a row besides what purgd knows.
 #[derive(Clone, Copy)]
 pub(crate) enum Show<'p> {

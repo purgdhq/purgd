@@ -187,6 +187,42 @@ fn flatpak_deletes_the_unused_runtimes_of_the_user() {
     assert!(fixture.root().join(RUNTIME).exists());
 }
 
+/// What only the user doesn't need any more can be needed by an app of the system.
+#[test]
+fn each_flatpak_installation_only_loses_its_own_runtimes() {
+    let now = SystemTime::now();
+    let (system, user) = ("var/lib/flatpak", "me/.local/share/flatpak");
+    let runtime = |of: &str, version| format!("{of}/runtime/org.gnome.Platform/x86_64/{version}");
+    let app = format!("{system}/app/org.example.App/x86_64/stable");
+    let mut fixture = Fixture::new()
+        .with_tool("flatpak")
+        .file(&format!("{system}/repo/config"), 0, now)
+        .file(&format!("{user}/repo/config"), 0, now)
+        .text(
+            &format!("{app}/c2/metadata"),
+            "[Application]\nruntime=org.gnome.Platform/x86_64/47\n",
+        )
+        .symlink(&format!("{app}/active"), "c2");
+    for path in [runtime(system, 46), runtime(system, 47), runtime(user, 47)] {
+        fixture = fixture
+            .file(&format!("{path}/c1/lib"), 3 * MB, now)
+            .text(&format!("{path}/c1/metadata"), "[Runtime]\n")
+            .symlink(&format!("{path}/active"), "c1");
+    }
+    let engine = engine(&fixture);
+    let plan = planned(&engine, true);
+    assert_eq!(plan.of_system().len(), 2);
+    let cleaned = clean(&engine, &plan);
+    let all = actions(&cleaned);
+    assert!(
+        all.len() == 2 && all.iter().all(|action| action.result == Status::Done),
+        "{all:?}"
+    );
+    let is_there = |path: String| fixture.root().join(path).exists();
+    assert!(!is_there(runtime(user, 47)) && !is_there(runtime(system, 46)));
+    assert!(is_there(runtime(system, 47)));
+}
+
 /// Safety rule 3.
 #[test]
 fn without_a_yes_nothing_of_the_system_goes() {

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Inside, Places, filled, finding};
 use crate::assess::{Finding, Source};
-use crate::catalog::{BUILT_IN, Catalog, capital};
+use crate::catalog::{BUILT_IN, Catalog, Clean, System, capital};
 use crate::key_file::KeyFile;
 use crate::platform::{Home, PEOPLE, id_of, is_missing};
 use crate::walker::Scan;
@@ -76,7 +76,11 @@ pub fn unused_runtimes(places: &Places, scan: &Scan, catalog: &Catalog) -> Vec<F
         found.entry.to_mut().condition = Some(why.to_owned());
     }
     let needed = user.needed_by(&system);
-    let for_user = user.unused(&user.needed(), &needed, scan, catalog);
+    let mut for_user = user.unused(&user.needed(), &needed, scan, catalog);
+    if let Some(found) = &mut for_user {
+        found.entry.to_mut().clean = Clean::System(System::FlatpakUser);
+        found.clean = Some(found.entry.clean);
+    }
     for_all.into_iter().chain(for_user).collect()
 }
 

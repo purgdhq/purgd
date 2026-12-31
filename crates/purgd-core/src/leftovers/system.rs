@@ -44,7 +44,7 @@ impl System {
             Self::Log => "journalctl",
             Self::Crashes => "rm",
             Self::Kernel => "dpkg",
-            Self::Flatpak => "flatpak",
+            Self::Flatpak | Self::FlatpakUser => "flatpak",
             Self::Snap => "snap",
         }
     }
@@ -52,7 +52,7 @@ impl System {
     /// What the user sees of the tool.
     pub(crate) fn tool(self, root: &Path) -> &'static str {
         match self {
-            Self::Flatpak => "Flatpak",
+            Self::Flatpak | Self::FlatpakUser => "Flatpak",
             Self::Snap => "snapd",
             _ => self.program(root),
         }
@@ -67,7 +67,7 @@ impl System {
             Self::Log => &format!("--vacuum-size={LOG_MB}M"),
             Self::Crashes => "-f --",
             Self::Kernel => "--purge --",
-            Self::Snap | Self::Flatpak => "",
+            Self::Snap | Self::Flatpak | Self::FlatpakUser => "",
         };
         let words = words.split_whitespace().map(str::to_owned);
         words.chain(parts.iter().cloned()).collect()
@@ -75,7 +75,7 @@ impl System {
 
     /// flatpak only asks if the system wants it.
     pub fn needs_password(self) -> bool {
-        self != Self::Flatpak && !geteuid().is_root()
+        !matches!(self, Self::Flatpak | Self::FlatpakUser) && !geteuid().is_root()
     }
 
     pub(super) fn why_not(self, root: &Path) -> Option<Failure> {
@@ -101,7 +101,7 @@ pub(crate) fn places_of(item: &PlanItem) -> Vec<PathBuf> {
     match item.system() {
         Some(System::Crashes) => item.parts.iter().map(PathBuf::from).collect(),
         // Also the store, where the files have names too.
-        Some(System::Flatpak) => vec![around.to_owned()],
+        Some(System::Flatpak | System::FlatpakUser) => vec![around.to_owned()],
         Some(System::Kernel) => {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let version = name.trim_start_matches("vmlinuz-");

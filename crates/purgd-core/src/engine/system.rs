@@ -79,7 +79,7 @@ impl Engine {
                 why: Failure::new("It was stopped.", ""),
                 is_final: true,
             }),
-            true => self.run(system, items[0], &parts, on_start),
+            true => self.run(system, &parts, on_start),
             false => Ok(()),
         };
         let refusal = match &result {
@@ -128,13 +128,7 @@ impl Engine {
     }
 
     /// Asks for the password if that is needed.
-    fn run(
-        &self,
-        system: System,
-        item: &PlanItem,
-        parts: &[String],
-        on_start: &dyn Fn(),
-    ) -> Result<(), Refused> {
+    fn run(&self, system: System, parts: &[String], on_start: &dyn Fn()) -> Result<(), Refused> {
         let root: &Path = &self.root;
         let (ended, command) = match (system, parts) {
             (System::Snap, [name, revision]) => {
@@ -142,10 +136,10 @@ impl Engine {
                 on_start();
                 return snapd::remove(&root.join(SNAPD), name, revision);
             }
-            (System::Flatpak, _) => {
-                let tool = match item.path.starts_with(&self.home.path) {
-                    true => Tool::FlatpakUser,
-                    false => Tool::Flatpak,
+            (System::Flatpak | System::FlatpakUser, _) => {
+                let tool = match system {
+                    System::FlatpakUser => Tool::FlatpakUser,
+                    _ => Tool::Flatpak,
                 };
                 let ended = flatpak::remove(parts, tool, false, root, on_start);
                 (ended, "flatpak uninstall --unused".to_owned())

@@ -58,7 +58,8 @@ pub enum Clean {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum System {
-    /// First, as it doesn't always need the password.
+    /// These two first, as they don't always need the password. Each is an installation of its own.
+    FlatpakUser,
     Flatpak,
     Apt,
     Dnf,

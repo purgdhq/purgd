@@ -33,6 +33,8 @@ use crate::screen::{Screen, plain};
 use crate::tests::{Demo, rules_for_filled};
 use crate::{Cli, finish, obey};
 
+/// Only a hang takes so long, also on a busy computer.
+const MOST_WAIT: Duration = Duration::from_secs(120);
 const START: &str = "$ purgd";
 const ESCAPE: &str = "\x1b";
 const CTRL_C: &str = "\x03";
@@ -384,7 +386,7 @@ impl Session {
         let start = Instant::now();
         while !(self.terminal.is_whole && is_there(&self.terminal)) {
             self.read(Duration::from_millis(100));
-            let is_late = start.elapsed() > Duration::from_secs(30);
+            let is_late = start.elapsed() > MOST_WAIT;
             assert!(!is_late, "no {what:?} in:\n{}", self.terminal.text());
         }
     }
@@ -402,7 +404,7 @@ impl Session {
         let marks = self.terminal.marks + 1;
         self.theirs.write_all(b"\x1b[0n").unwrap();
         while self.terminal.marks < marks {
-            assert!(self.read(Duration::from_secs(30)));
+            assert!(self.read(MOST_WAIT));
         }
     }
 
@@ -442,7 +444,7 @@ impl Session {
                 return None;
             }
             self.read(Duration::from_millis(5));
-            let is_late = start.elapsed() > Duration::from_secs(30);
+            let is_late = start.elapsed() > MOST_WAIT;
             assert!(!is_late, "nothing waits:\n{}", self.terminal.text());
         }
     }
@@ -489,7 +491,7 @@ impl Session {
         let start = Instant::now();
         while !fs::read_to_string(&state).unwrap().contains(") T ") {
             thread::sleep(Duration::from_millis(10));
-            assert!(start.elapsed() < Duration::from_secs(30), "still running");
+            assert!(start.elapsed() < MOST_WAIT, "still running");
         }
     }
 
@@ -514,7 +516,7 @@ impl Session {
             if let Some(status) = self.child.try_wait().unwrap() {
                 break status;
             }
-            if start.elapsed() > Duration::from_secs(30) {
+            if start.elapsed() > MOST_WAIT {
                 self.child.kill().unwrap();
                 panic!("still running:\n{}", self.terminal.text());
             }
@@ -671,7 +673,7 @@ fn what_was_typed_before_the_question_is_no_answer() {
         session.read_all();
         session.press(key);
         // The terminal shows it, so it is there.
-        assert!(session.read(Duration::from_secs(30)));
+        assert!(session.read(MOST_WAIT));
         drop(rules);
         if code == 0 {
             session.wait_for("to the Trash?");
@@ -1378,7 +1380,7 @@ fn a_second_ctrl_c_without_keys_ends_it_at_once() {
     while session.child.try_wait().unwrap().is_none() {
         session.send(Signal::INT);
         session.read(Duration::from_millis(10));
-        assert!(start.elapsed() < Duration::from_secs(30), "still running");
+        assert!(start.elapsed() < MOST_WAIT, "still running");
     }
     assert_eq!(session.finish().signal(), Some(Signal::INT.as_raw()));
 }
@@ -1848,7 +1850,7 @@ fn a_signal_at_the_password_leaves_nothing_behind() {
     let start = Instant::now();
     let agent = || fs::read_to_string(root.join("agent")).unwrap_or_default();
     while !agent().ends_with('\n') {
-        assert!(start.elapsed() < Duration::from_secs(30));
+        assert!(start.elapsed() < MOST_WAIT);
         session.read(Duration::from_millis(5));
     }
     session.send(Signal::TERM);

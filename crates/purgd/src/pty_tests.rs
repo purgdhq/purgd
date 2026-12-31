@@ -1803,7 +1803,10 @@ fn the_picture_is_whole_after_the_system_asked_for_the_password() {
         let modes = tcgetattr(&session.theirs).unwrap().local_modes;
         assert!(modes.contains(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG));
         let text = session.terminal.text();
-        assert!(text.contains("purgd never sees it.\nPassword:"), "{text}");
+        assert!(
+            text.contains("purgd never sees your password.\nPassword:"),
+            "{text}"
+        );
         session.press(answer);
         let (_, left) = session.end();
         let left = left.join("\n");
@@ -1841,7 +1844,7 @@ fn a_signal_at_the_password_leaves_nothing_behind() {
     let wait = "while [ -e \"$root/agent\" ]; do sleep 0.1; done";
     fs::write(root.join("password"), wait).unwrap();
     let mut session = Session::purgd(&demo, "remove slack --yes", 100, 30);
-    session.wait_for("If your system asks");
+    session.wait_for("purgd never sees your password.");
     let start = Instant::now();
     let agent = || fs::read_to_string(root.join("agent")).unwrap_or_default();
     while !agent().ends_with('\n') {

@@ -152,6 +152,9 @@ impl List<'_> {
                 name,
                 note: match self.tree.finding(i).system() {
                     Some(_) => "for good".to_owned(),
+                    None if self.app_of(i).is_some_and(|app| app.is_by_root()) => {
+                        "password, for good".to_owned()
+                    }
                     None => self.kept_in(i, screen).unwrap_or_default(),
                 },
                 needs_look: matches!(

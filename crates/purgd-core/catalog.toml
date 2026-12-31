@@ -2510,13 +2510,13 @@ older-than-days = 30
 [app.itself]
 name = "<App>"
 verdict = "review"
-what = "The app itself, <package> from <tool>"
+what = "The app itself, <source>"
 if-removed = "It can't be restored from the Trash. You can install it again"
 
 [app.gone]
 name = "<App>"
 verdict = "review"
-what = "What <App> left. <package> from <tool> was removed already"
+what = "What <App> left. <source> was removed already"
 if-removed = "It goes to the Trash, and you can restore it from there"
 
 [app.file]
@@ -2524,6 +2524,12 @@ name = "<App>"
 verdict = "review"
 what = "The app itself, an AppImage: all of it is in this file"
 if-removed = "You have to download it again if you want the app"
+
+[app.folder]
+name = "<App>"
+verdict = "review"
+what = "The app itself: all of it is in this folder"
+if-removed = "You have to install it again if you want the app"
 
 [app.menu]
 name = "<App> menu entry"

@@ -12,6 +12,7 @@ use crate::clean::open_quietly;
 use crate::failure::Failure;
 use crate::key_file::KeyFile;
 use crate::platform::{Home, OpenFiles, entries, is_folder, modified, on_disk};
+use crate::walker::last_change;
 
 fn menu(home: &Home) -> Vec<PathBuf> {
     entries_in(&home.data().join("applications"))
@@ -112,6 +113,7 @@ pub(super) fn leaving(app: &App, computer: Computer, open: &OpenFiles) -> Result
     Ok(Leaving {
         bytes: bytes(place),
         newest: modified(place),
+        changed: fs::symlink_metadata(place).map_or(0, |meta| last_change(&meta)),
         in_use: programs_in(place, open).into_iter().collect(),
         parts: [app.package.clone()].into_iter().chain(menu).collect(),
         ..Leaving::new(app.clone())

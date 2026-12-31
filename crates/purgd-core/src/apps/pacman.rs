@@ -68,6 +68,9 @@ pub(super) fn add_all(installed: &mut Installed, root: &Path) {
     for package in all(root) {
         let paths = package.paths();
         let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+        // Every package has at least one.
+        let known = (!paths.is_empty()).then(|| paths.iter().copied());
+        installed.packaged.add(known);
         let entries = entries(&paths, root);
         installed.add_package(Tool::Pacman, &package.name, &package.version, &entries);
     }

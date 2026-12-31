@@ -1,6 +1,22 @@
 #!/bin/sh
-# Stands in for rm as root. Only files right in a folder of crash reports, never with `-r`.
+# Stands in for rm as root. Only files right in a folder of crash reports, and with `-r` only what an
+# install script made.
 root=${0%/usr/bin/rm}
+if [ "$1 $2 $3" = "-r --one-file-system --" ]; then
+    shift 3
+    for path; do
+        case ${path#"$root"/} in
+            opt/*/* | usr/local/lib/systemd/*/*/*) exit 2 ;;
+            opt/?* | usr/local/bin/?* | usr/local/share/applications/?*.desktop) ;;
+            usr/local/lib/systemd/*/?*.service) ;;
+            usr/local/lib/*/* | usr/local/share/*/* | usr/local/lib/systemd) exit 2 ;;
+            usr/local/lib/?* | usr/local/share/?*) ;;
+            *) exit 2 ;;
+        esac
+    done
+    echo "$*" > "$root/removed"
+    exec rm -r --one-file-system -- "$@"
+fi
 [ "$1 $2" = "-f --" ] || exit 2
 shift 2
 for path; do

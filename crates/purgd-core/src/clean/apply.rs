@@ -125,7 +125,13 @@ fn check(
             let is_beside = item.app.as_ref().is_some_and(|app| app.is_next_to_it(path));
             return check_of_app(path, is_beside, catalog, &open_files(computer)?, stop);
         }
-        Source::AppFile => check_app_file(item, catalog)?,
+        Source::AppFile => check_app_file(
+            item,
+            Computer {
+                catalog,
+                ..computer
+            },
+        )?,
         Source::Unknown => {
             if let Some(lock) = unknown::lock(path, catalog) {
                 return Err(Failure::new(lock.why, "").into());
@@ -144,12 +150,16 @@ fn open_files(computer: Computer) -> Result<OpenFiles, Reason> {
     Ok((computer.open_files)().map_err(Failure::from)?)
 }
 
-/// An app that is one file, or its entry in the menu.
-fn check_app_file(item: &PlanItem, catalog: &Catalog) -> Result<(), Reason> {
-    let path = &item.path;
-    if let Some(entry) = catalog.kept_of_app(path) {
+/// An app that is one file or folder, or its entry in the menu.
+fn check_app_file(item: &PlanItem, computer: Computer) -> Result<(), Reason> {
+    let (path, open) = (&item.path, open_files(computer)?);
+    if let Some(entry) = computer.catalog.kept_of_app(path) {
         return Err(must_stay(entry));
-    } else if !item.app.as_ref().is_some_and(|app| app.has_file(path)) {
+    } else if !item
+        .app
+        .as_ref()
+        .is_some_and(|app| app.has_file(path, computer, &open))
+    {
         return Err(Failure::from(TrashError::ChangedSinceScan).into());
     }
     Ok(())

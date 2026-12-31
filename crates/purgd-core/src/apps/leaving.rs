@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
 use super::{App, Computer, Installed, Leaving, Result, Tool};
-use super::{apt, dnf, flatpak, package, pacman, snap};
+use super::{apt, dnf, flatpak, folder, package, pacman, snap};
 use crate::failure::Failure;
 use crate::run::Ended;
 
@@ -37,6 +37,7 @@ impl Leaving {
             Tool::Dnf => dnf::remove(&parts, computer.root, on_start),
             Tool::Pacman => pacman::remove(&parts, computer.root, on_start),
             Tool::Snap => snap::remove(package, computer.root, on_start),
+            Tool::SystemFolder => folder::remove(&parts, computer.root, on_start),
             _ => flatpak::remove(&parts, *tool, true, computer.root, on_start),
         };
         let ended = ended.map_err(|error| Failure::new(format!("{error}."), ""))?;

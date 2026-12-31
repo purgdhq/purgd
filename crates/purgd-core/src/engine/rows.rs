@@ -242,7 +242,7 @@ impl Found<'_> {
         let mut seen = HashSet::new();
         let apps = installed.apps.iter().filter(|app| seen.insert(app.id()));
         let rows = apps.filter_map(|app| {
-            let command = installed.command(app, computer.root)?;
+            let command = installed.command(app, computer)?;
             let (mut folders, mut all) = (Vec::new(), Vec::new());
             for folder in installed.takes(app, computer) {
                 let inside = kept.iter().filter(|one| one.path.starts_with(&folder));

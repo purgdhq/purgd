@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 pub use self::apply::apply;
+pub(crate) use self::look::check_all;
 use self::look::shared;
 pub(crate) use self::look::{check_unused, open_quietly, shares_all};
 use crate::apps::Leaving;

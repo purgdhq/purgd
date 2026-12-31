@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use super::Fixture;
@@ -114,6 +115,43 @@ impl Fixture {
     pub fn with_entry(self, id: &str, lines: &str) -> Self {
         let path = format!("usr/share/applications/{id}.desktop");
         self.text(&path, &entry_text(lines))
+    }
+
+    /// An app that a script put in the system, with its own service: a link for its program, two
+    /// entries in the menu, and links in its folder.
+    pub fn with_script_app(self) -> Self {
+        let (now, folder) = (SystemTime::now(), "usr/local/lib/vicinae");
+        let menu = "usr/local/share/applications";
+        let unit = "[Service]\nExecStart=/usr/local/bin/vicinae server --replace\n\
+                    ExecReload=/bin/kill -HUP $MAINPID\n";
+        ["usr/bin", "usr/local/bin"]
+            .into_iter()
+            .fold(self, Self::dir)
+            .with_tool("rm")
+            .file(&format!("{folder}/usr/bin/vicinae"), 5_000_000, now)
+            .symlink(&format!("{folder}/AppRun"), "usr/bin/vicinae")
+            .symlink("usr/local/bin/vicinae", "../lib/vicinae/usr/bin/vicinae")
+            .text(
+                &format!("{menu}/vicinae.desktop"),
+                &entry_text(
+                    "Name=Vicinae\nExec=vicinae server\n[Desktop Action a]\nExec=vicinae open",
+                ),
+            )
+            .text(
+                &format!("{menu}/vicinae-url-handler.desktop"),
+                &entry_text("Name=Vicinae Links\nNoDisplay=true\nExec=vicinae %u"),
+            )
+            .text("usr/local/lib/systemd/user/vicinae.service", unit)
+            .file("me/.config/vicinae/settings", 2_000_000, now)
+            .closed()
+    }
+
+    /// Only the owner can change anything, as in a real system. In the tests that is who has `/`.
+    pub fn closed(self) -> Self {
+        let mut command = Command::new("chmod");
+        let status = command.args(["-R", "go-w"]).arg(self.root()).status();
+        assert!(status.unwrap().success());
+        self
     }
 
     /// Replaces what is there.

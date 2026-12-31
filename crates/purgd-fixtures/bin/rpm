@@ -8,8 +8,12 @@ how=$1 format=$3
 shift 4
 code=0
 for name; do
+    path=$name
     [ "$how" != -qf ] || name=$(awk -F '\t' -v p="$name" '$2 == p { print $1 }' "$root/rpm-paths")
     id=$(awk -F '\t' -v n="$name" '$1 == n || $2 == n { print $2 }' "$root/rpm-packages")
+    case $how,$id,$format in
+        -qf,,*) echo "file $path is not owned by any package"; code=1; continue ;;
+    esac
     case $id,$format in
         ,*) echo "package $name is not installed"; code=1 ;;
         *FILENAMES*) awk -F '\t' -v i="$id" '$1 == i' "$root/rpm-paths" ;;

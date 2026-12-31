@@ -1104,7 +1104,7 @@ fn the_question_says_what_goes_for_good() {
 
     let shown = demo.show(all, Some(100), &[&ticks[..], &[CLEAN, YES]].concat());
     shown.has(&[
-        "·  apt-get deletes APT package files for good. If your system asks",
+        "·  apt-get deletes APT package files for good. purgd never sees your password.\n",
         "    ✓    30 MB   APT package files  for good\n",
         "✓  Cleaned 3 items, 53 MB\n",
     ]);
@@ -2402,6 +2402,36 @@ fn remove_shows_all_of_an_app_and_asks_once() {
     demo.add(".cache/slack/a", 3_000_000);
     let shown = demo.show("remove", Some(90), &[YES, LEAVE]);
     assert!(!shown.text.contains("Path "), "{}", shown.text);
+}
+
+/// An app that a script put in the system, and one in the home.
+#[test]
+fn an_app_without_a_package_tool_is_removed() {
+    let demo = Demo::of(Fixture::new().with_apps().with_script_app());
+    let shown = demo.show("remove vicinae", Some(90), &[LEAVE]);
+    shown.has(&[
+        "Vicinae  7 MB  Installed without a package tool i",
+        "/usr/local/lib/vicinae.\n",
+        "password, for good",
+    ]);
+    assert!(demo.plain("remove vicinae --yes").is_done);
+    assert!(!demo.fixture.root().join("usr/local/lib/vicinae").exists());
+    assert!(demo.path(".config/vicinae").exists());
+
+    let fixture = Fixture::new().with_apps();
+    let program = fixture.root().join("me/.local/zed.app/bin/zed");
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName=Zed\nExec={}\n",
+        program.display()
+    );
+    let fixture = fixture
+        .file("me/.local/zed.app/bin/zed", 5_000_000, SystemTime::now())
+        .text("me/.local/share/applications/zed.desktop", &entry)
+        .symlink("me/.local/bin/zed", &program);
+    let demo = Demo::of(fixture);
+    let removed = demo.plain("remove zed --yes");
+    removed.has(&["The link ~/.local/bin/zed leads nowhere now.\n"]);
+    assert!(removed.is_done && !demo.path(".local/zed.app").exists());
 }
 
 /// Names get shorter before a command goes.

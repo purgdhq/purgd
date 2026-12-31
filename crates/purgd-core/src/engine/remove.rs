@@ -8,13 +8,14 @@ use std::sync::Arc;
 
 use super::{Engine, Failure, Found, Result};
 use crate::apps::appimage::bytes;
+use crate::apps::folder::lone_file;
 use crate::apps::{App, Computer, Folder, Installed, Leaving, Tool};
 use crate::assess::{Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Entry};
 use crate::clean::PlanItem;
-use crate::failure::quote;
+use crate::failure::{quote, shown};
 use crate::leftovers::filled;
-use crate::platform::{id_of, modified};
+use crate::platform::{id_of, modified, space_of};
 use crate::store::{Action, Status, What};
 use crate::unknown::Show;
 use crate::walker::last_change;
@@ -53,6 +54,13 @@ impl Engine {
             apps.dedup_by_key(|app| app.id());
             match apps.is_empty() {
                 false => Ok(apps),
+                true if let Some(file) = lone_file(name, self.computer()) => Err(Failure::new(
+                    format!(
+                        "{name} is only the file {}, without a folder of its own, so purgd leaves it.",
+                        shown(&file, &self.home.path)
+                    ),
+                    "Delete it yourself.",
+                )),
                 true if installed.is_partly_there(name) => Err(Failure::with_command(
                     format!("{name} is only partly installed or removed, so purgd leaves it."),
                     "Let apt finish it.",
@@ -63,7 +71,7 @@ impl Engine {
                         "There is no app called {} that purgd can remove.",
                         quote(name)
                     ),
-                    "Use its name in your menu. purgd removes AppImages and apps from apt, dnf, Flatpak, pacman and Snap.",
+                    "Use its name in your menu, or remove it as you installed it.",
                 )),
             }
         });
@@ -152,6 +160,10 @@ impl Engine {
             catalog: &self.catalog.reloaded(),
             ..self.computer()
         };
+        // Only here nobody else says how much it is.
+        let is_folder = leaving.app.tool == Tool::SystemFolder;
+        let measured = || space_of(is_folder.then(|| item.path.clone()).into_iter().collect());
+        let before = measured();
         action.result = match leaving.remove(computer, &self.stop, on_start) {
             Ok(copy) => {
                 action.copy = copy;
@@ -160,7 +172,10 @@ impl Engine {
             Err(why) => Status::Failed(why),
         };
         if action.result == Status::Done {
-            action.bytes = item.bytes;
+            action.bytes = match is_folder {
+                true => before.saturating_sub(measured()),
+                false => item.bytes,
+            };
         }
         let logged = store.log(Some(row), &action);
         action.unlogged = logged.err().map(|error| error.to_string());
@@ -223,19 +238,12 @@ impl Found<'_> {
         }
         items.sort_by(|one, other| findings[*one].place().cmp(&findings[*other].place()));
         let App {
-            name,
-            tool,
-            package,
-            place,
-            ..
+            name, tool, place, ..
         } = &app.app;
-        let texts = [
-            ("<App>", &**name),
-            ("<package>", package),
-            ("<tool>", tool.name()),
-        ];
+        let texts = [("<App>", &**name), ("<source>", &app.app.source())];
         let itself = match (app.is_gone, app.is_file()) {
             (true, _) => &BUILT_IN.app.gone,
+            (false, true) if *tool == Tool::Folder => &BUILT_IN.app.folder,
             (false, true) => &BUILT_IN.app.file,
             (false, false) => &BUILT_IN.app.itself,
         };
@@ -270,11 +278,14 @@ impl Found<'_> {
                 };
                 let meta = fs::symlink_metadata(path).ok()?;
                 let id = id_of(&meta);
-                let (path, bytes, newest) = (path.to_owned(), bytes(path), modified(path));
+                let (bytes, newest, changed) = match i {
+                    0 => (app.bytes, app.newest, app.changed),
+                    _ => (bytes(path), modified(path), last_change(&meta)),
+                };
                 Some(Finding {
                     app: Some(app.clone()),
-                    last_change: last_change(&meta),
-                    ..Finding::new(Source::AppFile, entry, path, id, bytes, newest)
+                    last_change: changed,
+                    ..Finding::new(Source::AppFile, entry, path.to_owned(), id, bytes, newest)
                 })
             });
             let first = findings.len();

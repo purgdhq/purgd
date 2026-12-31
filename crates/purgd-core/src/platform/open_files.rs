@@ -19,6 +19,8 @@ pub struct OpenFiles {
     pub in_use: BTreeMap<FileId, BTreeSet<String>>,
     /// Programs of this user that couldn't be read, by name. `systemd --user` always does.
     pub unchecked: BTreeSet<String>,
+    /// The same for other users.
+    pub of_others: BTreeSet<String>,
 }
 
 struct Program<'a> {
@@ -64,7 +66,7 @@ impl OpenFiles {
                     found.unchecked.insert(name_of(&dir).unwrap_or_default());
                 }
                 // Of others, or in a container.
-                Err(_) => {}
+                Err(_) => found.of_others.extend(name_of(&dir).ok()),
             }
         }
         Ok(found)

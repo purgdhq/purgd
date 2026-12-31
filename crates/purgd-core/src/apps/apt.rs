@@ -40,8 +40,10 @@ pub(super) fn add_all(installed: &mut Installed, root: &Path) {
         let Some(package) = name.to_str().and_then(|name| name.strip_suffix(".list")) else {
             continue;
         };
-        let text = fs::read(file.path()).unwrap_or_default();
-        let text = String::from_utf8_lossy(&text);
+        let text = fs::read(file.path()).ok();
+        let text = text.map(|text| String::from_utf8_lossy(&text).into_owned());
+        installed.packaged.add(text.as_deref().map(str::lines));
+        let text = text.unwrap_or_default();
         let paths: Vec<_> = text.lines().collect();
         for one in entries(&paths, root) {
             found.push((name_of(package).to_owned(), one));

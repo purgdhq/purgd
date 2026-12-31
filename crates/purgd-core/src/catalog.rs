@@ -173,6 +173,7 @@ pub(crate) struct OfApps {
     pub itself: Entry,
     pub gone: Entry,
     pub file: Entry,
+    pub folder: Entry,
     pub menu: Entry,
     pub data: Entry,
     pub profile: Entry,

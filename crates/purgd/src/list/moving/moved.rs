@@ -11,7 +11,7 @@ use super::{Going, List, as_json};
 use crate::Outcome;
 use crate::duplicates;
 use crate::moves::Row;
-use crate::screen::{FEW, Line, Screen, Span, bold, dim, green, next, plain, red};
+use crate::screen::{FEW, Line, Screen, Span, bold, dim, green, next, plain, red, width_of_line};
 use crate::text::{count, names, size};
 
 /// What became of it.
@@ -121,9 +121,16 @@ impl List<'_> {
 
     /// While another program does this, which can ask for the password.
     fn lent(&self, going: &Going, has_list: bool, text: &str, screen: &Screen) -> Vec<Line> {
-        let more = " If your system asks for your password, purgd never sees it.";
-        let line = vec![dim("·  "), bold(text), dim(more)];
-        let lines = screen.fold(line, screen.width.saturating_sub(1));
+        let start = vec![dim("·  "), bold(text)];
+        let more = dim(" purgd never sees your password.");
+        let line = [start.clone(), vec![more.clone()]].concat();
+        let lines = match width_of_line(&line) < screen.width {
+            true => vec![line],
+            false => {
+                let start = screen.fold(start, screen.width.saturating_sub(1));
+                [start, vec![vec![plain("  "), more]]].concat()
+            }
+        };
         self.with_rows(going, has_list, lines, screen)
     }
 
@@ -321,6 +328,15 @@ impl List<'_> {
         };
         if duplicates > 0 {
             return duplicates::advise("You also have", duplicates, screen);
+        }
+        let gone_apps = done.clone().filter_map(|number| {
+            let finding = self.tree.finding(gone.going.nodes[number]);
+            let app = finding.app.as_deref();
+            app.filter(|app| finding.path == Path::new(&app.app.package))
+        });
+        for link in gone_apps.flat_map(|app| &app.links).filter(|_| !is_quiet) {
+            let link = screen.tidy(link);
+            screen.print([dim(format!("The link {link} leads nowhere now."))]);
         }
         if gone.apps.is_empty() {
             // They are often large, and the user moved them for the space.

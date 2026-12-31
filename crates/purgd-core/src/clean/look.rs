@@ -73,7 +73,7 @@ pub(crate) fn check_unused(path: &Path, open: &OpenFiles, stop: &AtomicBool) -> 
 }
 
 /// Fails if a program uses any of it. `look` sees everything too.
-pub(super) fn check_all(
+pub(crate) fn check_all(
     path: &Path,
     open: &OpenFiles,
     stop: &AtomicBool,

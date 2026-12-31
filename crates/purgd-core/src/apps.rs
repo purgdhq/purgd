@@ -5,6 +5,7 @@ pub(crate) mod appimage;
 mod apt;
 mod dnf;
 pub(crate) mod flatpak;
+pub(crate) mod folder;
 mod leaving;
 mod package;
 pub(crate) mod pacman;
@@ -40,6 +41,10 @@ pub enum Tool {
     AppImage,
     Apt,
     Dnf,
+    /// None: it is a folder that the user has.
+    Folder,
+    /// None: it is a folder for everyone on this computer.
+    SystemFolder,
     /// For everyone on this computer.
     Flatpak,
     /// Only for this user.
@@ -89,7 +94,11 @@ pub struct Leaving {
     pub has_other_people: bool,
     pub(crate) bytes: u64,
     pub(crate) newest: i64,
+    /// In nanoseconds, if it is in the home.
+    pub(crate) changed: i64,
     pub(crate) in_use: BTreeSet<String>,
+    /// Links to it that stay, and then lead nowhere.
+    pub links: Vec<PathBuf>,
     /// Exactly what the tool is told to remove.
     parts: Vec<String>,
 }
@@ -126,6 +135,7 @@ pub(crate) struct Installed {
     /// For each name, what has it: an id of an app or a package, or the path of an entry.
     owners: BTreeMap<String, BTreeSet<String>>,
     dpkg: Status,
+    packaged: folder::Packaged,
 }
 
 /// What an entry in the menu says.
@@ -149,13 +159,16 @@ impl Tool {
             Self::Flatpak | Self::FlatpakUser => "Flatpak",
             Self::Pacman => "pacman",
             Self::Snap => "Snap",
+            // It does that itself.
+            Self::Folder | Self::SystemFolder => "purgd",
         }
     }
 
     /// What the user can run instead.
     pub(crate) fn command(self, package: &str) -> String {
         match self {
-            Self::AppImage => format!("gio trash {}", quote(package)),
+            Self::AppImage | Self::Folder => format!("gio trash {}", quote(package)),
+            Self::SystemFolder => format!("sudo rm -r {}", quote(package)),
             Self::Apt => format!("sudo apt remove {package}"),
             Self::Dnf => format!("sudo dnf remove {package}"),
             Self::Flatpak => format!("flatpak uninstall --system {package}"),
@@ -198,12 +211,22 @@ impl App {
             Tool::AppImage => "appimage",
             Tool::Apt => "apt",
             Tool::Dnf => "dnf",
+            Tool::Folder => "folder",
+            Tool::SystemFolder => "system-folder",
             Tool::Flatpak => "flatpak",
             Tool::FlatpakUser => "flatpak-user",
             Tool::Pacman => "pacman",
             Tool::Snap => "snap",
         };
         format!("{tool}:{}", self.package)
+    }
+
+    /// "slack-desktop from apt", or where it is.
+    pub(crate) fn source(&self) -> String {
+        match self.tool {
+            Tool::AppImage | Tool::Folder | Tool::SystemFolder => self.package.clone(),
+            tool => format!("{} from {}", self.package, tool.name()),
+        }
     }
 
     pub(crate) fn is_called(&self, text: &str) -> bool {
@@ -225,7 +248,7 @@ impl App {
     /// Whether the tool still has any of it.
     fn is_there(&self, computer: Computer) -> bool {
         match self.tool {
-            Tool::AppImage => appimage::is_there(self),
+            Tool::AppImage | Tool::Folder | Tool::SystemFolder => appimage::is_there(self),
             Tool::Apt => apt::is_there(&self.package, &Status::read(computer.root)),
             Tool::Dnf => dnf::is_there(&self.package, computer.root),
             Tool::Pacman => pacman::is_there(&self.package, computer.root),
@@ -253,14 +276,21 @@ impl Leaving {
             has_other_people: false,
             bytes: 0,
             newest: 0,
+            changed: 0,
             in_use: BTreeSet::new(),
+            links: Vec::new(),
             parts: Vec::new(),
         }
     }
 
     /// Then it goes to the Trash like every other file.
     pub fn is_file(&self) -> bool {
-        self.app.tool == Tool::AppImage
+        matches!(self.app.tool, Tool::AppImage | Tool::Folder)
+    }
+
+    /// Then root deletes it, and no package tool.
+    pub fn is_by_root(&self) -> bool {
+        self.app.tool == Tool::SystemFolder
     }
 
     /// The app itself first, then its entries in the menu.
@@ -270,26 +300,33 @@ impl Leaving {
     }
 
     /// Whether this is still one of its files.
-    pub(crate) fn has_file(&self, path: &Path) -> bool {
-        appimage::is_of(&self.app, path)
+    pub(crate) fn has_file(&self, path: &Path, computer: Computer, open: &OpenFiles) -> bool {
+        if self.app.tool == Tool::AppImage {
+            return appimage::is_of(&self.app, path);
+        }
+        // Without the folder, an entry starts nothing. Then only its time says that it is the same.
+        let is_still = || {
+            let packaged = folder::Packaged::default();
+            let now = folder::leaving(&self.app, &packaged, computer, open, &NEVER);
+            now.is_ok_and(|now| now.parts == self.parts)
+        };
+        self.files().any(|file| file == path) && (path != self.app.place || is_still())
     }
 
     /// Whether it is in a folder that the user made for all that the app keeps.
     pub(crate) fn is_next_to_it(&self, path: &Path) -> bool {
-        self.is_file() && appimage::folders(&self.app).any(|folder| path.starts_with(folder.path))
+        self.app.tool == Tool::AppImage
+            && appimage::folders(&self.app).any(|folder| path.starts_with(folder.path))
     }
 
     /// In a list, about the row of the app.
     pub fn about(&self) -> String {
-        let App { tool, package, .. } = &self.app;
-        let start = match tool {
-            Tool::AppImage => package.clone(),
-            _ => format!("{package} from {}", tool.name()),
-        };
+        let start = self.app.source();
+        let has_package = !self.is_file() && !self.is_by_root();
         match &self.others[..] {
             _ if self.is_gone => "Removed, but these files stayed".to_owned(),
             // Snap would refuse if anything needed it.
-            [] if self.data.is_some() || self.is_file() => start,
+            [] if self.data.is_some() || !has_package => start,
             [] => format!("{start}, nothing else needs it"),
             others => format!("{start}, these go too: {}", others.join(", ")),
         }
@@ -307,13 +344,15 @@ impl Installed {
             apps: Vec::new(),
             owners: BTreeMap::new(),
             dpkg: Status::read(computer.root),
+            packaged: folder::Packaged::default(),
         };
-        let files = appimage::add_all(&mut installed, computer);
+        let mut files = appimage::add_all(&mut installed, computer);
         apt::add_all(&mut installed, computer.root);
         dnf::add_all(&mut installed, computer.root);
         flatpak::add_all(&mut installed, computer);
         pacman::add_all(&mut installed, computer.root);
         snap::add_all(&mut installed, computer.root);
+        files.extend(folder::add_all(&mut installed, computer, &files));
         installed.add_others(computer, &files);
         installed.apps.sort_by_cached_key(App::id);
         installed
@@ -381,6 +420,9 @@ impl Installed {
             Tool::Dnf => dnf::leaving(app, place, counted, stop),
             Tool::Pacman => pacman::leaving(app, place, counted, stop),
             Tool::Snap => snap::leaving(app, self, computer, open),
+            Tool::Folder | Tool::SystemFolder => {
+                folder::leaving(app, &self.packaged, computer, open, stop)
+            }
             _ => flatpak::leaving(app, computer, open),
         }
     }
@@ -437,10 +479,18 @@ impl Installed {
     }
 
     /// What removes this app, as short as it is clear. `None` if purgd can't.
-    pub fn command(&self, app: &App, root: &Path) -> Option<String> {
-        let is_fixed = app.tool == Tool::Dnf && dnf::is_fixed(root);
-        let needs_password = !matches!(app.tool, Tool::AppImage | Tool::FlatpakUser);
-        if is_fixed || needs_password && can_ask(app, root).is_err() {
+    pub fn command(&self, app: &App, computer: Computer) -> Option<String> {
+        let root = computer.root;
+        let is_fixed = match app.tool {
+            Tool::Dnf => dnf::is_fixed(root),
+            Tool::Folder | Tool::SystemFolder => {
+                let open = OpenFiles::default();
+                folder::leaving(app, &self.packaged, computer, &open, &NEVER).is_err()
+            }
+            _ => false,
+        };
+        let is_of_user = matches!(app.tool, Tool::AppImage | Tool::Folder | Tool::FlatpakUser);
+        if is_fixed || !is_of_user && can_ask(app, root).is_err() {
             return None;
         }
         let is_clear = |name: &String| {

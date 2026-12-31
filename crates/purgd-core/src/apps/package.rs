@@ -23,7 +23,7 @@ pub(super) struct Part {
     pub stays: Option<&'static str>,
 }
 
-fn on_disk(root: &Path, path: &str) -> PathBuf {
+pub(super) fn on_disk(root: &Path, path: &str) -> PathBuf {
     root.join(path.trim_start_matches('/'))
 }
 

@@ -1,9 +1,12 @@
 //! `purgd remove`: apps with what belongs to them, or what those left that are gone already.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use clap::Args;
-use purgd_core::engine::{App, Data, Engine, Failure, Found, Group, Leaving, Report, Row, quote};
+use purgd_core::engine::{
+    App, Data, Engine, Failure, Found, Group, Leaving, Report, Row, Tool, quote,
+};
 use serde_json::json;
 
 use crate::Outcome;
@@ -55,14 +58,18 @@ pub fn remove(engine: &Engine, screen: &mut Screen, args: &RemoveArgs) -> Outcom
             HashSet::new()
         };
         let mut list = List::new(&found, &report, rows(&items), &ticked, false)
-            .below(vec![Vec::new(), head(&found, &report, is_clear)])
+            .below(vec![Vec::new(), head(&found, &report, is_clear, screen)])
             .titled(title);
         if args.yes {
             return list.clean_now(engine, screen);
         }
         if !can_ask {
             if !screen.options.json {
-                let head = vec![Vec::new(), head(&found, &report, is_clear), Vec::new()];
+                let head = vec![
+                    Vec::new(),
+                    head(&found, &report, is_clear, screen),
+                    Vec::new(),
+                ];
                 let others = found.apps.iter().map(|leaver| &leaver.app);
                 let others = others.filter(|app| !app.others.is_empty() || app.data.is_some());
                 let others: Vec<_> = others
@@ -190,7 +197,7 @@ fn check_alone(found: &Found) -> Result<(), Failure> {
     Ok(())
 }
 
-fn head(found: &Found, report: &Report, is_clear: bool) -> Line {
+fn head(found: &Found, report: &Report, is_clear: bool, screen: &Screen) -> Line {
     let sizes = found
         .apps
         .iter()
@@ -199,9 +206,13 @@ fn head(found: &Found, report: &Report, is_clear: bool) -> Line {
     match &found.apps[..] {
         [only] => {
             let App { name, tool, .. } = &only.app.app;
-            let text = match only.app.is_file() {
-                true => "  An AppImage.".to_owned(),
-                false => format!("  Installed with {}.", tool.name()),
+            let text = match tool {
+                Tool::AppImage => "  An AppImage.".to_owned(),
+                Tool::Folder | Tool::SystemFolder => {
+                    let place = screen.tidy(Path::new(&only.app.app.package));
+                    format!("  Installed without a package tool in {place}.")
+                }
+                _ => format!("  Installed with {}.", tool.name()),
             };
             vec![
                 plain("   "),

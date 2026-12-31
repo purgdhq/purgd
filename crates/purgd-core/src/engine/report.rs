@@ -407,10 +407,12 @@ impl Report<'_> {
             // Others have the same words, and they say nothing about this one.
             return shown(&finding.path, home);
         }
-        let project = finding.path.parent().and_then(Path::file_name);
-        let project = project.unwrap_or_default().to_string_lossy();
+        let folder = finding.path.parent().and_then(Path::file_name);
+        let folder = folder.unwrap_or_default().to_string_lossy();
+        // A project can have another name than the folder that its output is in.
+        let project = finding.project().and_then(|name| name.rsplit('/').next());
         let word = id.split(['-', ':']).next().unwrap_or_default();
-        let mut texts = [word, &project];
+        let mut texts = [word, project.unwrap_or(&folder)];
         // Such as one of many build outputs.
         if id.contains(':') {
             texts.reverse();

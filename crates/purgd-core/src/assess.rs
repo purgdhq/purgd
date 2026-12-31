@@ -249,9 +249,13 @@ impl<'a> Finding<'a> {
 
     /// Its name in a group, which says what it is: of what was built only the project.
     pub fn name_in_group(&self) -> &str {
-        let project = self.apart.as_deref();
-        let project = project.filter(|_| self.source == Source::Build);
-        project.unwrap_or(&self.entry.name)
+        self.project().unwrap_or(&self.entry.name)
+    }
+
+    /// Of what was built: "harbor", or as much of its place as tells it apart.
+    pub(crate) fn project(&self) -> Option<&str> {
+        let apart = self.apart.as_deref();
+        apart.filter(|_| self.source == Source::Build)
     }
 
     /// Made by a build tool in the folder of a project, and not that folder itself.

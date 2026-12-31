@@ -11,6 +11,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use common::{days_ago, engine, home, moved, write_rules};
+use purgd_core::assess::Source;
 use purgd_core::clean::Plan;
 use purgd_core::engine::{Engine, Found, Group, Item, Order, Part, Report};
 use purgd_core::platform::{Home, parse_mounts};
@@ -763,4 +764,53 @@ fn a_project_is_in_the_name_of_what_was_built() {
             ("pip cache", Some("Package caches")),
         ]
     );
+}
+
+#[test]
+fn what_was_built_has_the_name_of_its_repository() {
+    let mut fixture = Fixture::new().dir("me/.git").dir("me/dev/harbor/.git");
+    // Of a worktree and a submodule it is a file.
+    fixture = fixture.file("me/dev/ports/.git", 10, SystemTime::now());
+    for part in [
+        "harbor/src-tauri",
+        "ports/app",
+        "ports/service",
+        "alone/inner",
+    ] {
+        fixture = fixture
+            .file(&format!("me/dev/{part}/Cargo.toml"), 10, SystemTime::now())
+            .file(
+                &format!("me/dev/{part}/target/a"),
+                2 * PART,
+                SystemTime::now(),
+            );
+    }
+    let (engine, home) = (engine(&fixture), home(&fixture));
+    let found = engine.scan(&|_| {}).unwrap();
+    let report = found.report();
+    let builds = report
+        .items
+        .iter()
+        .filter(|item| item.finding.source == Source::Build);
+    let mut names: Vec<_> = builds.map(|item| item.finding.name_in_group()).collect();
+    names.sort_unstable();
+    // The home is a repository too, but no project.
+    assert_eq!(names, ["harbor", "inner", "ports/app", "ports/service"]);
+    let at = report.find("harbor", &home).unwrap();
+    assert_eq!(report.short(at, &home), "harbor");
+    assert!(report.items[at].finding.path.ends_with("src-tauri/target"));
+    let app = report.find("app", &home).unwrap();
+    assert_eq!(report.short(app, &home), "app");
+    // The same if only this one is looked at.
+    let one = engine
+        .known("~/dev/harbor/src-tauri/target")
+        .unwrap()
+        .unwrap();
+    let names: Vec<_> = one
+        .report()
+        .items
+        .iter()
+        .map(|item| &*item.finding.entry.name)
+        .collect();
+    assert_eq!(names, ["Rust build output (harbor)"]);
 }

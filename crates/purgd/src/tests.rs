@@ -15,7 +15,7 @@ use std::time::SystemTime;
 use clap::Parser;
 use purgd_core::catalog::Clean;
 use purgd_core::engine::{Engine, Failure, quote};
-use purgd_core::platform::{Home, OpenFiles, Space, parse_mounts};
+use purgd_core::platform::{Home, OpenFiles};
 use purgd_fixtures::{Fixture, Running, once_started, start};
 use serde_json::{Value, json};
 
@@ -23,7 +23,7 @@ use crate::keys::Key;
 use crate::screen::picture::SPINNER;
 use crate::screen::{Screen, Span, label, plain};
 use crate::text::{names, shorten, size, width_of};
-use crate::{Cli, explain, fail, obey, update};
+use crate::{Cli, fail, obey, update};
 
 const YES: Key = Key::Enter;
 const SPACE: Key = Key::Char(' ');
@@ -1022,7 +1022,6 @@ fn what_needs_its_own_command_is_never_moved() {
     let scan = demo.plain("scan").text;
     // None of it is in the sums of what purgd can clean, nor is anything inside.
     assert!(scan.contains("Safe 7 MB   Needs a look 4 MB"), "{scan}");
-    let stays = demo.plain("explain").text;
     for (item, command, file) in [
         (
             "older-firefox-snap",
@@ -1045,13 +1044,11 @@ fn what_needs_its_own_command_is_never_moved() {
             &format!("{layer}/node_modules/a"),
         ),
     ] {
-        assert!(stays.contains(&format!("  {command}\n")), "{stays}");
         // People paste it, so it is whole in every window.
         for columns in [100, 80, 50] {
-            let shown = demo.show("explain", Some(columns), &[]).text;
-            let words: Vec<_> = shown.split_whitespace().collect();
-            assert!(words.join(" ").contains(command), "{shown}");
-            assert!(shown.contains(" Unused Flatpak runtimes "), "{shown}");
+            let shown = demo.show(&format!("explain {item}"), Some(columns), &[]);
+            let words: Vec<_> = shown.text.split_whitespace().collect();
+            assert!(words.join(" ").contains(command), "{}", shown.text);
         }
         demo.plain(&format!("explain {item}"))
             .has(&["●  System", &format!("  {command}\n")]);
@@ -1076,7 +1073,6 @@ fn every_screen_is_spaced_the_same_and_has_a_hint_only_where_it_helps() {
         ("explain old-app", "purgd clean old-app"),
         ("explain documents", "purgd scan ~/Documents"),
         ("explain downloads", "purgd scan ~/Downloads"),
-        ("explain", ""),
         ("history", ""),
         ("rules", ""),
         ("explain nothing-like-it", "purgd scan"),
@@ -1131,90 +1127,6 @@ fn every_screen_is_spaced_the_same_and_has_a_hint_only_where_it_helps() {
 fn last_picture(text: &str) -> &str {
     let is_sign = |c: char| SPINNER.iter().any(|sign| sign.starts_with(c));
     text.rsplit(is_sign).next().unwrap()
-}
-
-/// Made-up numbers for a disk with these files. Programs outside the test can have deleted files
-/// on the real one, so the numbers are far above those.
-fn with_disk(demo: Demo, fs_type: &str, space: fn(&Path) -> Option<Space>) -> Demo {
-    let root = demo.fixture.root();
-    let line = format!("1 0 8:1 / {} rw - {fs_type} /dev/a rw\n", root.display());
-    let mounts = parse_mounts(line.as_bytes()).unwrap();
-    let mut engine = Engine::new(Home::new(root.join("me")), mounts).unwrap();
-    (engine.root, engine.space) = (root, space);
-    engine.open_files = demo.engine.open_files;
-    Demo { engine, ..demo }
-}
-
-#[test]
-fn hidden_space_is_shown_only_if_it_is_much() {
-    const GB: u64 = 1_000_000_000;
-    fn numbers(used: u64, reserved: u64, available: u64) -> Option<Space> {
-        Some(Space {
-            used,
-            reserved,
-            available,
-        })
-    }
-    let demo = with_disk(Demo::new(), "ext4", |_| None);
-    assert!(!demo.plain("explain").text.contains("Hidden"));
-    let explained = demo.plain("explain hidden -v").text;
-    assert!(!explained.contains("Not visible"), "{explained}");
-
-    let mut demo = with_disk(demo, "ext4", |_| numbers(40_000 * GB, 2 * GB, 90_000 * GB));
-    let locked = demo.path("locked");
-    fs::create_dir(&locked).unwrap();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).unwrap();
-    // As the numbers of the last scan are kept.
-    demo.plain("scan");
-    let stays = demo.plain("explain");
-    stays.has(&[
-        "   The rest stays\n",
-        " 40.0 TB   Hidden                        purgd explain hidden\n",
-    ]);
-    let du = format!("  sudo du -xsh {}\n", locked.display());
-    let why = format!("1 folder only open for root, such as {}.", locked.display());
-    demo.plain("explain hidden").has(&[
-        "40.0 TB\n",
-        &why,
-        "Each disk      purgd explain hidden -v\n",
-        &du,
-    ]);
-    demo.plain("explain hidden -v").has(&[
-        "Used           40.0 TB\n",
-        "Not visible    40.0 TB\n",
-        "1 folder needs root: ",
-        "2.0 GB, ",
-        &du,
-    ]);
-    let (hidden, _) = demo.json("explain hidden");
-    assert_eq!(hidden["disks"][0]["kept_free_bytes"], 2 * GB);
-    let bytes = |name: &str| hidden["disks"][0][name].as_u64().unwrap();
-    let sum = bytes("scanned_bytes") + bytes("deleted_bytes") + bytes("not_visible_bytes");
-    assert_eq!(sum, 40_000 * GB);
-    assert!(demo.json("scan").0["hidden"]["disks"].is_array());
-    for words in ["explain", "explain hidden", "explain hidden -v"] {
-        for columns in [100, 80, 50, 30, 5] {
-            let text = demo.show(words, Some(columns), &[]).text;
-            let text = last_picture(&text);
-            let widest = text.lines().map(width_of).max();
-            assert!(columns < 50 || widest <= Some(columns), "{columns}: {text}");
-            let hints = usize::from(words != "explain");
-            assert_eq!(text.matches("\n\n┃").count(), hints, "{text}");
-        }
-    }
-
-    // Little is free, but nothing is hidden.
-    fs::remove_dir(&locked).unwrap();
-    demo.engine.space = |_| numbers(0, 2 * GB, GB / 100);
-    demo.plain("scan");
-    assert!(!demo.plain("explain").text.contains("Hidden"));
-    demo.plain("explain hidden")
-        .has(&["2.0 GB, only for root.\n"]);
-
-    // A folder with this name is still found by its path.
-    fs::create_dir(demo.path("hidden")).unwrap();
-    demo.plain("explain ~/hidden")
-        .has(&["●  Unknown", "~/hidden\n"]);
 }
 
 #[test]
@@ -1432,26 +1344,39 @@ fn what_needs_a_look_only_goes_with_a_tick() {
 /// Safety rule 4.
 #[test]
 fn programs_that_cannot_be_checked_are_named() {
+    let mut demo = Demo::new();
+    let said = "purgd can't see which files ";
+    demo.engine.open_files = || Ok(OpenFiles::default());
+    assert!(!demo.plain("scan -v").text.contains(said));
+    demo.engine.open_files = || {
+        let mut open = OpenFiles::default();
+        open.unchecked.insert("systemd".to_owned());
+        Ok(open)
+    };
+    assert!(!demo.plain("scan").text.contains(said));
+    demo.plain("scan -v")
+        .has(&[&format!("\n\n   {said}systemd has open.\n")]);
+    demo.engine.open_files = || {
+        let unchecked = ["(sd-pam)", "ssh-agent", "systemd"]
+            .map(str::to_owned)
+            .into();
+        Ok(OpenFiles {
+            unchecked,
+            ..OpenFiles::default()
+        })
+    };
+    let all = format!("{said}3 background programs have open: (sd-pam), ssh-agent and systemd.");
+    demo.plain("scan -v").has(&[&all]);
+    let shown = demo.show("scan -v", Some(100), &[LEAVE]).text;
+    assert!(shown.contains(&all), "{shown}");
+}
+
+#[test]
+fn explain_needs_a_name() {
     let demo = Demo::new();
-    let found = demo.engine.scan(&|_| {}).unwrap();
-    let mut report = found.report();
-    let names = ["(sd-pam)", "ssh-agent", "systemd"]
-        .map(str::to_owned)
-        .into();
-    report.unchecked = &names;
-    let mut screen = Screen::new(Box::new(Output::default()), 100, true);
-    let line = |report: &_, screen: &Screen| explain::unchecked(report, screen)[0][0].1.clone();
-    let start = "purgd can't see which files 3 background programs have open";
-    let text = format!("{start}, such as ssh-agent. All names: purgd explain -v");
-    assert_eq!(line(&report, &screen), text);
-    let one = ["systemd".to_owned()].into();
-    report.unchecked = &one;
-    let text = "purgd can't see which files systemd has open.";
-    assert_eq!(line(&report, &screen), text);
-    report.unchecked = &names;
-    screen.options.verbose = true;
-    let text = format!("{start}: (sd-pam), ssh-agent and systemd.");
-    assert_eq!(line(&report, &screen), text);
+    let shown = demo.plain("explain");
+    assert_eq!(shown.text, "✕  Name an item: purgd explain npm-cache\n");
+    assert!(!shown.is_done);
 }
 
 #[test]
@@ -1511,13 +1436,11 @@ fn a_clean_says_how_old_its_scan_is() {
     let old = "\n   From your scan 5 hours ago. r scans again";
     demo.show("clean", Some(100), &[LEAVE]);
     demo.engine.now = || later(59 * 60);
-    for words in ["clean", "clean duplicates", "explain", "explain pip"] {
+    for words in ["clean", "clean duplicates", "explain pip"] {
         let shown = demo.plain(words);
         assert!(!shown.text.contains("From your scan"), "{}", shown.text);
     }
     demo.engine.now = || later(5 * 60 * 60 + 5);
-    demo.plain("explain")
-        .has(&["\n   From your scan 5 hours ago.\n\n   The rest stays\n"]);
     demo.plain("clean")
         .has(&["   From your scan 5 hours ago.\n"]);
     let shown = demo.show("clean", Some(100), &[Key::Escape, Key::Char('r'), LEAVE]);
@@ -1796,7 +1719,7 @@ fn a_mistake_in_the_rules_stops_every_look() {
     for (words, title) in [
         ("scan", "Nothing was looked at"),
         ("scan ~/.npm", "Nothing was looked at"),
-        ("explain", "Nothing was looked at"),
+        ("explain pip", "Nothing was looked at"),
         ("explain npm", "Nothing was looked at"),
         ("clean --yes", "Nothing was cleaned"),
         ("remove", "Nothing was removed"),
@@ -2136,41 +2059,17 @@ fn a_folder_in_the_trash_opens_only_to_look_and_s_sorts_it() {
     ]);
 }
 
-/// All that has no row is one number, the same in both, and says nothing about private places.
+/// All that has no row is one number, and says nothing about private places.
 #[test]
 fn the_rest_is_one_number() {
     let demo = Demo::new();
     demo.add(".config/some-app/a", 40_000_000);
     demo.add(".ssh/key", 3_000_000);
     let rest = demo.json("scan").0["rest_bytes"].as_u64().unwrap();
-    let stays = demo.json("explain").0;
-    assert_eq!(stays["rest_bytes"], rest);
-    assert!(rest > 43_000_000 && !stays.to_string().contains("/.ssh"));
-    let rest = size(rest);
-    demo.plain("scan").has(&[&format!(
-        "{rest}   The rest                      purgd explain\n"
-    )]);
-    let shown = demo.plain("explain");
-    shown.has(&[
-        "   The rest stays\n",
-        &format!("{rest}   System and apps\n"),
-    ]);
-    assert!(!shown.text.contains("with a command"), "{}", shown.text);
-
-    // What a command can free isn't also in the line of the system.
-    demo.add(
-        ".local/share/containers/storage/overlay/a/diff/a",
-        9_000_000,
-    );
-    let rest = demo.json("scan").0["rest_bytes"].as_u64().unwrap();
-    let stays = demo.json("explain").0;
-    let freed = stays["commands"][0]["bytes"].as_u64().unwrap();
-    assert!(freed >= 9_000_000 && stays["rest_bytes"] == rest);
-    demo.plain("explain").has(&[
-        "   You can free this with a command\n    !     9 MB   Podman storage ",
-        "  podman system prune\n\n   The rest stays\n",
-        &format!("{}   System and apps\n", size(rest - freed)),
-    ]);
+    let shown = demo.json("scan").0.to_string();
+    assert!(rest > 43_000_000 && !shown.contains("/.ssh/"));
+    demo.plain("scan")
+        .has(&[&format!("{}   The rest\n", size(rest))]);
 }
 
 /// Of the last list, the rows with what is before their names.

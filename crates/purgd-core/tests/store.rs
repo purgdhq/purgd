@@ -260,7 +260,7 @@ fn the_log_of_an_older_purgd_is_split_once_and_loses_nothing() {
         )
     };
     let before = read();
-    assert_eq!((before.0, before.1.len()), (12, rows.len() + 2));
+    assert_eq!((before.0, before.1.len()), (13, rows.len() + 2));
     engine.history().unwrap();
     assert_eq!(read(), before);
 }

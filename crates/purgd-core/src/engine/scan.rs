@@ -13,7 +13,6 @@ use crate::copies::{self, LeftOut};
 use crate::downloads::{self, InUse, Search};
 use crate::dpkg;
 use crate::failure::shown;
-use crate::hidden::{self, Hidden};
 use crate::leftovers::versions::{self, is_pin, is_version, old_versions};
 use crate::leftovers::{self, Places};
 use crate::names::tell_apart;
@@ -95,7 +94,6 @@ impl Engine {
         };
         let mut found = self.look_at(items, Some(pins), show, &|_| {})?;
         (found.folder, found.saved) = (folder, Some(saved.time));
-        found.hidden = saved.hidden;
         found.rest_bytes = (saved.folder == found.folder).then_some(saved.rest_bytes);
         Ok(Some(found))
     }
@@ -248,11 +246,6 @@ impl Engine {
         let mut homes = user_homes(&self.mounts);
         homes.push(self.home.clone());
         let mut scan = self.walk(area, &roots, &homes, &open, progress);
-        // Only a scan of everything can tell what is missing.
-        let hidden = match area {
-            None => hidden::explain(&scan, &open, &self.mounts, &self.root, self.space),
-            Some(_) => Hidden::default(),
-        };
         let is_wanted = |path: &Path| area.is_none_or(|area| area.covers(path));
         let wanted = tops(&scan).filter(|(path, _)| is_wanted(path));
         let bytes = wanted.map(|(_, bytes)| bytes).sum();
@@ -286,7 +279,6 @@ impl Engine {
             assessment,
             rest_bytes: None,
             open,
-            hidden,
             not_compared,
             has_copied_folders: left_out.has_folders,
             downloads_in_use,

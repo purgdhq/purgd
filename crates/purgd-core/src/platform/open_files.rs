@@ -10,18 +10,14 @@ use rustix::fs::makedev;
 use rustix::io::Errno;
 
 use super::mounts::{mount_holding, unescape};
-use super::{FileId, Mount, MountKind, PlatformError, id_of, on_disk, parse_mounts, read_file};
+use super::{FileId, Mount, MountKind, PlatformError, id_of, parse_mounts, read_file};
 
 /// Files on network mounts are left out: looking at one on a dead server would hang.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenFiles {
     /// Program names by open file, mapped file and working folder.
     pub in_use: BTreeMap<FileId, BTreeSet<String>>,
-    /// How much space the open files take that no folder has a name for any more.
-    pub deleted: BTreeMap<FileId, u64>,
-    /// Usually because they belong to another user or run in a container.
-    pub incomplete: usize,
-    /// Those of them that belong to this user, by name. `systemd --user` always does.
+    /// Programs of this user that couldn't be read, by name. `systemd --user` always does.
     pub unchecked: BTreeSet<String>,
 }
 
@@ -64,12 +60,11 @@ impl OpenFiles {
             match result {
                 Ok(()) => {}
                 Err(e) if is_gone(&e) || !dir.exists() => {}
-                Err(_) => {
-                    found.incomplete += 1;
-                    if belongs_to(&dir, user) {
-                        found.unchecked.insert(name_of(&dir).unwrap_or_default());
-                    }
+                Err(_) if belongs_to(&dir, user) => {
+                    found.unchecked.insert(name_of(&dir).unwrap_or_default());
                 }
+                // Of others, or in a container.
+                Err(_) => {}
             }
         }
         Ok(found)
@@ -126,9 +121,6 @@ impl OpenFiles {
         if can_stat(program.any_mount(|mount| Some(mount.id) == id))? {
             // Follows the link on purpose: here it leads to the open file itself.
             let meta = fs::metadata(&link)?;
-            if meta.is_file() && meta.nlink() == 0 {
-                self.deleted.insert(id_of(&meta), on_disk(&meta));
-            }
             self.add(id_of(&meta), program);
         }
         Ok(())

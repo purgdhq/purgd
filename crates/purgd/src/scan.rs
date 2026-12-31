@@ -10,7 +10,7 @@ use crate::list::{End, List};
 use crate::screen::{
     Line, Screen, bold, dim, green, look_first, next, plain, width_of_line, yellow,
 };
-use crate::text::{count, size};
+use crate::text::{count, names, size};
 use get::took;
 pub use get::{end_if_stopped, find_one, in_progress, last_scan, progress, scan_now};
 
@@ -114,8 +114,25 @@ pub fn command(verb: &str, found: &Found, screen: &Screen) -> String {
     }
 }
 
+/// Safety rule 4: programs that can have files open without purgd knowing.
+pub fn unchecked(report: &Report) -> String {
+    let programs: Vec<_> = report.unchecked.iter().cloned().collect();
+    let who = match &programs[..] {
+        [only] => format!("{only} has open."),
+        all => {
+            let names = names(all, all.len(), " and ");
+            format!("{} background programs have open: {names}.", all.len())
+        }
+    };
+    format!("purgd can't see which files {who}")
+}
+
 /// The end of a scan.
 fn advise(found: &Found, report: &Report, screen: &mut Screen) {
+    if screen.options.verbose && !report.unchecked.is_empty() {
+        let lines = screen.page(&[vec![vec![dim(unchecked(report))]]]);
+        screen.print_all(lines);
+    }
     let clean = command("clean", found, screen);
     if report.safe.items > 0 {
         screen.advise_free(next, report.safe.bytes, &clean);

@@ -14,7 +14,6 @@ use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, Size, Verdict};
 use crate::clean::CANNOT_READ;
 use crate::downloads::InUse;
 use crate::failure::shown;
-use crate::hidden::Hidden;
 use crate::platform::id_of;
 use crate::store::SavedScan;
 use crate::unknown::{self, HAS_TO_STAY, Lock, ONLY_INSIDE, UNREAD};
@@ -86,7 +85,6 @@ pub struct Report<'f> {
     pub unchecked: &'f BTreeSet<String>,
     /// How many places couldn't be read, also those in private folders.
     pub unreadable: usize,
-    pub hidden: &'f Hidden,
     /// How many files may have a copy, but weren't compared.
     pub not_compared: usize,
     #[serde(skip)]
@@ -252,7 +250,6 @@ impl Found<'_> {
             kept_bytes: home.saturating_sub(safe.bytes + review.bytes + duplicates.bytes + trash),
             unchecked: &self.open.unchecked,
             unreadable: self.scan.unreadable.len() + self.scan.unreadable_sensitive,
-            hidden: &self.hidden,
             not_compared: self.not_compared,
             downloads_in_use: &self.downloads_in_use,
             catalog: &self.engine.catalog,
@@ -310,7 +307,6 @@ impl Found<'_> {
             time: (self.engine.now)(),
             knowledge: self.engine.catalog.fingerprint(),
             items: items.chain(&self.assessment.pins).cloned().collect(),
-            hidden: self.hidden.clone(),
             rest_bytes: report.rest_bytes.unwrap_or_default(),
         })?;
         if self.folder.as_os_str().is_empty() {

@@ -11,7 +11,6 @@ pub mod downloads;
 pub mod dpkg;
 pub mod engine;
 mod failure;
-pub mod hidden;
 mod key_file;
 pub mod leftovers;
 mod names;

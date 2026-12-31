@@ -272,7 +272,6 @@ fn files_in_use_from_a_fake_proc() {
         fs::write(proc.root().join(format!("{pid}/status")), status).unwrap();
     }
     let open = OpenFiles::read(&proc.root()).unwrap();
-    assert_eq!(open.incomplete, 5);
     assert_eq!(open.unchecked, BTreeSet::from(["p30".to_owned()]));
     for name in ["open", "work", "btrfs/lib", "gone (deleted)"] {
         assert_eq!(users(&open, id(name)), "p10 p20", "{name}");

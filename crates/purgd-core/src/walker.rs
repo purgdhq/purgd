@@ -157,9 +157,6 @@ pub struct Scan {
     pub(crate) passed: HashSet<u32>,
     /// Files that a program has open, with the folder they are in.
     pub(crate) open: Vec<(u32, FileId)>,
-    /// A folder is in here for each one that this user may not open: itself, or the sensitive one
-    /// that it is in.
-    pub refused: Vec<u32>,
     /// By device and inode. Their space is only free again once all names are gone. Some systems
     /// have millions, so little is kept.
     pub(crate) links: HashMap<u64, HashMap<u64, Link>>,

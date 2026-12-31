@@ -2,27 +2,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use purgd_core::assess::Finding;
 use purgd_core::catalog::{Clean, Verdict};
-use purgd_core::engine::Row::Around;
-use purgd_core::engine::{Details, Engine, Failure, Group, Item, Report, quote};
+use purgd_core::engine::{Details, Engine, Failure, Group, Item, quote};
 use serde_json::{Value, json};
 
 use crate::Outcome;
 use crate::card::card;
 use crate::clean::old_scan;
-use crate::scan::{find_one, in_progress, last_scan, progress};
-use crate::screen::rows::{Columns, Place, Row, START, room_for_names};
-use crate::screen::{FEW, Line, Screen, Span, bold, dim, look_first, next, plain, yellow};
-use crate::text::{count, names, width_of};
-use crate::{duplicates, hidden};
+use crate::duplicates;
+use crate::scan::{find_one, in_progress, progress};
+use crate::screen::{FEW, Screen, Span, look_first, next, plain};
+use crate::text::count;
 
 pub fn explain(engine: &Engine, screen: &mut Screen, text: Option<&str>) -> Outcome {
-    // Folders with these names are `./hidden` and `./duplicates`.
-    let text = match text {
-        None => return stays(engine, screen),
-        Some("hidden") => return hidden::explain(engine, screen),
-        Some(duplicates::NAME) => return duplicates::explain(engine, screen),
-        Some(text) => text,
+    let Some(text) = text else {
+        let error = "Name an item: purgd explain npm-cache";
+        return Err(Failure::new(error, ""));
     };
+    // A folder with this name is `./duplicates`.
+    if text == duplicates::NAME {
+        return duplicates::explain(engine, screen);
+    }
     let (found, at) = find_one(engine, screen, text)?;
     let report = found.report();
     let item = &report.items[at];
@@ -87,111 +86,6 @@ pub fn used_by(finding: &Finding) -> String {
         many if many > FEW => count(many, "program"),
         _ => programs.join(", "),
     }
-}
-
-/// What a command can free, and how much the rest is.
-fn stays(engine: &Engine, screen: &mut Screen) -> Outcome {
-    let found = last_scan(engine, screen, None, false)?;
-    let report = found.report();
-    let system = report.in_group(Group::System).into_iter();
-    let commands = system.map(|i| &report.items[i]).filter(|item| {
-        let Finding { entry, freed, .. } = item.finding;
-        entry.tool_command.is_some() && *freed > 0
-    });
-    let commands: Vec<_> = commands.collect();
-    if screen.options.json {
-        screen.json(&json!({
-            "commands": commands,
-            "rest_bytes": report.rest_bytes,
-            "hidden": report.hidden,
-            "unchecked": report.unchecked,
-        }));
-        return Ok(true);
-    }
-    let row = |mark, bytes, name: &str, last: &str| Row {
-        mark,
-        bytes,
-        place: Place::default(),
-        name: name.to_owned(),
-        last: last.to_owned(),
-        is_kept: false,
-    };
-    let rows = found.grouped(&report, &report.choose(&[], true).items);
-    let rest = match found.rest(&report, &rows) {
-        Some(Around(all)) => all.finding.freed,
-        _ => 0,
-    };
-    let freed = commands.iter().map(|item| item.finding.freed);
-    let rest = rest.saturating_sub(freed.sum());
-    let commands = commands.iter().map(|item| {
-        let Finding { entry, freed, .. } = item.finding;
-        let mark = match item.finding.verdict {
-            Verdict::Review => yellow(" ! "),
-            _ => plain(""),
-        };
-        let command = entry.tool_command.as_deref().unwrap_or_default();
-        row(mark, *freed, &entry.name, command)
-    });
-    let commands: Vec<_> = commands.collect();
-    let mut stays = vec![row(plain(""), rest, "System and apps", "")];
-    if hidden::is_worth_showing(report.hidden) {
-        let bytes = hidden::bytes(report.hidden);
-        stays.push(row(plain(""), bytes, "Hidden", "purgd explain hidden"));
-    }
-    let all = || commands.iter().chain(&stays);
-    let widest = all().map(|row| width_of(&row.name)).max().unwrap_or(0);
-    // Names are whole, so only commands that fit beside them are in the column.
-    let room = room_for_names(screen).saturating_sub(widest + 4);
-    let last = all().map(|row| width_of(&row.last));
-    let last = last.filter(|width| screen.is_piped() || *width <= room);
-    let columns = Columns::with_both(widest, last.max().unwrap_or(0), screen);
-    let mut lines = old_scan(engine, &found);
-    for (title, rows) in [
-        ("You can free this with a command", commands),
-        ("The rest stays", stays),
-    ] {
-        if !rows.is_empty() {
-            lines.extend([Vec::new(), vec![plain("   "), bold(title)]]);
-            let rows = rows.into_iter();
-            lines.extend(rows.flat_map(|row| with_command(row, &columns, screen)));
-        }
-    }
-    lines.extend(screen.page(&[unchecked(&report, screen)]));
-    screen.print_all(lines);
-    Ok(true)
-}
-
-/// People paste the command, so it is never shortened. Without room it is below.
-fn with_command(mut row: Row, columns: &Columns, screen: &Screen) -> Vec<Line> {
-    if columns.has_room(&row.last) {
-        return vec![columns.row(false, row)];
-    }
-    let command = vec![plain(" ".repeat(START)), dim(std::mem::take(&mut row.last))];
-    let command = screen.fold(command, screen.width.saturating_sub(1));
-    [vec![columns.row(false, row)], command].concat()
-}
-
-/// Safety rule 4: programs that can have files open without purgd knowing.
-pub fn unchecked(report: &Report, screen: &Screen) -> Vec<Line> {
-    if report.unchecked.is_empty() {
-        return Vec::new();
-    }
-    let programs: Vec<_> = report.unchecked.iter().cloned().collect();
-    // Some are only named by what they do, such as "(sd-pam)".
-    let example = programs.iter().find(|name| !name.starts_with('('));
-    let example = example.unwrap_or(&programs[0]);
-    let who = match programs.len() {
-        1 => format!("{example} has open."),
-        many => {
-            let all = match screen.options.verbose {
-                true => format!(": {}.", names(&programs, many, " and ")),
-                false => format!(", such as {example}. All names: purgd explain -v"),
-            };
-            format!("{many} background programs have open{all}")
-        }
-    };
-    let text = format!("purgd can't see which files {who}");
-    vec![vec![dim(text)]]
 }
 
 /// Only takes time for a possible copy.

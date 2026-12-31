@@ -97,7 +97,6 @@ impl List<'_> {
             _ if self.last_title.is_empty() => "",
             (What::Shared(shared), _) => &shared.when,
             (_, Some(Holds::Duplicates)) => COMMAND,
-            (_, Some(Holds::Rest)) if self.tree.report.is_everything() => "purgd explain",
             (_, Some(Holds::InUse)) if is_open => "Used by",
             (_, Some(Holds::Rest | Holds::InUse)) => "",
             (_, Some(Holds::Copies)) => &format!("{} copies", self.tree.members(i).len()),

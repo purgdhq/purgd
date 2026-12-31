@@ -35,23 +35,10 @@ pub struct Mount {
     pub duplicate_of: Option<PathBuf>,
 }
 
-/// How full a filesystem is, in bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Space {
-    pub used: u64,
-    /// Free, but only for root.
-    pub reserved: u64,
-    /// Free for everyone.
-    pub available: u64,
-}
-
-pub fn space(path: &Path) -> Option<Space> {
+/// How much of the filesystem at this path is used, in bytes.
+pub fn used_on(path: &Path) -> Option<u64> {
     let disk = rustix::fs::statvfs(path).ok()?;
-    Some(Space {
-        used: disk.f_blocks.saturating_sub(disk.f_bfree) * disk.f_frsize,
-        reserved: disk.f_bfree.saturating_sub(disk.f_bavail) * disk.f_frsize,
-        available: disk.f_bavail * disk.f_frsize,
-    })
+    Some(disk.f_blocks.saturating_sub(disk.f_bfree) * disk.f_frsize)
 }
 
 impl Mount {

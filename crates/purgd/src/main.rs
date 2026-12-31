@@ -4,7 +4,6 @@ mod card;
 mod clean;
 mod duplicates;
 mod explain;
-mod hidden;
 mod history;
 #[cfg(test)]
 mod install_tests;
@@ -68,9 +67,9 @@ enum Command {
         /// Only this folder. Without one, everything
         folder: Option<String>,
     },
-    /// What an item is, or what stays and why
+    /// What an item is, and what happens if it goes
     Explain {
-        /// Its name or path from `purgd scan`, or `hidden` for hidden space
+        /// Its name or path from `purgd scan`
         item: Option<String>,
     },
     /// Plan, confirm, move to the Trash
@@ -239,7 +238,7 @@ First time here
 
 Commands
   scan [folder]                what takes space, and what of it can go
-  explain [item]               what it is, or what stays and why
+  explain <item>               what it is, and what happens if it goes
   clean [item…]                choose, confirm, move to the Trash
   clean -y, --yes              move all Safe items without asking
   clean -s, --scan             scan first, instead of using your last scan

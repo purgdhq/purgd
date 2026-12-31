@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use purgd_core::clean::Step;
 use purgd_core::engine::{Engine, Group};
-use purgd_core::platform::{Home, Space, parse_mounts};
+use purgd_core::platform::{Home, parse_mounts};
 use purgd_fixtures::Fixture;
 
 /// Nothing is scanned here, so the made-up mounts can have real names.
@@ -30,17 +30,12 @@ fn every_disk_and_every_zfs_dataset_counts_once() {
     ] {
         let home = Home::new(Fixture::new().root());
         let mut engine = Engine::new(home, parse_mounts(mounts.as_bytes()).unwrap()).unwrap();
-        engine.space = |path| {
-            let used = match path.to_str()? {
+        engine.used_on = |path| {
+            Some(match path.to_str()? {
                 "/" => 1,
                 "/home" => 10,
                 "/var" => 100,
                 _ => return None,
-            };
-            Some(Space {
-                used,
-                reserved: 0,
-                available: 0,
             })
         };
         assert_eq!(engine.used().1, expected, "{mounts}");

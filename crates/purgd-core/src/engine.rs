@@ -36,9 +36,8 @@ use crate::clean::{self, Checks, Plan, Watch};
 use crate::copies;
 use crate::downloads::InUse;
 pub use crate::failure::{Failure, Reason, quote};
-use crate::hidden::Hidden;
 use crate::platform::{
-    Family, Home, Mount, MountKind, OpenFiles, PlatformError, Space, mount_holding, space,
+    Family, Home, Mount, MountKind, OpenFiles, PlatformError, mount_holding, used_on,
 };
 use crate::store::{Action, Store, StoreError};
 use crate::trash::Trash;
@@ -49,8 +48,8 @@ pub struct Engine {
     pub home: Home,
     /// Where the system is: `/`, except in tests.
     pub root: PathBuf,
-    /// Asks the system, except in tests.
-    pub space: fn(&Path) -> Option<Space>,
+    /// How much of the filesystem at a path is used. Asks the system, except in tests.
+    pub used_on: fn(&Path) -> Option<u64>,
     /// In seconds since 1970. Tests can't make a file that arrived long ago.
     pub now: fn() -> i64,
     /// In nanoseconds since 1970. Tests can't change the clock.
@@ -82,7 +81,6 @@ pub struct Found<'a> {
     /// Of the scan that found these places. A new one works it out itself.
     rest_bytes: Option<u64>,
     open: OpenFiles,
-    hidden: Hidden,
     not_compared: usize,
     /// Copies of whole folders were left out.
     has_copied_folders: bool,
@@ -103,7 +101,7 @@ impl Engine {
         Ok(Self {
             home,
             root: "/".into(),
-            space,
+            used_on,
             now,
             clock,
             open_files: OpenFiles::current,
@@ -160,9 +158,7 @@ impl Engine {
                 .entry(mount.counted_as())
                 .or_insert(&mount.mount_point);
         }
-        let used = disks
-            .values()
-            .filter_map(|path| Some((self.space)(path)?.used));
+        let used = disks.values().filter_map(|path| (self.used_on)(path));
         (home.map_or("", |mount| &mount.fs_type), used.sum())
     }
 

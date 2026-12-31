@@ -78,7 +78,6 @@ struct Found {
     markers: Vec<&'static str>,
     subvolumes: Vec<PathBuf>,
     unreadable: bool,
-    refused: bool,
 }
 
 impl Walk<'_> {
@@ -181,9 +180,8 @@ impl<'a> Walker<'a> {
                 state.busy += 1;
                 drop(state);
                 let mut found = Found::default();
-                if let Err(error) = self.read_folder(&job, &mut found) {
+                if self.read_folder(&job, &mut found).is_err() {
                     found.unreadable = true;
-                    found.refused = error.kind() == ErrorKind::PermissionDenied;
                 }
                 state = self.state.lock().unwrap();
                 state.busy -= 1;
@@ -322,9 +320,6 @@ impl State {
         self.scan.open.extend(open);
         if found.unreadable {
             self.scan.incomplete.insert(job.folder);
-        }
-        if found.refused {
-            self.scan.refused.push(job.folder);
         }
         if job.sensitive {
             self.scan.unreadable_sensitive += usize::from(found.unreadable);

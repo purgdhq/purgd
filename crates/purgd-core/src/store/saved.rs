@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use rusqlite::params;
 
 use super::{Result, Store, bytes, number};
-use crate::hidden::Hidden;
 use crate::walker::DAY;
 
 /// Where a scan found something. It never says what, as that is judged again.
@@ -20,7 +19,6 @@ pub(crate) struct SavedScan {
     /// Of [`Catalog::fingerprint`](crate::catalog::Catalog::fingerprint).
     pub knowledge: u64,
     pub items: BTreeSet<PathBuf>,
-    pub hidden: Hidden,
     pub rest_bytes: u64,
 }
 
@@ -40,15 +38,13 @@ impl Store {
             let query = format!("DELETE FROM {table} WHERE ? = x'' OR folder != x''");
             tx.execute(&query, [bytes(&scan.folder)])?;
         }
-        let hidden = serde_json::to_string(&scan.hidden).unwrap_or_default();
         tx.execute(
-            "INSERT INTO saved_scans (folder, time, knowledge, hidden, rest_bytes)
-                VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO saved_scans (folder, time, knowledge, rest_bytes)
+                VALUES (?, ?, ?, ?)",
             params![
                 bytes(&scan.folder),
                 scan.time,
                 scan.knowledge as i64,
-                hidden,
                 scan.rest_bytes as i64,
             ],
         )?;
@@ -68,17 +64,15 @@ impl Store {
         now: i64,
         knowledge: u64,
     ) -> Result<Option<SavedScan>> {
-        let query = "SELECT folder, time, hidden, knowledge, rest_bytes FROM saved_scans
+        let query = "SELECT folder, time, knowledge, rest_bytes FROM saved_scans
             ORDER BY time DESC";
         let mut query = self.db.prepare(query)?;
         let rows = query.query_map([], |row| {
-            let hidden: String = row.get(2)?;
             Ok(SavedScan {
                 folder: OsString::from_vec(row.get(0)?).into(),
                 time: row.get(1)?,
-                knowledge: number(row, 3)?,
-                hidden: serde_json::from_str(&hidden).unwrap_or_default(),
-                rest_bytes: number(row, 4)?,
+                knowledge: number(row, 2)?,
+                rest_bytes: number(row, 3)?,
                 items: BTreeSet::new(),
             })
         })?;

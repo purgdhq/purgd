@@ -349,6 +349,10 @@ impl<'v> List<'v> {
         let details = match &self.tree.nodes[i].what {
             What::Part(part) => found.explain_part(part),
             What::Around(_) | What::Shared(_) => Ok(Details::default()),
+            What::Kept(kept) => Ok(Details {
+                why_not: kept.finding.reason.clone(),
+                ..Details::default()
+            }),
             What::Item(_) | What::Best(_) => {
                 let item = found.item(self.tree.finding(i));
                 comparing(engine, screen, &item, |progress| {
@@ -453,7 +457,7 @@ impl<'v> List<'v> {
                 What::Item(item) => drop(whole.insert(*item)),
                 What::Part(part) => parts.push(&part.finding),
                 What::Best(best) => parts.push(best),
-                What::Around(_) | What::Shared(_) => {}
+                What::Around(_) | What::Shared(_) | What::Kept(_) => {}
             }
         }
         let found = self.tree.found;

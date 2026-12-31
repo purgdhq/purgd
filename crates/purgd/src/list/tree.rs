@@ -6,7 +6,7 @@ use std::mem;
 
 use purgd_core::assess::Finding;
 use purgd_core::catalog::Clean;
-use purgd_core::engine::{Around, Found, Group, Holds, Order, Part, Report, Row, Shared};
+use purgd_core::engine::{Around, Found, Group, Holds, Kept, Order, Part, Report, Row, Shared};
 use purgd_core::walker::now;
 
 use crate::outline::Outline;
@@ -20,6 +20,7 @@ pub(super) enum What<'v> {
     Around(Box<Around<'v>>),
     Best(&'v Finding<'static>),
     Shared(Box<Shared>),
+    Kept(Box<Kept>),
 }
 
 impl<'v> What<'v> {
@@ -29,6 +30,7 @@ impl<'v> What<'v> {
             Row::Around(all) => Self::Around(all),
             Row::Best(best) => Self::Best(best),
             Row::Shared(shared) => Self::Shared(shared),
+            Row::Kept(kept) => Self::Kept(kept),
         }
     }
 }
@@ -83,7 +85,7 @@ impl<'v> Tree<'v> {
                     inside = app.items.iter().map(|item| Row::Item(*item)).collect();
                 }
             }
-            Row::Best(_) | Row::Shared(_) => {}
+            Row::Best(_) | Row::Shared(_) | Row::Kept(_) => {}
         }
         // Copies and what is in use are only to pick, or to look at.
         let is_plain = matches!(&row, Row::Around(all) if all.holds != Holds::Kind);
@@ -110,7 +112,7 @@ impl<'v> Tree<'v> {
             let last = match self.holds(*i) {
                 Some(Holds::InUse) => 1,
                 Some(Holds::Duplicates) => 2,
-                Some(Holds::Rest) => 3,
+                Some(Holds::Apps) => 3,
                 _ => 0,
             };
             (last, order.place(self.group(*i), self.finding(*i), now))
@@ -125,7 +127,7 @@ impl<'v> Tree<'v> {
             What::Part(_) => self.group(self.nodes[i].outer.unwrap_or_default()),
             What::Around(all) => all.group,
             What::Best(_) => Group::Review,
-            What::Shared(_) => Group::Kept,
+            What::Shared(_) | What::Kept(_) => Group::Kept,
         }
     }
 
@@ -135,6 +137,7 @@ impl<'v> Tree<'v> {
             What::Part(part) => &part.finding,
             What::Around(all) => &all.finding,
             What::Shared(shared) => &shared.finding,
+            What::Kept(kept) => &kept.finding,
             What::Best(best) => best,
         }
     }

@@ -25,7 +25,7 @@ pub use self::history::{History, Run};
 pub use self::parts::Part;
 pub use self::remove::Leaver;
 pub use self::report::{Group, Item, Report, Rule, Sum};
-pub use self::rows::{Around, Holds, Row, SMALL, Shared};
+pub use self::rows::{Around, Holds, Kept, Row, SMALL, Shared};
 pub use self::scan::Progress;
 pub use self::trash::Trashed;
 pub use self::update::Version;
@@ -78,8 +78,6 @@ pub struct Found<'a> {
     began: i64,
     bytes: u64,
     assessment: Assessment<'a>,
-    /// Of the scan that found these places. A new one works it out itself.
-    rest_bytes: Option<u64>,
     open: OpenFiles,
     not_compared: usize,
     /// Copies of whole folders were left out.

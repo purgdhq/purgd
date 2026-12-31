@@ -59,8 +59,7 @@ pub(crate) fn lock(path: &Path, catalog: &Catalog) -> Option<Lock> {
     let Ok(inside) = path.strip_prefix(&catalog.home) else {
         return Some(Lock::for_all("it is outside your home folder", OUTSIDE));
     };
-    let mut places = catalog.app_places.iter();
-    let is_of_app = inside.iter().any(is_hidden) || places.any(|place| path.starts_with(place));
+    let is_of_app = is_of_app(path, inside, catalog);
     let mut places = catalog.app_places.iter();
     if places.any(|place| place.starts_with(path)) || inside.as_os_str().is_empty() {
         let lock = Lock::new(ONLY_INSIDE, "It holds the data of your apps.");
@@ -83,6 +82,29 @@ pub(crate) fn lock(path: &Path, catalog: &Catalog) -> Option<Lock> {
         return Some(Lock::new(HAS_TO_STAY, why));
     }
     None
+}
+
+/// Hidden, or where apps keep their data. `inside` is the path from the home.
+fn is_of_app(path: &Path, inside: &Path, catalog: &Catalog) -> bool {
+    let mut places = catalog.app_places.iter();
+    inside.iter().any(is_hidden) || places.any(|place| path.starts_with(place))
+}
+
+/// The outermost folder around this that is of one app: of `~/.config/Code/logs`, it is
+/// `~/.config/Code`. `None` if no app has it.
+pub(crate) fn app_folder<'p>(path: &'p Path, catalog: &Catalog) -> Option<&'p Path> {
+    let inside = path.strip_prefix(&catalog.home).ok()?;
+    if !is_of_app(path, inside, catalog) {
+        return None;
+    }
+    let is_one = |folder: &&Path| {
+        let mut places = catalog.app_places.iter();
+        let inside = folder.strip_prefix(&catalog.home).unwrap_or(folder);
+        is_of_app(folder, inside, catalog) && !places.any(|place| place.starts_with(folder))
+    };
+    let folders = path.ancestors().take(inside.iter().count());
+    // A rule of the user can be about a place of all apps.
+    Some(folders.filter(is_one).last().unwrap_or(path))
 }
 
 /// What a look is about, which decides what gets a row besides what purgd knows.

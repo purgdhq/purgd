@@ -276,7 +276,9 @@ fn a_saved_scan_and_one_alone_say_the_same() {
     let only = engine.scan_folder(&node, &|_| {}).unwrap();
     assert!(old_in(&only).iter().all(|name| name != "v18.1.0"));
     write(&pin, "18");
-    assert!(old_in(&engine.saved(None).unwrap().unwrap()).is_empty());
+    let saved = old_in(&engine.saved(None).unwrap().unwrap());
+    assert_eq!(saved, ["v20.1.0"]);
+    assert_eq!(saved, old_in(&scan(&engine)));
 }
 
 #[test]

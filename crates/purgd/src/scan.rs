@@ -47,14 +47,13 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
         let choice = report.choose(&[], true);
         let (items, ticked) = (&choice.items, &choice.ticked);
         let mut rows = found.grouped(&report, items);
-        let rest = found.rest(&report, &rows);
         rows.extend(
             [found.in_use(&report), found.duplicates(&report)]
                 .into_iter()
                 .flatten(),
         );
         if !rows.is_empty() {
-            rows.extend(rest);
+            rows.extend(found.kept_by_apps(&report));
         }
         let mut list = List::new(&found, &report, rows, ticked, folder.is_some());
         let trash = in_trash(&report);

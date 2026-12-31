@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use serde::Serialize;
 
 use super::find::{find, slug, starts_with_words};
-use super::{Failure, Found, Order, Reason, Result, SMALL};
+use super::{Failure, Found, Reason, Result, SMALL};
 use crate::assess::{About, Finding, Source};
 use crate::catalog::{BUILT_IN, Catalog, Clean, Entry, Size, Verdict};
 use crate::clean::CANNOT_READ;
@@ -75,9 +75,6 @@ pub struct Report<'f> {
     pub duplicates: Sum,
     /// Only what the user can decide about: some of it can be ticked.
     pub unknown: Sum,
-    /// What is in no row and not in the Trash. `None` if only a part of what a scan found was looked
-    /// at again.
-    pub rest_bytes: Option<u64>,
     pub trash_bytes: u64,
     /// Everything else in the home.
     pub kept_bytes: u64,
@@ -238,14 +235,13 @@ impl Found<'_> {
         let home = size(&self.engine.home.path).unwrap_or(0);
         let trash_path = self.engine.home.data().join("Trash");
         let trash = size(&trash_path).unwrap_or(0);
-        let mut report = Report {
+        Report {
             scanned_bytes: self.bytes,
             seconds: self.seconds,
             safe,
             review,
             duplicates,
             unknown: sum(Group::Unknown),
-            rest_bytes: self.rest_bytes,
             trash_bytes: trash,
             kept_bytes: home.saturating_sub(safe.bytes + review.bytes + duplicates.bytes + trash),
             unchecked: &self.open.unchecked,
@@ -258,31 +254,7 @@ impl Found<'_> {
                 .iter()
                 .position(|item| item.finding.path == trash_path),
             items,
-        };
-        if self.saved.is_none() {
-            report.rest_bytes = Some(self.rest_bytes(&report));
         }
-        report
-    }
-
-    fn rest_bytes(&self, report: &Report) -> u64 {
-        let rows = [
-            report.rows(Order::Largest),
-            report.copies(),
-            report.in_use(),
-        ]
-        .concat();
-        let rows: BTreeSet<_> = rows.into_iter().chain(report.trash).collect();
-        // The folder that a copy is in counts it too.
-        let counts_twice = |finding: &Finding| {
-            let outer = finding.outer.filter(|outer| rows.contains(outer));
-            finding.source == Source::Copy
-                && outer.is_some_and(|outer| !report.items[outer].finding.is_main_folder())
-        };
-        let shown = rows.iter().map(|i| report.items[*i].finding);
-        let shown = shown.filter(|finding| !counts_twice(finding));
-        let shown = shown.map(|finding| finding.freed);
-        self.bytes.saturating_sub(shown.sum())
     }
 
     fn sum(&self, places: Vec<usize>) -> Sum {
@@ -299,15 +271,19 @@ impl Found<'_> {
             return Ok(());
         }
         let store = self.engine.store()?;
-        let findings = self.assessment.findings.iter();
-        let items = findings.filter(|found| !found.verdict.stays() || found.is_main_folder());
-        let items = items.map(|finding| &finding.path);
+        let items = report.items.iter().enumerate().filter(|(i, item)| {
+            let is_kept = !item.is_small() && Some(*i) != report.trash;
+            let is_of_app = || unknown::app_folder(&item.finding.path, &self.engine.catalog);
+            !item.finding.verdict.stays()
+                || item.finding.is_main_folder()
+                || is_kept && is_of_app().is_some()
+        });
+        let items = items.map(|(_, item)| &item.finding.path);
         store.save_scan(&SavedScan {
             folder: self.folder.clone(),
             time: (self.engine.now)(),
             knowledge: self.engine.catalog.fingerprint(),
             items: items.chain(&self.assessment.pins).cloned().collect(),
-            rest_bytes: report.rest_bytes.unwrap_or_default(),
         })?;
         if self.folder.as_os_str().is_empty() {
             let (_, used) = self.engine.used();

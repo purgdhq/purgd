@@ -151,6 +151,11 @@ fn protected(root: &Path) -> io::Result<BTreeSet<String>> {
     Ok(names)
 }
 
+/// Whether this system only changes as a whole.
+pub(super) fn is_fixed(root: &Path) -> bool {
+    root.join("run/ostree-booted").exists()
+}
+
 pub(super) fn leaving(
     app: &App,
     place: (&Installed, &Path, &OpenFiles),
@@ -158,7 +163,7 @@ pub(super) fn leaving(
     stop: &AtomicBool,
 ) -> Result<Leaving> {
     let (App { name, package, .. }, root) = (app, place.1);
-    if root.join("run/ostree-booted").exists() {
+    if is_fixed(root) {
         let error = format!("{name} can't be removed: this system only changes as a whole.");
         let command = format!("rpm-ostree uninstall {package}");
         return Err(Failure::with_command(error, "Remove it yourself.", command));

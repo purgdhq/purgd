@@ -98,7 +98,8 @@ impl List<'_> {
             (What::Shared(shared), _) => &shared.when,
             (_, Some(Holds::Duplicates)) => COMMAND,
             (_, Some(Holds::InUse)) if is_open => "Used by",
-            (_, Some(Holds::Rest | Holds::InUse)) => "",
+            (What::Kept(kept), _) => kept.command.as_deref().unwrap_or_default(),
+            (_, Some(Holds::Apps | Holds::InUse)) => "",
             (_, Some(Holds::Copies)) => &format!("{} copies", self.tree.members(i).len()),
             _ if self.tree.is_in_use(i) => return Last::Text(used_by(self.tree.finding(i))),
             _ if self.tree.held_by(i) == Some(Holds::Copies) => {
@@ -200,7 +201,8 @@ impl List<'_> {
                 &format!("{} files that look the same", self.tree.members(i).len())
             }
             (_, Some(Holds::Kind)) => &self.names_inside(i, screen),
-            (What::Shared(_), _) | (_, Some(_)) => &*finding.entry.what,
+            (What::Kept(_), _) if !finding.path.as_os_str().is_empty() => "",
+            (What::Shared(_) | What::Kept(_), _) | (_, Some(_)) => &*finding.entry.what,
             _ => "",
         };
         if !text.is_empty() {
@@ -282,10 +284,15 @@ impl List<'_> {
                 ..self.row(i, &going, &columns, screen)
             };
             let (row, finding) = (columns.row(false, row), self.tree.finding(i));
-            match finding.path.as_os_str().is_empty() {
-                true => vec![row],
-                false => screen.row_with_path(row, &screen.tidy(&finding.path)),
-            }
+            let place = match (
+                &self.tree.nodes[i].what,
+                finding.path.as_os_str().is_empty(),
+            ) {
+                (What::Kept(_), true) => finding.entry.what.clone(),
+                (_, true) => return vec![row],
+                _ => screen.tidy(&finding.path),
+            };
+            screen.row_with_path(row, &place)
         });
         let titles = columns.titles(self.title, self.last_title, self.sorted_by());
         [titles].into_iter().chain(rows).collect()

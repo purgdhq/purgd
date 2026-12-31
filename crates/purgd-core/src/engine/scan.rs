@@ -94,7 +94,6 @@ impl Engine {
         };
         let mut found = self.look_at(items, Some(pins), show, &|_| {})?;
         (found.folder, found.saved) = (folder, Some(saved.time));
-        found.rest_bytes = (saved.folder == found.folder).then_some(saved.rest_bytes);
         Ok(Some(found))
     }
 
@@ -277,7 +276,6 @@ impl Engine {
             began,
             bytes,
             assessment,
-            rest_bytes: None,
             open,
             not_compared,
             has_copied_folders: left_out.has_folders,

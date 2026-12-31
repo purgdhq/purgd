@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use common::{days_ago, engine, home, moved, write_rules};
 use purgd_core::assess::Source;
 use purgd_core::clean::Plan;
-use purgd_core::engine::{Engine, Found, Group, Item, Order, Part, Report};
+use purgd_core::engine::{Engine, Found, Group, Item, Order, Part, Report, Row, SMALL};
 use purgd_core::platform::{Home, parse_mounts};
 use purgd_fixtures::Fixture;
 
@@ -134,7 +134,8 @@ fn the_rows_add_up_to_what_was_scanned() {
         .hardlink("me/Spiele/again", "me/Videos/film.mkv")
         .hardlink("me/dev/again", "me/Spiele/two/a");
     let (engine, home) = (engine(&fixture), home(&fixture));
-    for folder in [None, Some(&home), Some(&home.join("dev"))] {
+    // What two of them share is in no row.
+    for (folder, shared) in [(None, 70), (Some(&home), 70), (Some(&home.join("dev")), 20)] {
         let found = match folder {
             Some(folder) => engine.scan_folder(folder, &|_| {}),
             None => engine.scan(&|_| {}),
@@ -142,9 +143,15 @@ fn the_rows_add_up_to_what_was_scanned() {
         let found = found.unwrap();
         let report = found.report();
         let rows = report.rows(Order::Largest).into_iter();
-        let sum: u64 = rows.map(|i| report.items[i].finding.freed).sum();
-        let rest = report.rest_bytes.unwrap();
-        assert_eq!(sum + rest, report.scanned_bytes, "{folder:?}");
+        let rows: u64 = rows.map(|i| report.items[i].finding.freed).sum();
+        let kept = match found.kept_by_apps(&report) {
+            Some(Row::Around(kept)) => kept.finding.freed,
+            _ => 0,
+        };
+        let left = report.scanned_bytes - rows - kept;
+        // Only what is too small for a row is left.
+        let small = left.checked_sub(shared * PART).expect("counted twice");
+        assert!(small < SMALL, "{folder:?}: {small}");
     }
 }
 
@@ -614,10 +621,8 @@ fn a_list_of_downloads_is_like_downloads_opened() {
     assert_eq!(names, expected);
     assert_eq!(report.duplicates.items, 1);
     let sum: u64 = rows.iter().map(|i| report.items[*i].finding.freed).sum();
-    assert_eq!(
-        sum + report.duplicates.bytes + report.rest_bytes.unwrap(),
-        report.scanned_bytes
-    );
+    let left = report.scanned_bytes - sum - report.duplicates.bytes;
+    assert!(left < SMALL, "{left}");
 }
 
 #[test]
@@ -636,14 +641,10 @@ fn a_saved_scan_has_the_same_rows() {
     found.save(&found.report()).unwrap();
     let saved = engine.saved(None).unwrap().unwrap();
     assert_eq!(show(&saved), show(&found));
-    let bytes = found.report().rest_bytes;
-    assert!(bytes.is_some() && saved.report().rest_bytes == bytes);
     let inside = Some(home.join("Spiele"));
     let saved = engine.saved(inside.as_deref()).unwrap().unwrap();
     let names: Vec<_> = show(&saved).into_iter().map(|(path, ..)| path).collect();
     assert_eq!(names, ["Spiele/one", "Spiele/two"]);
-    // How much is left in one folder wasn't saved.
-    assert!(saved.report().rest_bytes.is_none());
     // The scan of one folder only saved what is in it.
     for folder in ["Spiele", "Videos"] {
         let folder = home.join(folder);

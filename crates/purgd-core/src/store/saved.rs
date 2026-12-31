@@ -19,7 +19,6 @@ pub(crate) struct SavedScan {
     /// Of [`Catalog::fingerprint`](crate::catalog::Catalog::fingerprint).
     pub knowledge: u64,
     pub items: BTreeSet<PathBuf>,
-    pub rest_bytes: u64,
 }
 
 impl SavedScan {
@@ -39,14 +38,8 @@ impl Store {
             tx.execute(&query, [bytes(&scan.folder)])?;
         }
         tx.execute(
-            "INSERT INTO saved_scans (folder, time, knowledge, rest_bytes)
-                VALUES (?, ?, ?, ?)",
-            params![
-                bytes(&scan.folder),
-                scan.time,
-                scan.knowledge as i64,
-                scan.rest_bytes as i64,
-            ],
+            "INSERT INTO saved_scans (folder, time, knowledge) VALUES (?, ?, ?)",
+            params![bytes(&scan.folder), scan.time, scan.knowledge as i64,],
         )?;
         let mut add = tx.prepare("INSERT OR REPLACE INTO places VALUES (?, ?)")?;
         for path in &scan.items {
@@ -64,7 +57,7 @@ impl Store {
         now: i64,
         knowledge: u64,
     ) -> Result<Option<SavedScan>> {
-        let query = "SELECT folder, time, knowledge, rest_bytes FROM saved_scans
+        let query = "SELECT folder, time, knowledge FROM saved_scans
             ORDER BY time DESC";
         let mut query = self.db.prepare(query)?;
         let rows = query.query_map([], |row| {
@@ -72,7 +65,6 @@ impl Store {
                 folder: OsString::from_vec(row.get(0)?).into(),
                 time: row.get(1)?,
                 knowledge: number(row, 2)?,
-                rest_bytes: number(row, 3)?,
                 items: BTreeSet::new(),
             })
         })?;

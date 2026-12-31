@@ -25,6 +25,7 @@ use crate::clean::{Watch, check_unused};
 use crate::dpkg::Status;
 use crate::failure::{Failure, Reason, quote};
 use crate::key_file::KeyFile;
+use crate::leftovers::is_plain;
 use crate::platform::{Home, Mount, OpenFiles, PlatformError, entries};
 use crate::run::{Ended, as_root};
 use crate::walker::{Scan, Walk};
@@ -398,25 +399,60 @@ impl Installed {
         gone.collect()
     }
 
+    /// Whether a folder with this name is of this app and of no other.
+    fn is_own(&self, app: &App, name: &OsStr) -> bool {
+        let (id, name) = (app.id(), name.to_string_lossy().to_lowercase());
+        let owners = self.owners.get(&name).into_iter().flatten();
+        app.names.contains(&name) && owners.into_iter().all(|owner| *owner == id)
+    }
+
+    /// The app that has this folder, if that is certain. The other way round than `folders`.
+    pub fn app_of(&self, folder: &Path, computer: Computer) -> Option<&App> {
+        let (place, name) = (folder.parent()?, folder.file_name()?);
+        let home = &computer.home.path;
+        let mut apps = self.apps.iter();
+        if place == home.join(".var/app") {
+            return apps.find(|app| {
+                let is_flatpak = matches!(app.tool, Tool::Flatpak | Tool::FlatpakUser);
+                is_flatpak && name == &*app.package && !flatpak::is_elsewhere(app, computer)
+            });
+        } else if place == home.join("snap") {
+            return apps.find(|app| app.tool == Tool::Snap && name == &*app.package);
+        }
+        let is_place = computer.catalog.app_places.iter().any(|one| one == place);
+        apps.find(|app| is_place && self.is_own(app, name))
+    }
+
+    /// What removes this app, as short as it is clear. `None` if purgd can't.
+    pub fn command(&self, app: &App, root: &Path) -> Option<String> {
+        let is_fixed = app.tool == Tool::Dnf && dnf::is_fixed(root);
+        let needs_password = !matches!(app.tool, Tool::AppImage | Tool::FlatpakUser);
+        if is_fixed || needs_password && can_ask(app, root).is_err() {
+            return None;
+        }
+        let is_clear = |name: &String| {
+            let mut called = self.apps.iter().filter(|other| other.is_called(name));
+            is_plain(name) && called.all(|other| other.id() == app.id())
+        };
+        let mut names = [app.name.to_lowercase(), app.package.clone()].into_iter();
+        let name = names.find(is_clear).unwrap_or_else(|| app.id());
+        Some(format!("purgd remove {}", quote(&name)))
+    }
+
     /// The folders in the home that are of this app and of no other.
     pub fn folders(&self, app: &App, computer: Computer) -> Vec<Folder> {
         let home = computer.home;
         if matches!(app.tool, Tool::Flatpak | Tool::FlatpakUser) {
             return flatpak::folder(app, computer).into_iter().collect();
         }
-        let id = app.id();
-        let is_own = |name: &OsStr| {
-            let name = name.to_string_lossy().to_lowercase();
-            let owners = self.owners.get(&name).into_iter().flatten();
-            app.names.contains(&name) && owners.into_iter().all(|owner| *owner == id)
-        };
         // In these, Flatpak and Snap say whose a folder is.
         let others = [".var/app", "snap"].map(|place| home.path.join(place));
         let places = computer.catalog.app_places.iter();
         let places = places.filter(|place| !others.contains(place));
         let folders = places.flat_map(|place| {
             let own = entries(place).filter(|entry| {
-                entry.file_type().is_ok_and(|kind| kind.is_dir()) && is_own(&entry.file_name())
+                entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    && self.is_own(app, &entry.file_name())
             });
             own.map(|entry| Folder {
                 path: entry.path(),

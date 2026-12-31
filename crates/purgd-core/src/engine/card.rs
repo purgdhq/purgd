@@ -77,7 +77,7 @@ pub struct HiddenInside {
     pub has_git: bool,
 }
 
-/// As the scan saw it, since there can be millions of files in what purgd doesn't know.
+/// As the scan saw it, since there can be millions of files in it.
 fn seen_in_use(finding: &Finding) -> Option<Reason> {
     Reason::in_use(&finding.in_use)
 }
@@ -108,9 +108,9 @@ impl Found<'_> {
             ..Details::default()
         };
         if finding.source == Source::Unknown {
-            details.in_use = seen_in_use(finding);
             details.hidden_inside = self.hidden_inside(&finding.path)?;
-        } else if item.group == Group::App {
+        }
+        if finding.about.is_some() || item.group == Group::App {
             details.in_use = seen_in_use(finding);
         } else if !matches!(item.group, Group::Kept | Group::System) {
             let watch = Watch {

@@ -425,37 +425,6 @@ what = "Temporary files that are kept when you restart"
 if-removed = "Programs that are running may lose their work. The system removes old files here by itself"
 comes-back = false
 
-[[entry]]
-name = "Old system logs"
-path = "/var/log/*.gz"
-verdict = "review"
-what = "Older messages from the system and its services. The system removes these by itself after a while"
-if-removed = "You can't look up older problems any more"
-comes-back = false
-clean = "tool"
-tool-command = "sudo rm /var/log/*.gz"
-
-[[entry]]
-name = "Old system logs"
-path = "/var/log/*.1"
-verdict = "review"
-what = "Older messages from the system and its services. The system removes these by itself after a while"
-if-removed = "You can't look up older problems any more"
-comes-back = false
-clean = "tool"
-tool-command = "sudo rm /var/log/*.1"
-
-# Fedora and others put the date in the name.
-[[entry]]
-name = "Old system logs"
-path = "/var/log/*-20*"
-verdict = "review"
-what = "Older messages from the system and its services. The system removes these by itself after a while"
-if-removed = "You can't look up older problems any more"
-comes-back = false
-clean = "tool"
-tool-command = "sudo rm /var/log/*-20*"
-
 # ---- System: containers and virtual machines ----
 
 [[entry]]

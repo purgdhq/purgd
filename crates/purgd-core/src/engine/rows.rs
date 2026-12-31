@@ -2,12 +2,16 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::{Found, Group, Report};
+use super::{App, Found, Group, Item, Report};
+use crate::apps::Installed;
 use crate::assess::{Finding, Source};
-use crate::catalog::{BUILT_IN, Entry};
-use crate::leftovers::filled;
+use crate::catalog::{BUILT_IN, Entry, PRIVATE};
+use crate::failure::shown;
+use crate::leftovers::{filled, flatpak};
+use crate::platform::is_folder;
+use crate::unknown;
 
 /// What takes less has no row, unless purgd can clean it.
 pub const SMALL: u64 = 1_000_000;
@@ -19,6 +23,7 @@ pub enum Row<'f> {
     /// Of a file and its copies, the one in the best place. No item is about it.
     Best(&'f Finding<'static>),
     Shared(Box<Shared>),
+    Kept(Box<Kept>),
 }
 
 /// A row that stands for those inside, and never goes itself.
@@ -40,8 +45,8 @@ pub enum Holds {
     InUse,
     /// The number of all duplicates, which have a list of their own.
     Duplicates,
-    /// The number of all that has no row.
-    Rest,
+    /// What apps keep.
+    Apps,
 }
 
 /// Space that several items use, so it is in the size of none.
@@ -51,6 +56,14 @@ pub struct Shared {
     pub when: String,
 }
 
+/// What one app keeps, or what is in one folder of an app that isn't known.
+pub struct Kept {
+    /// Without a path if it is in several folders. Then `what` names them.
+    pub finding: Finding<'static>,
+    /// Removes the app.
+    pub command: Option<String>,
+}
+
 /// Whether it needs a look, and its name in the catalog. The one to look at counts as higher.
 type Kind<'k> = (bool, &'k str);
 
@@ -58,6 +71,23 @@ fn finding(name: String, what: &str, bytes: u64, newest: i64) -> Finding<'static
     let mut entry = Entry::default();
     (entry.name, entry.what) = (name, what.to_owned());
     of_entry(entry, Source::Unknown, bytes, newest)
+}
+
+/// Of a folder whose app isn't known. What is private is only called by its folder.
+fn entry_of(folder: &Path, items: &[&Item]) -> Entry {
+    let mut items = items.iter().map(|item| item.finding);
+    let known = items.find(|finding| finding.path == folder && finding.source == Source::BuiltIn);
+    let unknown = unknown::entry(folder, is_folder(folder));
+    let mut entry = known.map_or(unknown.clone(), |finding| {
+        finding.entry.clone().into_owned()
+    });
+    if entry.name == PRIVATE.name {
+        entry.name = unknown.name;
+    } else if known.is_none() {
+        // It can't go, so nothing is lost.
+        entry.if_removed.clear();
+    }
+    entry
 }
 
 fn of_entry(entry: Entry, source: Source, bytes: u64, newest: i64) -> Finding<'static> {
@@ -196,26 +226,78 @@ impl Found<'_> {
         (report.duplicates.items > 0).then_some(row)
     }
 
-    /// Everything that has none of these rows. `None` if nobody knows, or if it isn't worth one.
-    pub fn rest(&self, report: &Report, rows: &[Row]) -> Option<Row<'_>> {
-        // What only items of the same group share is in the size of that group.
-        let in_groups = rows.iter().map(|row| match row {
-            Row::Around(all) if all.holds == Holds::Kind => {
-                let items = all.rows.iter().map(|row| match row {
-                    Row::Item(item) => self.assessment.findings[*item].freed,
-                    _ => 0,
-                });
-                all.finding.freed - items.sum::<u64>()
-            }
-            _ => 0,
+    /// What takes space for apps and can't be ticked, one row for each app or folder. Only in a list
+    /// of everything.
+    pub fn kept_by_apps(&self, report: &Report) -> Option<Row<'_>> {
+        let catalog = &self.engine.catalog;
+        let items = report.items.iter().enumerate();
+        let items = items.filter(|(i, item)| {
+            let is_kept = item.group == Group::Kept || item.is_locked;
+            is_kept && !item.is_small() && Some(*i) != report.trash
         });
-        let bytes = report.rest_bytes?.saturating_sub(in_groups.sum());
-        let what = match report.is_everything() {
-            true => "Your system, your apps, and all that is too small for a row",
-            false => "All that is too small for a row, and files that are in more than one place",
-        };
-        let all = finding("The rest".to_owned(), what, bytes, 0);
-        (bytes >= SMALL).then(|| Row::around(Holds::Rest, Group::Kept, all, []))
+        let mut folders: BTreeMap<&Path, Vec<&Item>> = BTreeMap::new();
+        // Only what the apps keep, not the apps.
+        let flatpaks = flatpak::for_user(&self.engine.home);
+        for (_, item) in items.filter(|_| report.is_everything()) {
+            let folder = unknown::app_folder(&item.finding.path, catalog);
+            if let Some(folder) = folder.filter(|folder| *folder != flatpaks) {
+                folders.entry(folder).or_default().push(item);
+            }
+        }
+        if folders.is_empty() {
+            return None;
+        }
+        let computer = self.engine.computer();
+        let installed = Installed::read(computer);
+        let mut apps: BTreeMap<String, (&App, Vec<&Path>, Vec<&Item>)> = BTreeMap::new();
+        let mut rows = Vec::new();
+        for (folder, items) in folders {
+            match installed.app_of(folder, computer) {
+                Some(app) => {
+                    let all = apps
+                        .entry(app.id())
+                        .or_insert((app, Vec::new(), Vec::new()));
+                    all.1.push(folder);
+                    all.2.extend(items);
+                }
+                None => rows.push(self.kept(entry_of(folder, &items), &[folder], &items, None)),
+            }
+        }
+        for (app, folders, items) in apps.into_values() {
+            let places = folders
+                .iter()
+                .map(|folder| shown(folder, &self.engine.home.path));
+            let places = places.collect::<Vec<_>>().join(" and ");
+            let mut entry = Entry::default();
+            entry.name.clone_from(&app.name);
+            entry.what = format!("What {} keeps in {places}", app.name);
+            let command = installed.command(app, &self.engine.root);
+            rows.push(self.kept(entry, &folders, &items, command));
+        }
+        rows.sort_by(|one, other| one.finding.place().cmp(&other.finding.place()));
+        let bytes = rows.iter().map(|row| row.finding.freed).sum();
+        let what = "What your apps need. purgd remove takes an app with all of it";
+        let all = finding("Kept by your apps".to_owned(), what, bytes, 0);
+        let inside = rows.into_iter().map(|row| Row::Kept(Box::new(row)));
+        Some(Row::around(Holds::Apps, Group::Kept, all, inside))
+    }
+
+    fn kept(
+        &self,
+        entry: Entry,
+        folders: &[&Path],
+        items: &[&Item],
+        command: Option<String>,
+    ) -> Kept {
+        let bytes = items.iter().map(|item| item.finding.freed).sum();
+        let newest = items.iter().map(|item| item.finding.newest).max();
+        let largest = items.iter().max_by_key(|item| item.finding.freed);
+        let mut finding = of_entry(entry, Source::Unknown, bytes, newest.unwrap_or(0));
+        finding.reason = largest.and_then(|item| self.why_not(item));
+        if let [only] = folders {
+            finding.path = only.to_path_buf();
+        }
+        Kept { finding, command }
     }
 
     /// Every file that the user has more than once, with its copies, the one in the best place

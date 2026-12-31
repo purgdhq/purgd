@@ -45,13 +45,17 @@ impl Order {
 
 impl Report<'_> {
     /// What a list shows: all that can go, and what takes much space. In a list of everything only
-    /// if some of it can go, but who names a folder wants to know what is in it. Without the
+    /// if some of it can go or has a command of its own, but who names a folder wants to know what is in it. Without the
     /// possible duplicates, which are in [`copies`](Self::copies).
     pub fn rows(&self, order: Order) -> Vec<usize> {
         let items = self.items.iter().enumerate();
         let items = items.filter(|(i, item)| {
             let is_all = item.finding.path == self.folder || Some(*i) == self.trash;
-            let has_something = item.group == Group::Unknown && !item.is_locked;
+            let has_something = match item.group {
+                Group::Unknown => !item.is_locked,
+                Group::System => item.finding.entry.tool_command.is_some(),
+                _ => false,
+            };
             let is_wanted = has_something || !self.is_everything();
             item.finding.source != Source::Copy
                 && item.counts()

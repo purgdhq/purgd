@@ -1020,6 +1020,7 @@ fn what_needs_its_own_command_is_never_moved() {
     fs::write(root.join("proc/sys/kernel/osrelease"), "7.0.0-3-generic").unwrap();
 
     let scan = demo.plain("scan").text;
+    assert!(scan.contains("          3 MB   Podman storage "), "{scan}");
     // None of it is in the sums of what purgd can clean, nor is anything inside.
     assert!(scan.contains("Safe 7 MB   Needs a look 4 MB"), "{scan}");
     for (item, command, file) in [
@@ -1219,18 +1220,6 @@ fn a_scan_has_a_row_for_what_is_in_use() {
     ]);
     let at = |text: &str| scan.text.find(text).unwrap();
     assert!(at("Unknown") < at("In use") && at("In use") < at("Duplicates "));
-    // The rows are all that was scanned.
-    let report = demo.engine.scan(&|_| {}).unwrap();
-    let report = report.report();
-    let rows = [
-        report.rows(purgd_core::engine::Order::Safest),
-        report.in_use(),
-        report.copies(),
-    ]
-    .concat();
-    let rows: u64 = rows.iter().map(|i| report.items[*i].finding.freed).sum();
-    let rest = report.rest_bytes.unwrap();
-    assert_eq!(rows + rest, report.scanned_bytes);
 
     let quit = "   Quit the program, then press r to scan again\n";
     for columns in [50, 80, 100] {
@@ -2059,17 +2048,41 @@ fn a_folder_in_the_trash_opens_only_to_look_and_s_sorts_it() {
     ]);
 }
 
-/// All that has no row is one number, and says nothing about private places.
+/// The last row of a scan and of a clean. It opens, but no key ticks it or anything in it.
 #[test]
-fn the_rest_is_one_number() {
-    let demo = Demo::new();
+fn what_apps_keep_is_one_row_that_opens() {
+    let demo = Demo::with_apps();
     demo.add(".config/some-app/a", 40_000_000);
     demo.add(".ssh/key", 3_000_000);
-    let rest = demo.json("scan").0["rest_bytes"].as_u64().unwrap();
-    let shown = demo.json("scan").0.to_string();
-    assert!(rest > 43_000_000 && !shown.contains("/.ssh/"));
-    demo.plain("scan")
-        .has(&[&format!("{}   The rest\n", size(rest))]);
+    demo.add(".cache/pip/a", 2_000_000);
+    demo.plain("scan").has(&[
+        "         52 MB   Kept by your apps\n",
+        "         40 MB   │ some-app ",
+        "          9 MB   │ Slack                       purgd remove slack ",
+        "What Slack keeps in ~/.cache/slack and ~/.config/Slack\n",
+        "          3 MB   │ SSH keys ",
+        "~/.ssh\n",
+    ]);
+    assert!(!demo.json("scan").0.to_string().contains("/.ssh/"));
+    let (down, right) = (Key::Down, Key::Right);
+    for (words, start) in [("scan", &[][..]), ("clean", &[Key::Escape])] {
+        let to_it = [start, &[down; 9], &[SPACE, right, down, SPACE, YES]].concat();
+        let keys = [&to_it[..], &[SPACE, Key::Escape, down, LEAVE]].concat();
+        let shown = demo.show(words, Some(100), &keys);
+        shown.has(&[
+            " ›       52 MB ▶ Kept by your apps ",
+            " ›       52 MB ▼ Kept by your apps ",
+            " ›       40 MB   │ some-app ",
+            "   ~/.config/some-app\n",
+            "!  This can't be ticked. Enter says why.\n",
+            "    some-app   ●  Kept ",
+            "Why not        It belongs to an app, and purgd can't tell what breaks.",
+            " ›        9 MB   │ Slack ",
+        ]);
+        assert!(!shown.text.contains("Space ticks it") && !shown.text.contains("[-]"));
+    }
+    // In one folder everything has its own row.
+    assert!(!demo.plain("scan ~/.config").text.contains("Kept by"));
 }
 
 /// Of the last list, the rows with what is before their names.
@@ -2169,7 +2182,7 @@ fn data_of_an_app_is_locked_at_any_depth() {
         "It belongs to an app, and purgd can't tell what breaks.",
     ]);
     assert!(!shown.text.contains("Space ticks it") && !shown.text.contains("Move "));
-    assert!(!demo.plain("scan").text.contains("some-app"));
+    demo.plain("scan").has(&["         40 MB   │ some-app "]);
     // It is in no sum that the user could decide about.
     let unknown = demo.json("scan").0["unknown"]["bytes"].as_u64().unwrap();
     assert!(unknown < 12_000_000, "{unknown}");

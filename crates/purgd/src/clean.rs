@@ -53,8 +53,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         let left = left.map(|(item, why)| (report.items[item].finding.path.clone(), why));
         let mut rows = found.grouped(&report, items);
         if choice.is_all {
-            let rest = found.rest(&report, &rows);
-            rows.extend(rest);
+            rows.extend(found.kept_by_apps(&report));
         }
         let mut list = List::new(found, &report, rows, ticked, subject.is_folder)
             .below(old_scan(engine, found))

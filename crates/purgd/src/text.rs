@@ -48,15 +48,6 @@ pub fn ago(time: i64) -> String {
     }
 }
 
-/// For what is at most a day old.
-pub fn since(seconds: i64) -> String {
-    match seconds / 60 {
-        ..=0 => "just now".to_owned(),
-        minutes @ 1..=59 => format!("{} ago", count(minutes as usize, "minute")),
-        minutes => format!("{} ago", count(minutes as usize / 60, "hour")),
-    }
-}
-
 /// In the middle, as the end of a path says the most.
 pub fn shorten(text: &str, width: usize) -> String {
     let text = printable(text);

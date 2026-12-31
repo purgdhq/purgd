@@ -212,7 +212,7 @@ fn a_group_says_what_is_in_it() {
         " › [ ]    6 MB ▶ Package caches ",
         "Move 4 items, 7 MB to",
     ]);
-    let question = &shown.text[shown.text.rfind("From your scan").unwrap()..];
+    let question = &shown.text[shown.text.rfind("Ctrl+C stops it.").unwrap()..];
     assert!(!question.contains("Package caches"), "{question}");
 }
 
@@ -490,7 +490,7 @@ fn a_whole_clean() {
     let keys = [Key::Escape, Key::Right, Key::Down, SPACE, CLEAN, YES];
     let shown = demo.show("clean", Some(100), &keys);
     let last = shown.text.rfind("Enter confirms").unwrap();
-    let question = &shown.text[shown.text[..last].rfind("From your scan").unwrap()..last];
+    let question = &shown.text[shown.text[..last].rfind("Ctrl+C stops it.").unwrap()..last];
     assert!(
         question.contains("          2 MB   pip cache\n"),
         "{question}"
@@ -1415,31 +1415,27 @@ fn a_clean_says_how_old_its_scan_is() {
         (now.as_secs() + seconds) as i64
     }
     let mut demo = Demo::new();
-    let head = |demo: &Demo, words: &str| {
-        let shown = demo.show(words, Some(100), &[LEAVE]).text;
-        shown
-            .lines()
-            .rfind(|line| line.contains("From your scan"))
-            .unwrap()
-            .trim()
-            .to_owned()
-    };
-    // Without one it scans.
-    let again = "  r scans again";
-    assert_eq!(
-        head(&demo, "clean"),
-        format!("From your scan just now.{again}")
-    );
-    demo.engine.now = || later(2 * 60 + 5);
-    let text = format!("From your scan 2 minutes ago.{again}");
-    assert_eq!(head(&demo, "clean"), text);
+    let old = "\n   From your scan 5 hours ago. r scans again";
+    demo.show("clean", Some(100), &[LEAVE]);
+    demo.engine.now = || later(59 * 60);
+    for words in ["clean", "clean duplicates", "explain", "explain pip"] {
+        let shown = demo.plain(words);
+        assert!(!shown.text.contains("From your scan"), "{}", shown.text);
+    }
     demo.engine.now = || later(5 * 60 * 60 + 5);
-    let text = format!("!  From your scan 5 hours ago.{again}");
-    assert_eq!(head(&demo, "clean"), text);
-    demo.show("clean", Some(100), &[Key::Char('r'), LEAVE])
-        .has(&["From your scan 5 hours ago.", "From your scan just now."]);
+    demo.plain("explain")
+        .has(&["What stays, and why  From your scan 5 hours ago.\n"]);
+    demo.plain("clean")
+        .has(&["   From your scan 5 hours ago.\n"]);
+    let shown = demo.show("clean", Some(100), &[Key::Escape, Key::Char('r'), LEAVE]);
+    let (before, after) = shown.text.split_once("⠋  Scanning").unwrap();
+    // Above the question and the list.
+    let (_, before) = before.rsplit_once("Ctrl+C stops it.").unwrap();
+    assert_eq!(before.matches(old).count(), 2, "{before}");
+    assert!(!after.contains("From your scan"), "{after}");
     demo.engine.now = || later(10 * 60 * 60 + 5);
-    assert!(head(&demo, "clean -s").contains("just now"));
+    let shown = demo.show("clean -s", Some(100), &[LEAVE]);
+    assert!(!shown.text.contains("From your scan"), "{}", shown.text);
 }
 
 #[test]
@@ -1600,13 +1596,10 @@ fn what_is_known_but_not_there_is_told_in_one_line() {
     }
 }
 
-/// The last picture of a list or a question, without what came before.
+/// The last picture of a list, from its titles on.
 fn last_list(shown: &Shown) -> &str {
-    let start = shown
-        .text
-        .rfind("✓  Scanned")
-        .max(shown.text.rfind("From your scan"));
-    &shown.text[start.unwrap()..]
+    let titles = shown.text.rfind("  Size").unwrap();
+    &shown.text[shown.text[..titles].rfind('\n').unwrap() + 1..]
 }
 
 #[test]
@@ -1641,7 +1634,7 @@ fn a_long_list_scrolls_in_the_same_columns() {
     for i in 10..30 {
         shown.has(&[&format!("MB   Item {i}")]);
     }
-    let last = last_list(&shown);
+    let last = shown.text.rsplit("Enter confirms").nth(1).unwrap();
     assert!(last.contains(" ↑\n") && !last.contains(" ↓\n"), "{last}");
     // Where all of it fits, there is no arrow.
     let shown = Demo::new().show("scan", Some(100), &[LEAVE]).text;
@@ -2034,7 +2027,7 @@ fn what_has_no_row_is_in_what_stays() {
     );
     demo.plain("scan").has(&[&line]);
     demo.plain("explain").has(&[
-        "What stays, and why  From your scan just now.",
+        "What stays, and why\n",
         "      40 MB   some-app              it belongs to an app\n",
         "Small things  Each under 1 % of your scan.",
         "files and folders\n",

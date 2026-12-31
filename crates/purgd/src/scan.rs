@@ -12,7 +12,7 @@ use crate::screen::{
 };
 use crate::text::{count, size};
 use get::took;
-pub use get::{One, end_if_stopped, find_one, in_progress, last_scan, progress, scan_now};
+pub use get::{end_if_stopped, find_one, in_progress, last_scan, progress, scan_now};
 
 /// `folder` is the text that the user gave.
 pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outcome {

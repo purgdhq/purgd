@@ -1137,11 +1137,9 @@ fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
         let first = session.terminal.pictures.len();
         session.resize(columns, rows);
         let split = |lines: Vec<String>| {
-            let plan = lines
-                .iter()
-                .rposition(|line| line.contains("From your scan"));
-            let below = lines[plan.unwrap()..].to_vec();
-            (plan.unwrap(), below)
+            let is_first = |i: &usize| lines[*i].is_empty() && is_row(&lines[*i + 1]);
+            let start = (0..lines.len() - 1).rfind(is_first).unwrap();
+            (start, lines[start..].to_vec())
         };
         let fits = |lines: &[String]| {
             let mut widths = lines.iter().map(|line| line.chars().count());
@@ -1347,10 +1345,7 @@ fn low_windows_and_quiet_only_get_the_short_result() {
     let words = "without colours: clean --yes";
     let (_, left) = Session::purgd(&Demo::new(), words, 100, 45).end();
     let moved = left.iter().filter(|line| line.contains(" ✓  ")).count();
-    assert!(
-        left[0].contains("From your scan") && moved == 4,
-        "{left:#?}"
-    );
+    assert!(left[0].ends_with("npm cache") && moved == 4, "{left:#?}");
 }
 
 /// What goes to stderr doesn't know about the picture.

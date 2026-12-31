@@ -1,11 +1,11 @@
 //! Files that the user has more than once, by file: `purgd clean duplicates` to choose, and
 //! `purgd explain duplicates` to look.
 
-use purgd_core::engine::{Engine, Failure, Found, Report};
+use purgd_core::engine::{Engine, Failure, Report};
 use serde_json::json;
 
 use crate::Outcome;
-use crate::clean::came_from;
+use crate::clean::old_scan;
 use crate::list::{End, List, as_json};
 use crate::scan::last_scan;
 use crate::screen::{Line, Screen, bold, dim, green, look_first, plain};
@@ -30,7 +30,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, is_yes: bool, mut is_new: boo
             }
             return Ok(true);
         }
-        let head = head(engine, &found);
+        let head = old_scan(engine, &found);
         let mut list = List::of_duplicates(&found, &report).below(head.clone());
         if !screen.can_ask || screen.options.json {
             if !screen.options.json {
@@ -66,13 +66,9 @@ pub fn explain(engine: &Engine, screen: &mut Screen) -> Outcome {
     let rows = List::of_duplicates(&found, &report)
         .without_boxes()
         .all_rows(screen);
-    screen.print_all([head(engine, &found), vec![Vec::new()], rows].concat());
+    screen.print_all([old_scan(engine, &found), vec![Vec::new()], rows].concat());
     screen.advise_free(look_first, report.duplicates.bytes, COMMAND);
     Ok(true)
-}
-
-fn head(engine: &Engine, found: &Found) -> Vec<Line> {
-    vec![Vec::new(), came_from(engine, found, true, plain)]
 }
 
 fn none() -> Line {

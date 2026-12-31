@@ -7,12 +7,9 @@ use purgd_core::engine::{Choice, Engine, Failure, Found, Group, Reason, Report, 
 use crate::Outcome;
 use crate::duplicates;
 use crate::list::{End, List, as_json, reason};
-use crate::scan::{One, all_tidy, command, find_one, last_scan, scan_now};
-use crate::screen::{FEW, Line, Screen, Span, bold, dim, green, look_first, next, plain, yellow};
-use crate::text::{count, since, size};
-
-/// From then on, a scan is so old that people should know.
-const OLD: i64 = 60 * 60;
+use crate::scan::{all_tidy, command, find_one, last_scan, scan_now};
+use crate::screen::{FEW, Line, Screen, bold, dim, green, look_first, next, plain, yellow};
+use crate::text::{count, size};
 
 #[derive(Args)]
 pub struct CleanArgs {
@@ -32,8 +29,6 @@ struct Subject<'e> {
     /// The items that the user named. None for everything, or a folder.
     named: Vec<usize>,
     is_folder: bool,
-    /// If not, only the place of one item was checked.
-    is_scanned: bool,
 }
 
 pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome {
@@ -62,7 +57,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
             rows.extend(rest);
         }
         let mut list = List::new(found, &report, rows, ticked, subject.is_folder)
-            .below(head(engine, &subject))
+            .below(old_scan(engine, found))
             .with_left(left.collect());
         if choice.is_all {
             list = list.hinting_duplicates();
@@ -72,7 +67,7 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         }
         if !can_ask {
             if !screen.options.json {
-                let lines = head(engine, &subject).into_iter().chain([Vec::new()]);
+                let lines = old_scan(engine, found).into_iter().chain([Vec::new()]);
                 let lines = lines.chain(list.lines(screen));
                 screen.print_all(lines.collect());
             }
@@ -101,7 +96,6 @@ fn subject<'e>(
         found,
         named,
         is_folder: false,
-        is_scanned: true,
     };
     let [text] = items else {
         let mut found = last_scan(engine, screen, None, is_new)?;
@@ -130,7 +124,6 @@ fn subject<'e>(
             found,
             named: item.into_iter().collect(),
             is_folder: item.is_none(),
-            is_scanned: true,
         });
     }
     if is_new {
@@ -138,15 +131,8 @@ fn subject<'e>(
         let item = found.report().find(text, &screen.home)?;
         return Ok(everything(found, vec![item]));
     }
-    let One {
-        found,
-        item,
-        is_scanned,
-    } = find_one(engine, screen, text)?;
-    Ok(Subject {
-        is_scanned,
-        ..everything(found, vec![item])
-    })
+    let (found, item) = find_one(engine, screen, text)?;
+    Ok(everything(found, vec![item]))
 }
 
 /// Of what the user named, some can't go at all. Everything else is only in the list if it can.
@@ -190,29 +176,17 @@ fn take_impossible(
     left
 }
 
-fn head(engine: &Engine, subject: &Subject) -> Vec<Line> {
-    let line = came_from(engine, &subject.found, subject.is_scanned, plain);
-    vec![Vec::new(), line]
+/// Above a list or a question, if the scan is so old that people should know.
+pub fn old_scan(engine: &Engine, found: &Found) -> Vec<Line> {
+    let line = came_from(engine, found).map(|text| vec![plain("   "), plain(text)]);
+    line.map_or_else(Vec::new, |line| vec![Vec::new(), line])
 }
 
-/// How old the scan is that the places are from. They were all checked again since then. Without a
-/// scan their places were known. In line with a list below it.
-pub fn came_from(
-    engine: &Engine,
-    found: &Found,
-    is_scanned: bool,
-    shade: fn(String) -> Span,
-) -> Line {
-    if !is_scanned {
-        return vec![plain("   "), shade("Looked at just now.".to_owned())];
-    }
-    let age = found.saved.map_or(0, |time| (engine.now)() - time);
-    let sign = if age >= OLD {
-        yellow("!  ")
-    } else {
-        plain("   ")
-    };
-    vec![sign, shade(format!("From your scan {}.", since(age)))]
+/// The places that it found were all checked again since then.
+pub fn came_from(engine: &Engine, found: &Found) -> Option<String> {
+    let hours = ((engine.now)() - found.saved?) / (60 * 60);
+    let hours = usize::try_from(hours).ok().filter(|hours| *hours > 0)?;
+    Some(format!("From your scan {} ago.", count(hours, "hour")))
 }
 
 fn nothing(

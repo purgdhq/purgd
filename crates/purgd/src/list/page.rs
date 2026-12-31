@@ -6,7 +6,7 @@ use super::{List, View};
 use crate::card::card;
 use crate::scan::beside_scan;
 use crate::screen::table::Table;
-use crate::screen::{FEW, Line, Screen, Span, dim, label, plain, width_of_line, yellow};
+use crate::screen::{FEW, Line, Screen, Span, label, plain, width_of_line, yellow};
 
 impl List<'_> {
     pub(super) fn picture(&self, screen: &Screen) -> Vec<Line> {
@@ -45,12 +45,17 @@ impl List<'_> {
         }
     }
 
-    /// The lines that stay when the list goes.
+    /// The lines that stay when the list goes. Often none.
+    pub(super) fn start(&self) -> &[Line] {
+        &self.head[..self.head.len().min(2)]
+    }
+
+    /// The same, while keys work.
     pub(super) fn head(&self, screen: &Screen) -> Vec<Line> {
-        let mut head = self.head[..self.head.len().min(2)].to_vec();
+        let mut head = self.start().to_vec();
         if let Some(line) = head.get_mut(1).filter(|_| self.is_plan) {
             let used = width_of_line(line);
-            line.extend(screen.first_that_fits(&[vec![dim("  r scans again")]], used));
+            line.extend(screen.first_that_fits(&[vec![plain(" r scans again")]], used));
         }
         head
     }

@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::Outcome;
 use crate::card::card;
-use crate::clean::came_from;
-use crate::scan::{One, SMALL, find_one, in_progress, last_scan, progress};
+use crate::clean::{came_from, old_scan};
+use crate::scan::{SMALL, find_one, in_progress, last_scan, progress};
 use crate::screen::{FEW, Line, Screen, Span, bold, dim, label, look_first, next, plain};
 use crate::text::{count, names, size};
 use crate::{duplicates, hidden};
@@ -21,12 +21,8 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: Option<&str>) -> Outc
         Some(duplicates::NAME) => return duplicates::explain(engine, screen),
         Some(text) => text,
     };
-    let One {
-        found,
-        item,
-        is_scanned,
-    } = find_one(engine, screen, text)?;
-    let (at, report) = (item, found.report());
+    let (found, at) = find_one(engine, screen, text)?;
+    let report = found.report();
     let item = &report.items[at];
     let (group, finding) = (item.group, item.finding);
     let details = comparing(engine, screen, item, |progress| {
@@ -48,8 +44,7 @@ pub fn explain(engine: &Engine, screen: &mut Screen, text: Option<&str>) -> Outc
         false,
         screen,
     ));
-    let origin = came_from(engine, &found, is_scanned, dim);
-    screen.print_all([vec![Vec::new(), origin], card].concat());
+    screen.print_all([old_scan(engine, &found), card].concat());
     let short = quote(&report.short(at, &screen.home));
     offer(item, &details, &short, screen);
     Ok(true)
@@ -111,9 +106,8 @@ fn stays(engine: &Engine, screen: &mut Screen) -> Outcome {
         }));
         return Ok(true);
     }
-    let mut head = vec![label("What stays, and why"), plain("  ")];
-    let origin = came_from(engine, &found, true, dim);
-    head.extend(origin.into_iter().filter(|span| !span.1.trim().is_empty()));
+    let mut head = vec![label("What stays, and why")];
+    head.extend(came_from(engine, &found).map(|text| dim(format!("  {text}"))));
     let used = in_use.iter().flat_map(|i| {
         let finding = report.items[*i].finding;
         stays_row(

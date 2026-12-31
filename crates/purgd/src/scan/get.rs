@@ -75,36 +75,24 @@ pub fn last_scan<'e>(
     scan_now(engine, screen, folder)
 }
 
-pub struct One<'e> {
-    pub found: Found<'e>,
-    pub item: usize,
-    /// If not, its place was known.
-    pub is_scanned: bool,
-}
-
 /// The item that a text means, with as little work as possible: only its place if that is known,
 /// or the last scan, or a new one.
 pub fn find_one<'e>(
     engine: &'e Engine,
     screen: &mut Screen,
     text: &str,
-) -> Result<One<'e>, Failure> {
+) -> Result<(Found<'e>, usize), Failure> {
     let home = screen.home.clone();
     let checking = format!("Checking {}", shorten(text, 40));
     let known = screen.working(&engine.stop, &checking, || engine.known(text))?;
     end_if_stopped(engine)?;
     if let Some(found) = known {
         let item = found.report().find(text, &home)?;
-        let is_scanned = false;
-        return Ok(One {
-            found,
-            item,
-            is_scanned,
-        });
+        return Ok((found, item));
     }
     let found = last_scan(engine, screen, None, false)?;
     let item = found.report().look_up(text, &home)?;
-    let (found, item) = match item {
+    Ok(match item {
         Some(item) => (found, item),
         None => {
             // It can be new since then, or something that has to stay, which isn't saved.
@@ -115,12 +103,6 @@ pub fn find_one<'e>(
             let item = found.report().find(text, &home)?;
             (found, item)
         }
-    };
-    let is_scanned = true;
-    Ok(One {
-        found,
-        item,
-        is_scanned,
     })
 }
 

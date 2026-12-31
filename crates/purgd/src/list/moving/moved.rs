@@ -70,7 +70,7 @@ impl List<'_> {
 
     /// The lines around the rows while it runs.
     fn around(&self, going: &Going, screen: &Screen) -> usize {
-        self.head[..2].len() + 2 + self.below_question(going, screen).len()
+        self.start().len() + 2 + self.below_question(going, screen).len()
     }
 
     /// The picture while it runs. Without a list, it is only what is below the rows.
@@ -86,7 +86,7 @@ impl List<'_> {
         }
         let rows = going.moves.moving(self.around(going, screen), screen);
         let gap = vec![Vec::new()];
-        [self.head[..2].to_vec(), gap.clone(), rows, gap, below].concat()
+        [self.start().to_vec(), gap.clone(), rows, gap, below].concat()
     }
 
     /// One after the other, as each can ask for the password.
@@ -213,7 +213,7 @@ impl List<'_> {
             if !rows.is_empty() {
                 rows.push(Vec::new());
             }
-            let head = [self.head[..2].to_vec(), vec![Vec::new()]].concat();
+            let head = [self.start().to_vec(), vec![Vec::new()]].concat();
             screen.record(&[head, rows, vec![result]].concat());
         } else {
             screen.print(result);

@@ -2,7 +2,9 @@
 
 What changed in each version of purgd, the newest first.
 
-## [Unreleased]
+## [0.3.3] - 2027-01-01
+
+Calmer scans, faster news.
 
 ### Changed
 
@@ -124,6 +126,7 @@ The first release.
 - **Clean** asks first and moves it to the Trash, and **trash** brings it back.
 - **Your own rules** protect a folder, or mark it as safe.
 
+[0.3.3]: https://github.com/purgdhq/purgd/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/purgdhq/purgd/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/purgdhq/purgd/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/purgdhq/purgd/compare/v0.2.6...v0.3.0

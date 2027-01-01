@@ -2,6 +2,12 @@
 
 What changed in each version of purgd, the newest first.
 
+## [Unreleased]
+
+### Changed
+
+- A scan uses a quarter of the computer's cores, so that other programs stay fast.
+
 ## [0.3.2] - 2027-01-01
 
 The list stays open.

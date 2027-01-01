@@ -84,8 +84,10 @@ impl Walk<'_> {
         let started = now();
         let walker = Walker::new(self);
         walker.add_roots();
+        // The rest of the computer stays free for other programs.
+        let workers = thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(4));
         thread::scope(|scope| {
-            for _ in 0..thread::available_parallelism().map_or(1, usize::from) {
+            for _ in 0..workers {
                 scope.spawn(|| walker.work());
             }
         });

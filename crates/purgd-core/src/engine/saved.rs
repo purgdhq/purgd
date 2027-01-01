@@ -2,7 +2,7 @@
 //! [`plan`](super::Found::plan).
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -17,7 +17,7 @@ use crate::catalog::{Catalog, Clean, Verdict};
 use crate::clean::is_same;
 use crate::downloads::InUse;
 use crate::platform::{FileId, OpenFiles, id_of};
-use crate::store::SavedScan;
+use crate::store::{Action, SavedScan, Status, Store, What};
 use crate::walker::Scan;
 
 /// JSON has to be UTF-8, and a name doesn't.
@@ -172,7 +172,106 @@ fn is_there(finding: &Finding) -> bool {
 impl Found<'_> {
     /// Whether this comes from the database, so that nothing was looked at.
     pub(super) fn is_restored(&self) -> bool {
-        self.saved.is_some() && self.scan.folders.is_empty()
+        self.moved.is_some() || self.saved.is_some() && self.scan.folders.is_empty()
+    }
+
+    /// Leaves out what was moved or deleted since, here and in the saved scans, so that a list goes
+    /// on without a new scan. Only unknown folders that something was taken from are looked at
+    /// again, as they changed.
+    pub fn take_out(&mut self, actions: &[Action]) {
+        let done = actions
+            .iter()
+            .filter(|action| action.result == Status::Done);
+        let done: Vec<_> = done.collect();
+        if done.is_empty() {
+            return;
+        }
+        let around = self.leave_out(&done);
+        let looked = match around.is_empty() {
+            true => None,
+            false => self.again(around).ok(),
+        };
+        let looked = looked.filter(|_| !self.engine.is_stopped());
+        self.renew(looked.as_ref());
+        let moved = done.iter().filter(|action| action.what == What::Clean);
+        let moved: u64 = moved.map(|action| action.bytes).sum();
+        self.moved = Some(self.moved.unwrap_or(0) + moved);
+        if let Ok(store) = self.engine.store()
+            && self
+                .take_out_of_saved(&store, &done, looked.as_ref())
+                .is_none()
+        {
+            // The next clean scans again then.
+            let _ = store.forget_scans();
+        }
+    }
+
+    /// `None` if one of them can't be read or saved.
+    fn take_out_of_saved(
+        &self,
+        store: &Store,
+        done: &[&Action],
+        looked: Option<&Found>,
+    ) -> Option<()> {
+        for scan in store.saved_scans().ok()? {
+            let time = scan.time;
+            if scan.knowledge != self.engine.catalog.fingerprint() {
+                continue;
+            }
+            let mut found = self.engine.restored(scan)?;
+            found.leave_out(done);
+            found.renew(looked);
+            store.update_scan(&found.as_saved(time).ok()?).ok()?;
+        }
+        Some(())
+    }
+
+    /// Returns the unknown folders that something was taken from.
+    fn leave_out(&mut self, done: &[&Action]) -> BTreeSet<PathBuf> {
+        let findings = &mut self.assessment.findings;
+        for action in done {
+            let place = findings.iter().position(|one| one.path == action.path);
+            // Its size is in none around it, apart from that of a copy.
+            let outer = match place.map(|i| &findings[i]) {
+                Some(copy) if copy.source == Source::Copy => copy
+                    .outer
+                    .filter(|outer| !findings[*outer].is_main_folder()),
+                Some(_) => None,
+                None => {
+                    let around = findings.iter().enumerate();
+                    let around = around.filter(|(_, one)| action.path.starts_with(&one.path));
+                    let inner = around.max_by_key(|(_, one)| one.path.as_os_str().len());
+                    inner.map(|(i, _)| i)
+                }
+            };
+            if let Some(outer) = outer {
+                findings[outer].freed = findings[outer].freed.saturating_sub(action.bytes);
+            }
+        }
+        let gone: HashSet<_> = done.iter().map(|action| &*action.path).collect();
+        let is_gone = |one: &Finding| one.path.ancestors().any(|path| gone.contains(path));
+        self.assessment.take_out(is_gone);
+        let around: HashSet<_> = gone.iter().flat_map(|path| path.ancestors()).collect();
+        let findings = self.assessment.findings.iter();
+        let changed =
+            findings.filter(|one| one.source == Source::Unknown && around.contains(&*one.path));
+        changed.map(|one| one.path.clone()).collect()
+    }
+
+    /// Takes over how unknown folders are now.
+    fn renew(&mut self, looked: Option<&Found>) {
+        let Some(looked) = looked else { return };
+        let catalog = &self.engine.catalog;
+        let is_unknown = |one: &&Finding| one.source == Source::Unknown;
+        let now = looked.assessment.findings.iter().filter(is_unknown);
+        let now: HashMap<_, _> = now.map(|one| (&*one.path, one)).collect();
+        for finding in &mut self.assessment.findings {
+            if let Some(now) = now.get(&*finding.path).filter(|_| is_unknown(&&*finding)) {
+                *finding = One::new(now, finding.outer, catalog).finding(catalog);
+            }
+        }
+        // The scan locked what changed after it began already.
+        self.began = looked.began;
     }
 
     /// Keeps this for the next clean, and of everything also the totals, to compare with later. Not
@@ -182,18 +281,22 @@ impl Found<'_> {
             return Ok(());
         }
         let store = self.engine.store()?;
-        store.save_scan(&SavedScan {
-            folder: self.folder.clone(),
-            time: (self.engine.now)(),
-            knowledge: self.engine.catalog.fingerprint(),
-            found: serde_json::to_string(&self.to_save()).map_err(std::io::Error::from)?,
-        })?;
+        store.save_scan(&self.as_saved((self.engine.now)())?)?;
         if self.folder.as_os_str().is_empty() {
             let (_, used) = self.engine.used();
             let (safe, review) = (report.safe.bytes, report.review.bytes);
             store.add_scan(used, safe, review, report.kept_bytes)?;
         }
         Ok(())
+    }
+
+    fn as_saved(&self, time: i64) -> Result<SavedScan> {
+        Ok(SavedScan {
+            folder: self.folder.clone(),
+            time,
+            knowledge: self.engine.catalog.fingerprint(),
+            found: serde_json::to_string(&self.to_save()).map_err(std::io::Error::from)?,
+        })
     }
 
     /// What has to stay and is small is in no list.
@@ -258,20 +361,11 @@ impl Engine {
         });
         let mut assessment = Assessment {
             findings,
-            same: same.filter(|same| is_there(&same.best)).collect(),
+            same: same.collect(),
             shared: saved.shared.into_iter().collect(),
             pins: paths(saved.pins).collect(),
         };
-        assessment.arrange(|finding| {
-            let other = finding.may_be_duplicate_of.as_ref();
-            is_there(finding) && other.is_none_or(|other| fs::symlink_metadata(other).is_ok())
-        });
-        let copies = assessment.findings.iter();
-        let copies = copies.filter(|finding| finding.source == Source::Copy);
-        let copies: BTreeSet<_> = copies.map(|copy| &*copy.path).collect();
-        for same in &mut assessment.same {
-            same.others.retain(|path| copies.contains(&**path));
-        }
+        assessment.take_out(|finding| !is_there(finding));
         let in_use = saved.downloads_in_use.into_iter();
         let in_use: BTreeMap<_, _> = in_use.map(|(path, why)| (path.into(), why)).collect();
         Some(Found {
@@ -291,6 +385,7 @@ impl Engine {
             downloads_in_use: in_use,
             apps: Vec::new(),
             seconds: 0.0,
+            moved: None,
         })
     }
 }

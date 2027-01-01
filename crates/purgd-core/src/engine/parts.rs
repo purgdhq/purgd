@@ -259,7 +259,7 @@ impl Found<'_> {
         path: &Path,
         work: impl FnOnce(&Found, u32) -> Result<T>,
     ) -> Result<T> {
-        if let Some(at) = self.scan.find(path) {
+        if let Some(at) = self.scan.find(path).filter(|_| self.moved.is_none()) {
             return work(self, at);
         }
         let found = self.again([path.to_owned()].into())?;

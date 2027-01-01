@@ -2,7 +2,7 @@
 
 use super::tree::Tick;
 use super::{List, View};
-use crate::card::card;
+use crate::card::{card, fact, sentence};
 use crate::scan::beside_scan;
 use crate::screen::table::Table;
 use crate::screen::{FEW, Line, Screen, Span, label, plain, width_of_line, yellow};
@@ -26,7 +26,11 @@ impl List<'_> {
                 let parts = match details {
                     Ok(details) => {
                         let group = self.tree.group(i);
-                        card(&name, group, self.tree.finding(i), details, true, screen)
+                        let mut parts =
+                            card(&name, group, self.tree.finding(i), details, true, screen);
+                        let stayed = self.why_stayed(i).map(sentence);
+                        parts[1].extend(stayed.map(|why| fact("Why it stayed", why)));
+                        parts
                     }
                     Err(why) => {
                         let why = format!("{} {}", why.error, why.next);
@@ -80,7 +84,8 @@ impl List<'_> {
             false => lines.truncate(2),
         }
         let titles = columns.titles(self.title, self.last_title, self.sorted_by());
-        lines.extend([Vec::new(), titles]);
+        lines.extend(self.rounds.above(screen));
+        lines.push(titles);
         let mut notes = self.notes(screen);
         if !notes.is_empty() {
             notes.insert(0, Vec::new());

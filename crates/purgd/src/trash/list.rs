@@ -10,7 +10,7 @@ use super::Next;
 use crate::card::{self, fact, sentence};
 use crate::keys::Key;
 use crate::outline::{Outline, Step};
-use crate::rounds::Rounds;
+use crate::rounds::{NOTHING_TICKED, Rounds};
 use crate::screen::rows::{AGE, Columns, Place, Row, Sorted};
 use crate::screen::table::Table;
 use crate::screen::{Line, Screen, Span, bold, dim, label, plain, width_of_line};
@@ -151,6 +151,9 @@ impl List {
         match key {
             Key::Char('r') if can_go => return Some(Next::Restore),
             Key::Char('d') if can_go => return Some(Next::Delete),
+            Key::Char('r' | 'd') if !self.has_card => {
+                self.refused = Some(NOTHING_TICKED.to_owned());
+            }
             Key::Char('q') => return Some(Next::Leave),
             Key::Escape | Key::Enter | Key::Left if self.has_card => self.close_card(),
             _ if self.has_card => {}

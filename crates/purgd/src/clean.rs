@@ -6,7 +6,8 @@ use purgd_core::engine::{Choice, Engine, Failure, Found, Group, Reason, Report, 
 
 use crate::Outcome;
 use crate::duplicates;
-use crate::list::{End, List, as_json, reason};
+use crate::list::{End, List, Make, as_json, end, reason, stay};
+use crate::rounds::Rounds;
 use crate::scan::{all_tidy, command, find_one, last_scan, scan_now};
 use crate::screen::{FEW, Line, Screen, bold, dim, green, look_first, next, plain, yellow};
 use crate::text::{count, size};
@@ -32,15 +33,26 @@ struct Subject<'e> {
 }
 
 pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome {
-    let is_asked = !args.yes;
     // A folder with this name is `./duplicates`.
     if args.items == [duplicates::NAME] {
         return duplicates::clean(engine, screen, args.yes, args.scan);
     }
+    let mut rounds = Rounds::default();
+    let result = choose(engine, screen, args, &mut rounds);
+    rounds.end(result, screen)
+}
+
+fn choose(engine: &Engine, screen: &mut Screen, args: &CleanArgs, rounds: &mut Rounds) -> Outcome {
+    let is_asked = !args.yes;
     let mut is_new = args.scan;
     loop {
-        let subject = subject(engine, screen, &args.items, is_new)?;
-        let Subject { found, named, .. } = &subject;
+        let mut subject = subject(engine, screen, &args.items, is_new)?;
+        let Subject {
+            found,
+            named,
+            is_folder,
+        } = &mut subject;
+        let is_folder = *is_folder;
         let report = found.report();
         let mut choice = report.choose(named, is_asked);
         let can_ask = is_asked && screen.can_ask && !screen.options.json;
@@ -53,21 +65,33 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
         if choice.items.is_empty() || !can_ask && choice.ticked.is_empty() {
             return nothing(found, &report, &choice, &left, screen);
         }
-        let (items, ticked) = (&choice.items, &choice.ticked);
         let left = left.into_iter();
         let left = left.map(|(item, why)| (report.items[item].finding.path.clone(), why));
-        let mut rows = found.grouped(&report, items);
-        if choice.is_all {
-            rows.extend(found.kept_by_apps(&report));
-        }
-        let mut list = List::new(found, &report, rows, ticked, subject.is_folder);
-        list.head = old_scan(engine, found);
-        list.left = left.collect();
-        list.hints_duplicates = choice.is_all;
-        if !is_asked {
-            return list.clean_now(engine, screen);
-        }
+        let left: Vec<_> = left.collect();
+        let make: Make = &|found, report, is_first, _| {
+            // After a round only the user ticks, and what was named ends with the first one.
+            let again = (!is_first).then(|| Choice {
+                ticked: HashSet::new(),
+                ..report.choose(&[], true)
+            });
+            let choice = again.as_ref().unwrap_or(&choice);
+            let mut rows = found.grouped(report, &choice.items);
+            if choice.is_all && !rows.is_empty() {
+                rows.extend(found.kept_by_apps(report));
+            }
+            let mut list = List::new(found, report, rows, &choice.ticked, is_folder);
+            list.head = old_scan(engine, found);
+            list.left.clone_from(&left);
+            list.hints_duplicates = choice.is_all;
+            list.is_plan = can_ask;
+            list.stays = choice.is_all;
+            list
+        };
         if !can_ask {
+            let mut list = make(found, &report, true, screen);
+            if !is_asked {
+                return list.clean_now(engine, screen);
+            }
             if !screen.options.json {
                 let lines = old_scan(engine, found).into_iter().chain([Vec::new()]);
                 let lines = lines.chain(list.lines(screen));
@@ -76,13 +100,18 @@ pub fn clean(engine: &Engine, screen: &mut Screen, args: &CleanArgs) -> Outcome 
             let next = "Add --yes to clean Safe items without asking.";
             return Err(Failure::new("Nothing was moved.", next));
         }
-        list.is_plan = true;
-        match list.open(list.is_ticked(), engine, screen)? {
-            End::ScanAgain => is_new = true,
-            End::Cleaned(is_whole) => return Ok(is_whole),
-            End::Left => {
+        drop(report);
+        match stay(found, rounds, true, make, engine, screen)? {
+            Some(End::ScanAgain) => is_new = true,
+            Some(End::Cleaned(is_whole)) => return Ok(is_whole),
+            _ if rounds.is_empty() => {
                 screen.print([dim("Nothing was moved.")]);
                 return Ok(true);
+            }
+            left => {
+                let report = found.report();
+                let none_left = left.is_none().then(|| all_tidy(found, &report));
+                return end(rounds, none_left, report.duplicates.bytes, screen);
             }
         }
     }

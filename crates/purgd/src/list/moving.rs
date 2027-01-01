@@ -2,6 +2,8 @@
 
 mod moved;
 
+pub(super) use self::moved::{advise_trash, say_more_is_free};
+
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::env;

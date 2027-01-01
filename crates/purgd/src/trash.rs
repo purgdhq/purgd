@@ -117,18 +117,13 @@ pub fn ours(engine: &Engine, screen: &mut Screen) -> u64 {
 fn browse(engine: &Engine, screen: &mut Screen, all: Vec<Trashed>) -> Outcome {
     let mut list = List::new(all);
     let result = pick(&mut list, engine, screen);
-    let is_whole = list.rounds.tell(screen);
-    if result? {
-        screen.print([plain("The Trash is empty.")]);
-    }
-    Ok(is_whole)
+    list.rounds.end(result, screen)
 }
 
-/// Returns whether nothing is left.
 fn pick(list: &mut List, engine: &Engine, screen: &mut Screen) -> Outcome {
     while !list.is_empty() {
         let is_delete = match screen.pick(list, &List::picture, &List::press) {
-            None | Some(Next::Leave) => return Ok(false),
+            None | Some(Next::Leave) => return Ok(true),
             Some(Next::Open) => {
                 list.open(engine, screen);
                 continue;
@@ -149,24 +144,27 @@ fn pick(list: &mut List, engine: &Engine, screen: &mut Screen) -> Outcome {
                 list.close_card();
                 continue;
             }
-            Answer::Leave => return Ok(false),
+            Answer::Leave => return Ok(true),
         }
         let results = work.act(true, engine, screen)?;
         if screen.is_stopped {
             list.rounds.tell(screen);
             work.tell(true, &results, screen);
             list.rounds = Rounds::default();
-            return Ok(false);
+            return Ok(true);
         }
         let round = work.round(results);
         let all = work.look_again(engine, screen);
         list.rounds.add(round);
         let all = all?;
         if screen.is_stopped {
-            return Ok(false);
+            return Ok(true);
         }
         list.renew(all);
     }
+    list.rounds.tell(screen);
+    list.rounds.forget_told();
+    screen.print([plain("The Trash is empty.")]);
     Ok(true)
 }
 

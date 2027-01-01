@@ -147,6 +147,8 @@ impl<'w> Work<'w> {
             bytes: 0,
             stayed: Vec::new(),
             unlogged: Vec::new(),
+            hints_trash: false,
+            may_free_more: false,
         };
         for (item, action) in self.items.iter().zip(results) {
             let tried = Tried {

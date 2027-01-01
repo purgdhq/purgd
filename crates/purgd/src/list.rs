@@ -2,6 +2,7 @@
 
 mod moving;
 mod page;
+mod stay;
 mod table;
 mod tree;
 
@@ -12,17 +13,20 @@ use std::time::{Duration, Instant};
 
 use purgd_core::clean::Plan;
 use purgd_core::engine::{
-    Details, Engine, Failure, Found, Group, Holds, Order, Reason, Report, Row,
+    Details, Engine, Failure, Found, Group, Holds, Order, Part, Reason, Report, Row,
 };
 
 use self::moving::{Answer, Going};
 pub use self::moving::{as_json, reason};
+use self::stay::Next;
+pub use self::stay::{Make, end, stay};
 use self::table::LAST_CHANGED;
 use self::tree::{Tree, What};
 use crate::Outcome;
 use crate::explain::comparing;
 use crate::keys::Key;
 use crate::outline::Step;
+use crate::rounds::{NOTHING_TICKED, Round, Rounds};
 use crate::scan::end_if_stopped;
 use crate::screen::picture::turn;
 use crate::screen::{Line, Screen, Span, dim, plain};
@@ -58,6 +62,11 @@ pub struct List<'v> {
     pub has_boxes: bool,
     /// Whether it says after a clean that there are duplicates.
     pub hints_duplicates: bool,
+    /// Whether the list is there again after a clean.
+    pub stays: bool,
+    /// What it needs for that.
+    next: Option<(Next, Round)>,
+    rounds: Rounds,
 }
 
 enum View {
@@ -105,8 +114,10 @@ impl<'v> List<'v> {
         let tree = Tree::new(found, report, found.copies(report), &HashSet::new());
         let mut list = Self::of(tree, "File", false, Order::Largest);
         list.last_title = "Folder";
-        let first = list.here();
-        list.tree.nodes.turn_open(first, true);
+        let first = list.tree.nodes.top().first().copied();
+        if let Some(first) = first {
+            list.tree.nodes.turn_open(first, true);
+        }
         list
     }
 
@@ -127,6 +138,9 @@ impl<'v> List<'v> {
             is_for_all: false,
             has_boxes: true,
             hints_duplicates: false,
+            stays: false,
+            next: None,
+            rounds: Rounds::default(),
         };
         list.sort(order);
         list
@@ -207,10 +221,10 @@ impl<'v> List<'v> {
                 Some(Press::Open) => self.open_row(engine, screen),
                 Some(Press::Check) => self.check(engine, screen)?,
                 Some(Press::Move) => {
-                    let View::Question(going) = &self.view else {
+                    let View::Question(going) = mem::replace(&mut self.view, View::List) else {
                         continue;
                     };
-                    return Ok(End::Cleaned(self.clean(going, engine, screen)?));
+                    return self.clean(&going, engine, screen);
                 }
                 Some(Press::MoveSafe) => {
                     self.end_for_all();
@@ -219,7 +233,7 @@ impl<'v> List<'v> {
                     if screen.is_stopped {
                         return Ok(End::Left);
                     } else if let Some(going) = going.filter(|going| !going.is_empty()) {
-                        return Ok(End::Cleaned(self.clean(&going, engine, screen)?));
+                        return self.clean(&going, engine, screen);
                     }
                 }
             }
@@ -228,6 +242,7 @@ impl<'v> List<'v> {
     }
 
     fn press(&mut self, key: Key) -> Option<Press> {
+        self.rounds.forget_line();
         match (&mut self.view, key) {
             (_, Key::Char('q')) => return Some(Press::Leave),
             (View::List | View::Question(_), Key::Char('r')) => return Some(Press::ScanAgain),
@@ -271,6 +286,7 @@ impl<'v> List<'v> {
             }
             Key::Escape => return Some(Press::Leave),
             Key::Char('c') if self.is_ticked() => return Some(Press::Check),
+            Key::Char('c') => self.notice = Some(NOTHING_TICKED),
             Key::Enter => return Some(Press::Explain),
             Key::Char(' ') if self.tree.is_last_copy(i) => self.notice = Some("One has to stay."),
             Key::Char(' ') => {
@@ -293,17 +309,21 @@ impl<'v> List<'v> {
         let list = &*self;
         let picture =
             |sign: Span, screen: &Screen| list.page(Some(sign), list.keys(screen), screen);
-        let parts = screen.during(&engine.stop, &picture, || match &list.tree.nodes[i].what {
-            What::Item(item) => list.tree.found.parts(&list.tree.report.items[*item]),
-            What::Part(part) => list.tree.found.parts_in(part),
-            _ => Ok(Vec::new()),
-        });
+        let parts = screen.during(&engine.stop, &picture, || list.parts(i));
         match parts {
             Ok(parts) => {
                 self.tree.add_parts(i, parts);
                 self.tree.nodes.turn_open(i, true);
             }
             Err(why) => self.view = View::Card(Err(why)),
+        }
+    }
+
+    fn parts(&self, i: usize) -> Result<Vec<Part>, Failure> {
+        match &self.tree.nodes[i].what {
+            What::Item(item) => self.tree.found.parts(&self.tree.report.items[*item]),
+            What::Part(part) => self.tree.found.parts_in(part),
+            _ => Ok(Vec::new()),
         }
     }
 
@@ -407,7 +427,8 @@ impl<'v> List<'v> {
         let plan = screen.working(&engine.stop, "Checking what can go", || list.plan(false))?;
         end_if_stopped(engine)?;
         let going = self.planned(plan, screen);
-        self.clean(&going, engine, screen)
+        let done = self.act(&going, engine, screen)?;
+        Ok(self.say(&going, done, screen))
     }
 
     fn plan(&self, is_asked: bool) -> Result<Plan, Failure> {

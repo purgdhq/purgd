@@ -500,7 +500,7 @@ fn a_whole_clean() {
         " › [ ]    3 MB   │ npm cache",
         "[!]    4 MB   Rust build output (old-app)",
         "Move 3 items, 4 MB to",
-        "✓  Moved 4 MB, 3 items to the Trash",
+        "✓  Moved 3 items, 4 MB, to the Trash",
     ]);
     assert!(demo.path(".npm/_cacache/a").exists() && demo.path("dev/old-app/target/a").exists());
     assert!(!demo.path(".cache/pip").exists() && !demo.path(".cache/yarn").exists());
@@ -911,11 +911,94 @@ fn the_last_copy_without_a_tick_has_no_box() {
         "   ~/Videos/holiday.mp4, last changed today\n",
         "3 MB   Videos/holiday.mp4   kept in Music\n",
         "3 MB   Desktop/holiday.mp4  kept in Music\n",
-        "Moved 6 MB, 2 items to the Trash",
+        "Moved 2 items, 6 MB, to the Trash",
     ]);
     let is_there = |path: &str| demo.path(path).exists();
     assert!(is_there("Music/holiday.mp4") && is_there("Desktop/scan.jpg"));
     assert!(!is_there("Videos/holiday.mp4") && !is_there("Desktop/holiday.mp4"));
+}
+
+/// Safety rule 3, also over several rounds.
+#[test]
+fn one_duplicate_stays_after_every_round() {
+    let demo = with_duplicates();
+    let places = ["Videos", "Music", "Desktop"].map(|name| demo.path(name).join("holiday.mp4"));
+    let left = || places.iter().filter(|path| path.exists()).count();
+    // The one in the best place goes first. Then the user is on the next one.
+    let round = [SPACE, CLEAN, YES];
+    let one = [&[Key::Down][..], &round].concat();
+    let again = "clean duplicates --scan";
+    let shown = demo.show(again, Some(100), &[&one[..], &[LEAVE]].concat());
+    shown.has(&[
+        "✓  Moved Videos/holiday.mp4, 3 MB, to the Trash",
+        "2 copies",
+    ]);
+    assert_eq!(left(), 2);
+    demo.show("trash", Some(100), &[SPACE, Key::Char('r')]);
+    assert_eq!(left(), 3);
+    // Two rounds, and in the third there is nothing to tick in it. The other file is there still.
+    let two = [&one[..], &round, &[SPACE, CLEAN, LEAVE]].concat();
+    let shown = demo.show(again, Some(100), &two);
+    shown.has(&["✓  Moved 2 items, 6 MB, to the Trash.\n"]);
+    let last = &shown.text[shown.text.rfind("Size").unwrap()..];
+    assert!(last.contains("Move 1 item, 2 MB to"), "{last}");
+    assert_eq!(left(), 1);
+    // Also the next time, which only has the saved scan.
+    let shown = demo.show("clean duplicates", Some(100), &[SPACE, CLEAN, YES]);
+    assert!(!shown.text.contains("holiday"), "{}", shown.text);
+    let end = "to the Trash.\nNo duplicates are left.\n";
+    assert!(shown.text.ends_with(end), "{}", shown.text);
+    assert_eq!(left(), 1);
+}
+
+#[test]
+fn a_scan_stays_open_with_what_is_left() {
+    let demo = games();
+    let (down, right) = (Key::Down, Key::Right);
+    // Only World in Games, then Games itself, although it is another one than in the scan now.
+    let one = [SORT, right, down, SPACE, CLEAN, YES];
+    let pip = [SPACE, CLEAN, YES];
+    let two = [&one[..], &pip, &[Key::Escape]].concat();
+    demo.plain("clean --yes");
+    let shown = demo.show("scan", Some(100), &two);
+    shown.has(&[
+        "✓  Moved ~/Games/World, 30 MB, to the Trash\n",
+        "[!]    8 MB   ▶ Maze",
+        "37 MB is in the Trash: purgd trash\n",
+    ]);
+    let end = "✓  Moved 2 items, 38 MB, to the Trash.\n\n\
+        ┃ To free the space, empty the Trash with purgd trash\n";
+    assert!(shown.text.ends_with(end), "{}", shown.text);
+    assert!(!demo.path("Games/World").exists() && !demo.path("Games/Maze").exists());
+    // From the saved scan, with the size that it has now.
+    let shown = demo.show("clean", Some(100), &[LEAVE]).text;
+    assert!(!shown.contains("Games"), "{shown}");
+}
+
+#[test]
+fn a_clean_stays_open_until_nothing_is_left() {
+    let now = SystemTime::now();
+    let fixture = Fixture::new().file("me/.cache/pip/a", 2_000_000, now).file(
+        "me/.npm/_cacache/a",
+        3_000_000,
+        now,
+    );
+    let demo = Demo::of(fixture);
+    let c = CLEAN;
+    // npm first. A key for what is ticked says so if nothing is.
+    let keys = [Key::Escape, Key::Right, Key::Down, Key::Down, SPACE, c, YES];
+    let keys = [&keys[..], &[c, SPACE, c, YES]].concat();
+    let shown = demo.show("clean", Some(100), &keys);
+    shown.has(&[
+        "✓  Moved npm cache, 3 MB, to the Trash\n",
+        "!  Tick something first, with Space.\n",
+    ]);
+    let end = "✓  Moved 2 items, 5 MB, to the Trash.\n✓  All tidy.\n";
+    assert!(shown.is_done && shown.text.ends_with(end), "{}", shown.text);
+    // What is named ends with its clean.
+    demo.plain("trash restore pip-cache npm-cache");
+    let shown = demo.show("clean pip-cache", Some(100), &[YES]);
+    shown.has(&["✓  Moved 2 MB, 1 item to the Trash\n"]);
 }
 
 #[test]
@@ -1767,7 +1850,7 @@ fn an_item_opens_into_all_of_its_parts() {
         // As one, since purgd knows all of it.
         "         5 MB   VS Code downloads\n",
         "Move 5 items, 12 MB to",
-        "✓  Moved 12 MB, 5 items to the Trash",
+        "✓  Moved 5 items, 12 MB, to the Trash",
     ]);
     let left = fs::read_dir(demo.path(EXTENSIONS)).unwrap();
     let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
@@ -2105,7 +2188,7 @@ fn an_unknown_folder_only_goes_with_a_tick_and_ends_the_question() {
         "Work that was never pushed is only here.\n",
         "\n   ~/Games/World\n",
         "Move 1 item, 30 MB to",
-        "✓  Moved 30 MB, 1 item to the Trash",
+        "✓  Moved ~/Games/World, 30 MB, to the Trash",
     ]);
     assert!(demo.path("Games/Maze/a").exists() && !demo.path("Games/World").exists());
 }
@@ -2133,7 +2216,7 @@ fn a_tick_on_a_folder_is_only_about_the_folder() {
         "~/Games, 8 MB stays\n",
         "c cleans 5 items, 45 MB",
         "Move 5 items, 45 MB to",
-        "✓  Moved 45 MB, 5 items to the Trash",
+        "✓  Moved 5 items, 45 MB, to the Trash",
     ]);
     assert!(!demo.path("Games").exists());
 }
@@ -2195,6 +2278,8 @@ fn a_folder_in_the_trash_opens_only_to_look_and_s_sorts_it() {
     // Nothing in it can be ticked, so there is nothing to restore.
     assert!(!last.contains("[✓]") && !last.contains('┃'), "{last}");
     // From inside it closes too, and then a tick is for all of it.
+    demo.show("trash", Some(100), &[Key::Char('d'), LEAVE])
+        .has(&["!  Tick something first, with Space.\n"]);
     let keys = [SORT, Key::Right, Key::Down, Key::Left, SPACE, LEAVE];
     demo.show("trash", Some(100), &keys).has(&[
         " › [✓]    3 MB ▶ VS Code downloads ",

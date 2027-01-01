@@ -41,6 +41,16 @@ impl Store {
         now: i64,
         knowledge: u64,
     ) -> Result<Option<SavedScan>> {
+        let mut scans = self.saved_scans()?.into_iter();
+        Ok(scans.find(|scan| {
+            // A time that is still to come says nothing. Every path starts with an empty one.
+            let is_new = (0..DAY).contains(&(now - scan.time));
+            is_new && scan.knowledge == knowledge && folder.starts_with(&scan.folder)
+        }))
+    }
+
+    /// The newest first.
+    pub(crate) fn saved_scans(&self) -> Result<Vec<SavedScan>> {
         let query = "SELECT folder, time, knowledge, found FROM saved_scans ORDER BY time DESC";
         let mut query = self.db.prepare(query)?;
         let rows = query.query_map([], |row| {
@@ -51,15 +61,15 @@ impl Store {
                 found: row.get(3)?,
             })
         })?;
-        for scan in rows {
-            let scan = scan?;
-            // A time that is still to come says nothing. Every path starts with an empty one.
-            let is_new = (0..DAY).contains(&(now - scan.time));
-            if is_new && scan.knowledge == knowledge && folder.starts_with(&scan.folder) {
-                return Ok(Some(scan));
-            }
-        }
-        Ok(None)
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The same scan, with less in it.
+    pub(crate) fn update_scan(&self, scan: &SavedScan) -> Result<()> {
+        let query = "UPDATE saved_scans SET found = ? WHERE folder = ? AND time = ?";
+        let values = params![scan.found, bytes(&scan.folder), scan.time];
+        self.db.execute(query, values)?;
+        Ok(())
     }
 
     /// Something is back that they didn't see.

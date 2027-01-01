@@ -90,6 +90,8 @@ pub struct Found<'a> {
     /// Only for `purgd remove`.
     pub apps: Vec<Leaver>,
     seconds: f64,
+    /// How much went to the Trash since, once anything was [taken out](Self::take_out).
+    moved: Option<u64>,
 }
 
 type Result<T, E = Failure> = std::result::Result<T, E>;

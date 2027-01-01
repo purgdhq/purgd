@@ -254,6 +254,16 @@ impl<'a> Finding<'a> {
         matches!(self.clean, Some(Clean::System(_)))
     }
 
+    /// Without the catalog that it comes from.
+    fn to_owned(&self) -> Finding<'static> {
+        let (entry, path) = (self.entry.clone().into_owned(), self.path.clone());
+        let (id, freed, newest) = (self.id, self.freed, self.newest);
+        Finding {
+            clean: self.clean,
+            ..Finding::new(self.source, Cow::Owned(entry), path, id, freed, newest)
+        }
+    }
+
     pub fn needs_password(&self) -> bool {
         self.goes_for_good() && self.system().is_some_and(System::needs_password)
     }
@@ -317,6 +327,42 @@ impl Assessment<'_> {
             names.dedup();
             *self.shared.entry(names).or_default() += bytes;
         }
+    }
+
+    /// Leaves out what `is_gone`. If that was the best one of the same files, the next one takes its
+    /// place. The last one of them is no copy any more.
+    pub(crate) fn take_out(&mut self, is_gone: impl Fn(&Finding) -> bool) {
+        let copies = self.findings.iter().enumerate();
+        let copies = copies.filter(|(_, one)| one.source == Source::Copy && !is_gone(one));
+        let copies: HashMap<_, _> = copies.map(|(i, copy)| (copy.path.clone(), i)).collect();
+        let mut best = HashSet::new();
+        for mut same in mem::take(&mut self.same) {
+            same.others.retain(|path| copies.contains_key(path));
+            if same.others.is_empty() {
+                continue;
+            }
+            if is_gone(&same.best) {
+                let i = copies[&same.others.remove(0)];
+                same.best = self.findings[i].to_owned();
+                best.insert(same.best.path.clone());
+                if let Some(outer) = self.findings[i].outer.map(|i| &mut self.findings[i])
+                    && outer.is_main_folder()
+                {
+                    outer.freed += same.best.freed;
+                }
+            }
+            same.best.may_be_duplicate_of = same.others.first().cloned();
+            for path in &same.others {
+                self.findings[copies[path]].may_be_duplicate_of = Some(same.best.path.clone());
+            }
+            if !same.others.is_empty() {
+                self.same.push(same);
+            }
+        }
+        self.arrange(|one| {
+            let is_best = one.source == Source::Copy && best.contains(&one.path);
+            !is_best && !is_gone(one)
+        });
     }
 
     /// A file with several names only counts if all of them are in the selection.

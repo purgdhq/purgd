@@ -242,7 +242,7 @@ impl Found<'_> {
         };
         let home = size(home).unwrap_or(0);
         let trash_path = self.engine.home.data().join("Trash");
-        let trash = size(&trash_path).unwrap_or(0);
+        let trash = size(&trash_path).unwrap_or(0) + self.moved.unwrap_or(0);
         Report {
             scanned_bytes: self.bytes,
             seconds: self.seconds,

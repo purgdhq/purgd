@@ -1081,25 +1081,30 @@ fn after_a_yes_the_rows_stay_and_say_what_happened() {
     let before = shown(&session.terminal);
     let first = session.terminal.pictures.len();
     session.press("\r");
-    assert_eq!(session.finish().code(), Some(1));
-    // Only the last picture has another order.
-    session.terminal.pictures.pop();
+    let why = "1 item stayed. Item 15: It's something else now.";
+    session.wait_for(why);
+    session.wait_for("Enter explains");
+    let list = session.terminal.text();
+    let is_again = |text: &String| text.contains("✓  Moved 22 items, ");
+    let pictures = &mut session.terminal.pictures;
+    let last = pictures[first..].iter().position(is_again);
+    pictures.truncate(last.map_or(pictures.len(), |last| first + last));
     rows_stay_from(first, &before, &session.terminal);
-    let after = shown(&session.terminal);
-    let text = after.join("\n");
-    let last = after.last().unwrap();
+    // Only what is left, and nothing is ticked. The user is where they were.
+    assert!(list.contains(" › [ ]    3 MB   npm cache"), "{list}");
+    assert!(list.contains("[ ]    4 kB   Item 15"), "{list}");
+    assert!(!list.contains("Item 14") && !list.contains("[✓]"), "{list}");
+    session.press("\x1b[B\r");
+    session.wait_for("Why it stayed  It's something else now.");
+    session.press("q");
+    let (status, left) = session.end();
+    assert_eq!(status.code(), Some(1));
+    let text = left.join(" ");
     assert!(
-        last.starts_with("✓  Moved ") && last.ends_with(", 22 items to the Trash"),
+        text.starts_with("✓  Moved 22 items, ") && text.contains(why),
         "{text}"
     );
-    let signs = |sign: &str| after.iter().filter(|line| line.starts_with(sign)).count();
-    let all = (signs("    ✓ "), signs("    ✕ "), signs("   ["));
-    assert_eq!(all, (22, 1, 0), "{text}");
-    assert!(!text.contains("npm"), "{text}");
-    // What failed is the first, with its reason beside it.
-    let row = after.iter().find(|line| is_row(line));
-    let row = row.unwrap();
-    assert!(row.contains("✕") && row.contains("Item 15  "), "{text}");
+    assert!(!text.contains("Enter"), "{text}");
 }
 
 #[test]
@@ -1124,6 +1129,10 @@ fn a_long_clean_keeps_the_largest_in_view_and_counts_all() {
         let gate = gate.unwrap();
         for done in 0..24 {
             session.wait_for(&progress(done));
+            if is_asked && done == 0 {
+                // Answers nothing later.
+                session.press(" c\r");
+            }
             let picture = shown(&session.terminal);
             let text = picture.join("\n");
             let rows: Vec<_> = picture.iter().filter(|line| is_row(line)).collect();
@@ -1132,24 +1141,34 @@ fn a_long_clean_keeps_the_largest_in_view_and_counts_all() {
             assert!(rows.len() < 24 && last.ends_with('↓'), "{text}");
             session.let_go(&gate);
         }
-        // What changed couldn't move.
-        assert_eq!(session.finish().code(), Some(is_asked.into()));
+        if is_asked {
+            // What changed couldn't move.
+            session.wait_for("✓  Moved 17 items, ");
+            session.wait_for("Enter explains");
+            let text = session.terminal.text();
+            assert!(text.contains(" 7 items stayed. Item 10: "), "{text}");
+            assert!(
+                text.contains(" And 6 more. Enter on them says why."),
+                "{text}"
+            );
+            assert!(!text.contains("[✓]") && !text.contains("Trash?"), "{text}");
+            session.press("q");
+            assert_eq!(session.finish().code(), Some(1));
+            return;
+        }
+        assert!(session.finish().success());
         let after = shown(&session.terminal);
         let text = after.join("\n");
         // The first line is the command.
         assert!(after.len() <= 23, "{text}");
         let last = after.last().unwrap();
         assert!(last.starts_with("✓  Moved "), "{text}");
-        let failed = after.iter().filter(|line| line.contains(" ✕ ")).count();
         let done = after
             .iter()
             .filter(|line| line.starts_with("    ✓ "))
             .count();
-        let (all_done, all_failed) = if is_asked { (17, 3) } else { (24, 0) };
-        assert_eq!(failed, all_failed, "{text}");
-        assert_eq!(text.contains("4 more stayed"), is_asked, "{text}");
-        let hidden = format!("and {} more", all_done - done);
-        assert!(done == all_done || text.contains(&hidden), "{text}");
+        let hidden = format!("and {} more", 24 - done);
+        assert!(done == 24 || text.contains(&hidden), "{text}");
     };
     thread::scope(|scope| {
         for words in ["clean", "clean --yes"] {
@@ -1212,6 +1231,8 @@ fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
         session.wait_until("a picture that fits", |terminal| is_new(&terminal.text()));
         assert!(session.terminal.text().contains(&progress(1)));
         session.let_all_go(&gate);
+        session.wait_for("✓  Moved 24 items, ");
+        session.press(ESCAPE);
         assert!(session.finish().success());
         // What was above the smaller window before that is out of reach, for every program.
         let pictures = &session.terminal.pictures[first..];
@@ -1221,16 +1242,9 @@ fn a_window_that_gets_smaller_during_the_moves_leaves_one_list() {
 
         let left = shown(&session.terminal);
         let text = left.join("\n");
-        let (above, list) = split(left);
-        assert!(
-            fits(&list) && above <= out_of_reach + 1,
-            "{above} of {before}: {text}"
-        );
-        assert!(
-            list.last().unwrap().ends_with("items to the Trash"),
-            "{text}"
-        );
-        assert!(list.iter().any(|line| line.ends_with(" more")), "{text}");
+        let above = left.len() - 1;
+        assert!(above <= out_of_reach + 1, "{above} of {before}: {text}");
+        assert!(left[above].starts_with("✓  Moved 24 items, "), "{text}");
     };
     thread::scope(|scope| {
         for (columns, rows) in [(60, 26), (45, 24), (80, 12)] {
@@ -1399,6 +1413,9 @@ fn low_windows_and_quiet_only_get_the_short_result() {
     let mut session = Session::purgd(&demo, "clean", 100, 15);
     session.wait_for("to the Trash?");
     session.press("\r");
+    session.wait_for("✓  Moved ");
+    session.wait_for("Enter explains");
+    session.press("q");
     let (_, left) = session.end();
     assert!(
         left.len() == 1 && left[0].starts_with("✓  Moved "),

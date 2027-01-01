@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use common::{MB, days_ago, engine, home, open_files, write, write_rules};
 use purgd_core::clean::Step;
-use purgd_core::engine::{Engine, Found, Group, Report};
+use purgd_core::engine::{Engine, Found, Group, Report, Row};
 use purgd_core::platform::{Home, parse_mounts};
 use purgd_core::store::Status;
 use purgd_fixtures::{Fixture, Running};
@@ -554,4 +554,130 @@ fn what_needs_a_look_only_goes_with_a_tick() {
     assert_eq!(ready, paths.map(|path| home.join(path)).into());
     // As with --yes, where nobody ticks.
     assert_eq!(found.plan(&review, false).unwrap().ready().count(), 0);
+}
+
+/// The open list and the saved scan say the same, and a new round finds only what is left.
+#[test]
+fn what_went_is_taken_out_of_the_list_and_of_the_saved_scan() {
+    let old = days_ago(3);
+    let copy = vec![7; 1_500_000];
+    let fixture = many_kinds()
+        .file("me/stuff/app/Cargo.toml", 10, old)
+        .file("me/stuff/app/target/a", 2 * MB, old)
+        .file("me/stuff/a", MB, old)
+        .file("me/Games/World/a", 4 * MB, old)
+        .file("me/Games/World/b", 5 * MB, old)
+        .file("me/Games/Maze", 6 * MB, old);
+    let (engine, home) = (engine(&fixture), home(&fixture));
+    for name in [
+        "Documents/x.pdf",
+        "Downloads/x (1).pdf",
+        "Downloads/x (2).pdf",
+    ] {
+        write(&home.join(name), copy.clone());
+    }
+    let mut found = engine.scan(&|_| {}).unwrap();
+    found.save(&found.report()).unwrap();
+    let at = |found: &Found, path: &str| {
+        let report = found.report();
+        let mut items = report.items.iter();
+        items.position(|item| item.finding.path == home.join(path))
+    };
+    let bytes = |found: &Found, path: &str| {
+        let i = at(found, path).unwrap();
+        found.report().items[i].finding.freed
+    };
+    // An item with one inside it, a part of an unknown folder, and the best of three copies.
+    let (outer, inner) = ("stuff", "stuff/app/target");
+    assert!(at(&found, outer).is_some() && at(&found, inner).is_some());
+    let before = bytes(&found, "Games");
+    let round = |found: &mut Found, items: &[&str], part: Option<(&str, &str)>| {
+        let actions = {
+            let report = found.report();
+            let items = items.iter().map(|path| at(found, path).unwrap()).collect();
+            let inside = part.map(|(path, _)| {
+                let folder = &report.items[at(found, path).unwrap()];
+                found.parts(folder).unwrap()
+            });
+            let inside = inside.iter().flatten();
+            let part = inside.filter(|one| part.is_some_and(|(_, name)| one.name == name));
+            let mut parts: Vec<_> = part.map(|part| &part.finding).collect();
+            let copies = found.copies(&report);
+            let best_ones = copies.iter().filter_map(|row| match row {
+                Row::Around(all) => match &all.rows[0] {
+                    Row::Best(best) => Some(*best),
+                    _ => None,
+                },
+                _ => None,
+            });
+            parts.extend(
+                best_ones.filter(|one| one.path.extension().is_some_and(|end| end == "pdf")),
+            );
+            let plan = found.plan_with_parts(&items, &parts, true).unwrap();
+            assert_eq!(plan.ready().count(), plan.items.len(), "{plan:#?}");
+            engine.clean(&plan, &mut |_| {}).unwrap()
+        };
+        assert!(actions.iter().all(|action| action.result == Status::Done));
+        found.take_out(&actions);
+        let (now, saved) = (found.report(), saved(&engine, None));
+        assert_eq!(said(&saved.report()), said(&now));
+        let sums = |report: &Report| {
+            [
+                report.safe,
+                report.review,
+                report.duplicates,
+                report.unknown,
+            ]
+        };
+        assert_eq!(sums(&saved.report()), sums(&now));
+        actions.len()
+    };
+    let part = Some(("Games", "World"));
+    assert!(round(&mut found, &[outer, inner], part) >= 3);
+    assert!(at(&found, outer).is_none() && at(&found, inner).is_none());
+    assert!((9 * MB..10 * MB).contains(&(before - bytes(&found, "Games"))));
+    let documents = home.join("Documents/x.pdf");
+    assert!(!documents.exists());
+    let report = found.report();
+    let copies = report
+        .items
+        .iter()
+        .filter(|item| item.finding.may_be_duplicate_of.is_some());
+    let copies: Vec<_> = copies.map(|item| &item.finding.path).collect();
+    // One of the two is the best one now.
+    let copies = copies
+        .iter()
+        .filter(|path| path.ends_with("x (2).pdf") || path.ends_with("x (1).pdf"));
+    assert_eq!(copies.count(), 1);
+    drop(report);
+    // Something was taken from it, but not since the last look.
+    assert_eq!(round(&mut found, &["Games"], None), 2);
+    assert!(at(&found, "Games").is_none() && !home.join("Games").exists());
+    let is_there = |name: &&&str| home.join("Downloads").join(name).exists();
+    assert_eq!(
+        ["x (1).pdf", "x (2).pdf"].iter().filter(is_there).count(),
+        1
+    );
+    let report = found.report();
+    let mut left = report.items.iter();
+    assert!(!left.any(|item| item.finding.path.to_string_lossy().contains("x (")));
+}
+
+/// Better none than a wrong one. The clean itself was fine.
+#[test]
+fn a_saved_scan_that_can_not_be_updated_goes() {
+    let fixture = many_kinds();
+    let engine = engine(&fixture);
+    scan_and_save(&engine, None);
+    let mut found = engine.scan(&|_| {}).unwrap();
+    let database = Connection::open(engine.home.data().join("purgd/purgd.db")).unwrap();
+    let broken = "UPDATE saved_scans SET found = '{'";
+    database.execute(broken, []).unwrap();
+    let pip = found.report().find("pip", &engine.home.path).unwrap();
+    let plan = found.plan(&HashSet::from([pip]), true).unwrap();
+    let actions = engine.clean(&plan, &mut |_| {}).unwrap();
+    found.take_out(&actions);
+    let scans = "SELECT count(*) FROM saved_scans";
+    let left: i64 = database.query_row(scans, [], |row| row.get(0)).unwrap();
+    assert_eq!(left, 0);
 }

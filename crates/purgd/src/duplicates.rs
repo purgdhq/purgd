@@ -6,7 +6,8 @@ use serde_json::json;
 
 use crate::Outcome;
 use crate::clean::old_scan;
-use crate::list::{End, List, as_json};
+use crate::list::{End, List, Make, as_json, end, stay};
+use crate::rounds::Rounds;
 use crate::scan::last_scan;
 use crate::screen::{Line, Screen, bold, dim, green, look_first, plain};
 use crate::text::size;
@@ -15,39 +16,61 @@ use crate::text::size;
 pub const NAME: &str = "duplicates";
 pub const COMMAND: &str = "purgd clean duplicates";
 
-pub fn clean(engine: &Engine, screen: &mut Screen, is_yes: bool, mut is_new: bool) -> Outcome {
+pub fn clean(engine: &Engine, screen: &mut Screen, is_yes: bool, is_new: bool) -> Outcome {
     if is_yes {
         let error = "Nothing was moved: only you can say which duplicates go.";
         return Err(Failure::new(error, "Run it without --yes to choose."));
     }
+    let mut rounds = Rounds::default();
+    let result = choose(engine, screen, &mut rounds, is_new);
+    rounds.end(result, screen)
+}
+
+fn choose(engine: &Engine, screen: &mut Screen, rounds: &mut Rounds, mut is_new: bool) -> Outcome {
+    let make: Make = &|found, report, _, _| {
+        let mut list = List::of_duplicates(found, report);
+        list.head = old_scan(engine, found);
+        list.is_plan = true;
+        list.stays = true;
+        list
+    };
     loop {
-        let found = last_scan(engine, screen, None, is_new)?;
-        let report = found.report();
-        if report.duplicates.items == 0 {
-            match screen.options.json {
-                true => screen.json(&as_json(0, &[], &[])),
-                false => screen.print(none()),
-            }
+        let mut found = last_scan(engine, screen, None, is_new)?;
+        if screen.options.json && found.report().duplicates.items == 0 {
+            screen.json(&as_json(0, &[], &[]));
             return Ok(true);
         }
-        let head = old_scan(engine, &found);
-        let mut list = List::of_duplicates(&found, &report);
-        list.head.clone_from(&head);
-        list.is_plan = true;
         if !screen.can_ask || screen.options.json {
+            let report = found.report();
+            if report.duplicates.items == 0 {
+                screen.print(none());
+                return Ok(true);
+            }
             if !screen.options.json {
+                let head = old_scan(engine, &found);
+                let mut list = make(&found, &report, true, screen);
                 let lines = [head, vec![Vec::new()], list.all_rows(screen)];
                 screen.print_all(lines.concat());
             }
             let next = "Run it in a terminal to choose.";
             return Err(Failure::new("Nothing was moved.", next));
         }
-        match list.open(false, engine, screen)? {
-            End::ScanAgain => is_new = true,
-            End::Cleaned(is_whole) => return Ok(is_whole),
-            End::Left => {
+        match stay(&mut found, rounds, false, make, engine, screen)? {
+            Some(End::ScanAgain) => is_new = true,
+            Some(End::Cleaned(is_whole)) => return Ok(is_whole),
+            None if rounds.is_empty() => {
+                screen.print(none());
+                return Ok(true);
+            }
+            Some(End::Left) if rounds.is_empty() => {
                 screen.print([dim("Nothing was moved.")]);
                 return Ok(true);
+            }
+            left => {
+                let none_left = left
+                    .is_none()
+                    .then(|| vec![bold("No duplicates are left.")]);
+                return end(rounds, none_left, 0, screen);
             }
         }
     }

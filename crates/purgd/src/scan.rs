@@ -6,7 +6,8 @@ use serde_json::json;
 
 use crate::Outcome;
 use crate::duplicates;
-use crate::list::{End, List};
+use crate::list::{End, List, end, stay};
+use crate::rounds::Rounds;
 use crate::screen::{
     Line, Screen, bold, dim, green, look_first, next, plain, width_of_line, yellow,
 };
@@ -16,13 +17,24 @@ pub use get::{end_if_stopped, find_one, in_progress, last_scan, progress, scan_n
 
 /// `folder` is the text that the user gave.
 pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outcome {
+    let mut rounds = Rounds::default();
+    let result = look(engine, screen, folder, &mut rounds);
+    rounds.end(result, screen)
+}
+
+fn look(
+    engine: &Engine,
+    screen: &mut Screen,
+    folder: Option<&str>,
+    rounds: &mut Rounds,
+) -> Outcome {
     let folder = match folder {
         // A name alone is a folder too.
         Some(text) => Some(engine.path_of(text)?.unwrap_or_else(|| text.into())),
         None => None,
     };
     loop {
-        let found = scan_now(engine, screen, folder.as_deref())?;
+        let mut found = scan_now(engine, screen, folder.as_deref())?;
         let report = found.report();
         if screen.options.json {
             screen.json(&json!(report));
@@ -34,56 +46,82 @@ pub fn scan(engine: &Engine, screen: &mut Screen, folder: Option<&str>) -> Outco
             screen.print_all(sums(&report, screen).into_iter().chain(trash).collect());
             return Ok(true);
         }
-        let bytes = size(report.scanned_bytes);
-        let what = match folder {
-            Some(_) => format!("{}, {bytes}", screen.tidy(&found.folder)),
-            None => bytes,
-        };
-        let mut head = vec![Vec::new(), took(&what, report.seconds)];
-        let sums = sums(&report, screen);
-        if !sums.is_empty() {
-            head.extend([vec![Vec::new()], sums].concat());
+        let mut has_rows = false;
+        if screen.can_ask {
+            drop(report);
+            let left = stay(&mut found, rounds, false, &list_of, engine, screen)?;
+            has_rows = left.is_some();
+            match left {
+                Some(End::ScanAgain) => continue,
+                Some(End::Cleaned(is_whole)) => return Ok(is_whole),
+                _ if !rounds.is_empty() => {
+                    let none_left = (!has_rows).then(|| all_tidy(&found, &found.report()));
+                    return end(rounds, none_left, 0, screen);
+                }
+                _ => {}
+            }
         }
-        let choice = report.choose(&[], true);
-        let (items, ticked) = (&choice.items, &choice.ticked);
-        let mut rows = found.grouped(&report, items);
-        rows.extend(
-            [found.in_use(&report), found.duplicates(&report)]
-                .into_iter()
-                .flatten(),
-        );
-        if !rows.is_empty() {
-            rows.extend(found.kept_by_apps(&report));
-        }
-        let mut list = List::new(&found, &report, rows, ticked, folder.is_some());
-        let trash = in_trash(&report);
-        list.head.clone_from(&head);
-        list.trash.clone_from(&trash);
-        if let Some(trash) = trash {
+        // What stays when nothing was done.
+        let report = found.report();
+        let mut head = head(&found, &report, screen);
+        if let Some(trash) = in_trash(&report) {
             head.splice(1..2, beside_scan(head[1].clone(), &trash, screen));
         }
-        let can_pick = screen.can_ask && !list.is_empty();
-        if !can_pick {
+        if screen.is_stopped {
+            head.truncate(2);
             screen.print_all(head);
-            print_all(&list, &report, screen);
-            advise(&found, &report, screen);
             return Ok(true);
         }
-        match list.open(false, engine, screen)? {
-            End::ScanAgain => {}
-            End::Cleaned(is_whole) => return Ok(is_whole),
-            End::Left if screen.is_stopped => {
-                head.truncate(2);
-                screen.print_all(head);
-                return Ok(true);
-            }
-            End::Left => {
-                screen.print_all(head);
-                advise(&found, &report, screen);
-                return Ok(true);
-            }
+        screen.print_all(head);
+        if !has_rows {
+            let list = list_of(&found, &report, true, screen);
+            print_all(&list, &report, screen);
         }
+        advise(&found, &report, screen);
+        return Ok(true);
     }
+}
+
+/// What was scanned, and what it adds up to.
+fn head(found: &Found, report: &Report, screen: &Screen) -> Vec<Line> {
+    let bytes = size(report.scanned_bytes);
+    let what = match found.folder.as_os_str().is_empty() {
+        true => bytes,
+        false => format!("{}, {bytes}", screen.tidy(&found.folder)),
+    };
+    let mut head = vec![Vec::new(), took(&what, report.seconds)];
+    let sums = sums(report, screen);
+    if !sums.is_empty() {
+        head.extend([vec![Vec::new()], sums].concat());
+    }
+    head
+}
+
+fn list_of<'v>(
+    found: &'v Found<'v>,
+    report: &'v Report<'v>,
+    is_first: bool,
+    screen: &Screen,
+) -> List<'v> {
+    let mut choice = report.choose(&[], true);
+    if !is_first {
+        choice.ticked.clear();
+    }
+    let mut rows = found.grouped(report, &choice.items);
+    rows.extend(
+        [found.in_use(report), found.duplicates(report)]
+            .into_iter()
+            .flatten(),
+    );
+    if !rows.is_empty() {
+        rows.extend(found.kept_by_apps(report));
+    }
+    let is_folder = !found.folder.as_os_str().is_empty();
+    let mut list = List::new(found, report, rows, &choice.ticked, is_folder);
+    list.trash = in_trash(report);
+    list.head = head(found, report, screen);
+    list.stays = true;
+    list
 }
 
 /// Every item, for scripts and where nobody can press keys.

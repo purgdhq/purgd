@@ -291,6 +291,7 @@ impl Engine {
             downloads_in_use,
             apps: Vec::new(),
             seconds,
+            moved: None,
         })
     }
 

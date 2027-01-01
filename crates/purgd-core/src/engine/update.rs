@@ -50,14 +50,9 @@ impl Engine {
         Version::parse(&newest).filter(|version| version.is_newer())
     }
 
-    /// At most once a day. Another purgd does it, so that nobody waits. It gets these `words`.
-    pub fn look_aside(&self, words: &str) {
-        let is_due = self
-            .store()
-            .and_then(|store| store.is_look_due((self.now)()));
-        if is_due.unwrap_or(false) {
-            run::start_self(words);
-        }
+    /// Another purgd does it, so that nobody waits. It gets this `word`.
+    pub fn look_aside(&self, word: &str) {
+        run::start_self(word);
     }
 
     /// Asks GitHub now. `None` if this is the newest.

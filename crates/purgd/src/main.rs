@@ -91,7 +91,7 @@ enum Command {
     },
     /// Get the newest purgd, after a question
     Update,
-    /// What purgd starts by itself, once a day
+    /// What purgd starts by itself with every other command
     #[command(hide = true)]
     LookForUpdate,
 }
@@ -170,13 +170,14 @@ fn run(cli: Cli, screen: &mut Screen) -> Outcome {
     if is_about_update || !update::may_look(screen, |name| env::var_os(name)) {
         return obey(command, &engine, screen);
     }
+    // Most often the answer is there once the command is done.
+    engine.look_aside("look-for-update");
     let result = obey(command, &engine, screen);
     // What went wrong is more urgent.
     let is_calm = result.is_ok() && !screen.is_stopped;
     if let Some(version) = engine.news().filter(|_| is_calm) {
         update::tell(version, screen);
     }
-    engine.look_aside("look-for-update");
     result
 }
 
@@ -202,7 +203,7 @@ fn obey(command: &Command, engine: &Engine, screen: &mut Screen) -> Outcome {
         Command::History => history::history(engine, screen),
         Command::Rules { command } => rules::rules(engine, screen, command.is_some()),
         Command::Update => update::update(engine, screen),
-        // Nobody sees it. The next command tells what it found.
+        // Nobody sees it. The command that started it or the next one tells what it found.
         Command::LookForUpdate => Ok(engine.look_for_update().is_ok()),
     }
 }
@@ -255,7 +256,7 @@ Options
   --json                       for scripts; exact bytes
 
 Nothing is deleted without asking. Local first: your files stay on your computer.
-Once a day purgd asks GitHub for its newest version. PURGD_NO_UPDATE_CHECK=1 turns that off.";
+With each command purgd asks GitHub for its newest version. PURGD_NO_UPDATE_CHECK=1 turns that off.";
 
 fn help(screen: &mut Screen) {
     let about =

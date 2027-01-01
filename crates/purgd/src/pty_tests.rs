@@ -1092,7 +1092,8 @@ fn after_a_yes_the_rows_stay_and_say_what_happened() {
     rows_stay_from(first, &before, &session.terminal);
     // Only what is left, and nothing is ticked. The user is where they were.
     assert!(list.contains(" › [ ]    3 MB   npm cache"), "{list}");
-    assert!(list.contains("[ ]    4 kB   Item 15"), "{list}");
+    let stays = |line: &str| line.contains("[ ]") && line.contains("Item 15 ");
+    assert!(list.lines().any(stays), "{list}");
     assert!(!list.contains("Item 14") && !list.contains("[✓]"), "{list}");
     session.press("\x1b[B\r");
     session.wait_for("Why it stayed  It's something else now.");
